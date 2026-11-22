@@ -16,7 +16,7 @@ import { call } from 'effection';
 import type { Operation } from 'effection';
 import type { ContextOptions } from '@lloyal-labs/sdk';
 import type { ModelFamily } from './config';
-import { resolveModel } from './models';
+import { archiveMismatch, resolveModel } from './models';
 import type { ArchiveFormat, ModelProgress, ModelRole, ModelSpec } from './models';
 import { SERVICES, Services } from './services';
 import type { Service, ServiceMap } from './services';
@@ -98,10 +98,15 @@ export function archiveFor(model: ModelFamily, role: ModelRole): ArchiveFormat {
   return named === undefined ? 'gguf' : runtimeOf(named, selectedBlock(named, model)).archive;
 }
 
-/** What the row says stops its block from being bound, before anything runs — a refusal no file can answer. */
+/** Why a block cannot bind, before anything runs — what its row refuses, and a catalog id whose archive format the
+ *  chosen runtime cannot open. Both are answers no file can give by arriving. */
 export function refusalOf<K extends Service>(name: K, model: ModelFamily): string | undefined {
   const block = selectedBlock(name, model);
-  return runtimeOf(name, block).refuse?.(block);
+  const refused = runtimeOf(name, block).refuse?.(block);
+  if (refused !== undefined) return refused;
+  // A catalog id of another archive format is refused here, before the walk fetches anything: the same answer
+  // `resolveModel` gives, asked where a plan can show it.
+  return block.id === undefined ? undefined : archiveMismatch(name, block.id, archiveFor(model, name));
 }
 
 /**

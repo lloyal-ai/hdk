@@ -37,11 +37,22 @@ beforeEach(() => {
 const ids = (ev: InstallStepEvent): string => ev.steps.map((s) => `${s.id}:${s.status}`).join(' ');
 
 describe('a `.cact` model plans like any other', () => {
-  it('accepts a cactus catalog id, and asks presence of the slot the resolver would fill', () => {
+  it('names the slot the resolver fills, and asks presence of that same slot', () => {
     const step = planInstall({ transcription: { runner: 'cactus', id: 'whistle' } }, { lenient: true })
       .find(s => s.role === 'transcription');
     expect(step?.refused).toBeUndefined();
-    expect(slotOf('transcription', 'whistle')).toBe('models/transcription/whistle.cact');
+    // The plan's slot, its presence check and the resolver's target are one file: the entry's format decides it.
+    expect(step?.slot).toBe('models/transcription/whistle.cact');
+    expect(slotOf('transcription', 'whistle', 'cact')).toBe(step?.slot);
+    expect(isModelPresent('/proj', 'transcription', 'whistle', 'cact')).toBe(false);
+  });
+
+  it('refuses a catalog id of another archive format in the plan, naming both — before anything is fetched', () => {
+    // No runner, so llama.cpp: it opens GGUF, and `whistle` is a `.cact` entry.
+    const step = planInstall({ transcription: { id: 'whistle' } }, { lenient: true })
+      .find(s => s.role === 'transcription');
+    expect(step?.refused).toMatch(/whistle.*is a \.cact archive.*opens GGUF/s);
+    expect(step?.refused).toMatch(/model\.transcription\.runner/);
   });
 });
 

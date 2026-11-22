@@ -33,16 +33,28 @@ import type { ServiceArtifacts, ServiceRequirement } from './provision';
 import { setPath } from './config-paths';
 import type { InstallCommand, InstallStep, InstallStepEvent } from './install-protocol';
 
-/** A step with what acquires it: the slot it fills and the spec that satisfies it. The machine step has neither.
- *  `refused` is a step whose block selects nothing it can — carried as the step's failure until a file gives it
- *  a spec, and never resolved, because a slot may still hold what an earlier configuration put there. */
-export interface PlannedStep extends InstallStep {
-  role?: ModelRole;
+/** A step that fills a slot: what acquires it, and the archive format it fills.
+ *
+ *  `refused` is a step whose block selects nothing it can — carried as the step's failure until a file gives it a
+ *  spec, and never resolved, because a slot may still hold what an earlier configuration put there. */
+export interface AcquireStep extends InstallStep {
+  role: ModelRole;
   spec?: ModelSpec;
   refused?: string;
   /** The archive this step fills, from the runtime its block names — decided once, at plan time. */
-  format?: ArchiveFormat;
+  format: ArchiveFormat;
 }
+
+/** A step that acquires nothing: the machine check and its verdict. Modelled apart from {@link AcquireStep} so
+ *  `role`, `spec` and `format` exist only where they mean something. */
+export interface MachineStep extends InstallStep {
+  role?: undefined;
+  spec?: undefined;
+  refused?: undefined;
+  format?: undefined;
+}
+
+export type PlannedStep = MachineStep | AcquireStep;
 
 /** Whether a step's block takes a `path` — the one condition under which a file the reader already has can stand in. */
 const takesFile = (id: string): boolean => `model.${id}.path` in modelSettings;
@@ -87,24 +99,25 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
   };
   const llm = model.llm ?? {};
   const llmSpec: ModelSpec | undefined = llm.path ? { path: llm.path } : llm.id ? { id: llm.id } : undefined;
-  const llmStep: PlannedStep = { id: 'llm', label: 'Downloading the reasoning model', status: 'pending', role: 'llm', format: archiveFor(model, 'llm'), file: takesFile('llm') };
+  const llmStep: AcquireStep = { id: 'llm', label: 'Downloading the reasoning model', status: 'pending', role: 'llm', format: archiveFor(model, 'llm'), file: takesFile('llm') };
   if (llmSpec) {
     try {
-      Object.assign(llmStep, { spec: llmSpec }, acquires('llm', llmSpec, llmStep.format!));
+      Object.assign(llmStep, { spec: llmSpec }, acquires('llm', llmSpec, llmStep.format));
     } catch (err) {
       refuse(llmStep, err);
     }
   }
-  const steps: PlannedStep[] = [{ id: 'machine', label: 'This machine', status: 'pending' }, llmStep];
+  const machine: MachineStep = { id: 'machine', label: 'This machine', status: 'pending' };
+  const steps: PlannedStep[] = [machine, llmStep];
   for (const request of configuredServices(model).flatMap(name => serviceRequirements(name, model))) {
     const role = request.role;
-    const step: PlannedStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, format: archiveFor(model, role), file: takesFile(role) && fileWouldBind(request, model) };
+    const step: AcquireStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, format: archiveFor(model, role), file: takesFile(role) && fileWouldBind(request, model) };
     try {
       const spec = request.select(model);
       // A projector the model chosen does not have is no step at all.
       if (!spec) continue;
       step.spec = spec;
-      Object.assign(step, acquires(role, spec, step.format!));
+      Object.assign(step, acquires(role, spec, step.format));
     } catch (err) {
       refuse(step, err);
     }
@@ -116,7 +129,7 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
 /** Whether a step moves bytes: a catalog id not yet in its slot. A `path`, or a slot to adopt from, is already here. */
 const fetches = (projectRoot: string, step: PlannedStep): boolean =>
   step.role !== undefined && step.spec?.id !== undefined
-  && !isModelPresent(projectRoot, step.role, step.spec.id, step.format ?? 'gguf');
+  && !isModelPresent(projectRoot, step.role, step.spec.id, step.format);
 
 const sameSpec = (a: ModelSpec | undefined, b: ModelSpec | undefined): boolean => a?.id === b?.id && a?.path === b?.path;
 
@@ -220,7 +233,10 @@ export function* install(opts: InstallOpts): Operation<Installed> {
     return refused !== -1 ? refused : steps.findIndex((s) => s.id !== 'machine' && s.status !== 'done');
   };
   for (let i = next(); i !== -1; i = next()) {
-    const step = steps[i];
+    const candidate = steps[i];
+    // `next()` never targets the machine step, and narrowing says so rather than an assertion.
+    if (candidate.role === undefined) continue;
+    const step: AcquireStep = candidate;
     let attempt: Attempt;
     if (step.refused) {
       // Nothing to resolve: a slot may still hold what an earlier configuration put there, and adopting it
@@ -232,7 +248,7 @@ export function* install(opts: InstallOpts): Operation<Installed> {
     }
     if ('artifact' in attempt) {
       artifacts[step.id] = attempt.artifact;
-      set(step, { status: 'done', got: undefined, total: undefined, ...(step.spec?.id ? { note: catalogEntry(step.role!, step.spec.id)?.label ?? step.spec.id } : {}) });
+      set(step, { status: 'done', got: undefined, total: undefined, ...(step.spec?.id ? { note: catalogEntry(step.role, step.spec.id)?.label ?? step.spec.id } : {}) });
       continue;
     }
     if ('error' in attempt) set(step, { status: 'failed', note: message(attempt.error) });
@@ -283,7 +299,7 @@ function fileRefusal(steps: readonly PlannedStep[], id: string): string | undefi
 }
 
 /** Run one step under its controls: a command that arrives while it downloads stops the download and is the outcome. */
-function attemptStep(step: PlannedStep, opts: InstallOpts, controls: Subscription<InstallCommand, void> | undefined, onProgress: (got: number, total: number) => void): Operation<Attempt> {
+function attemptStep(step: AcquireStep, opts: InstallOpts, controls: Subscription<InstallCommand, void> | undefined, onProgress: (got: number, total: number) => void): Operation<Attempt> {
   return scoped(function* () {
     const controller = new AbortController();
     let command: InstallCommand | undefined;
@@ -299,9 +315,9 @@ function attemptStep(step: PlannedStep, opts: InstallOpts, controls: Subscriptio
       const artifact = yield* call(() =>
         resolveModel({
           projectRoot: opts.projectRoot,
-          role: step.role!,
+          role: step.role,
           spec: step.spec,
-          format: step.format ?? 'gguf',
+          format: step.format,
           onProgress,
           signal: controller.signal,
           ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),

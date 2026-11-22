@@ -394,6 +394,23 @@ function tagOf(p: string): Buffer | null {
 }
 
 /**
+ * Why an id cannot be resolved by a runtime: its catalog entry is another archive format. Undefined when it can —
+ * an id this catalog does not know takes the runtime's format, since there is no other answer to take.
+ *
+ * The plan asks this and so does the resolver, so a pairing mistake shows up before anything is fetched rather
+ * than half-way through the walk.
+ */
+export function archiveMismatch(role: ModelRole, id: string, format: ArchiveFormat): string | undefined {
+  const actual = formatOf(role, id, format);
+  if (actual === format) return undefined;
+  return (
+    `Model "${id}" (role "${role}") is a ${ARCHIVES[actual].name} archive, but this runtime opens ` +
+    `${ARCHIVES[format].name}: set model.${role}.runner to the runtime that reads it, or name an id of the ` +
+    `right format.`
+  );
+}
+
+/**
  * Resolve a `(role, spec)` to a concrete local archive path, fetching +
  * verifying if needed. The walk (dx.md §3.2):
  *
@@ -430,16 +447,10 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   // owns beside it, full or not — a slot filled by the download that finally completed is never fetched
   // again, so the fetch alone would leave what earlier, killed attempts left there for good.
   if (spec?.id) {
-    // A runtime opens what it declared. A catalog entry of another format is a configuration mistake, named
-    // before a slot is looked at: a file already sitting there would be handed to a runtime that cannot read it.
-    const actual = formatOf(role, spec.id, format);
-    if (actual !== format) {
-      throw new Error(
-        `Model "${spec.id}" (role "${role}") is a ${ARCHIVES[actual].name} archive, but this runtime opens ` +
-          `${ARCHIVES[format].name}: set model.${role}.runner to the runtime that reads it, or name an id of the ` +
-          `right format.`,
-      );
-    }
+    // A runtime opens what it declared, and the plan has already been told so; a file already sitting in a slot
+    // of the wrong format would otherwise be handed to a runtime that cannot read it.
+    const mismatch = archiveMismatch(role, spec.id, format);
+    if (mismatch !== undefined) throw new Error(mismatch);
     const slot = modelSlot(projectRoot, role, spec.id, format);
     sweepAbandonedPartials(slot);
     if (fs.existsSync(slot)) return slot;
