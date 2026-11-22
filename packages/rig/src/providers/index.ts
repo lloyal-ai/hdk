@@ -113,12 +113,12 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         archive: 'cact',
         bind: (artifact, block) => createCactusTranscriber(artifact, block),
         refuse: block => {
-          // Refusal is about acquisition: a key here would fetch a file this runtime never reads. A catalog id
-          // names a GGUF slot while a `.cact` arrives as a path, and a projector is a second file with nothing
-          // to pair it. Tuning keys are not refused — the schema fills them into every block, so their presence
-          // says nothing about intent, and the engine reports what it used in `provenance` instead.
+          // Refusal is about acquisition: what is refused here would fetch a file this runtime never reads. A
+          // projector is a second file with nothing to pair it, since the engine decodes its own archive; a
+          // catalog id is fine, because a `.cact` fills its own slot like any other model. Tuning keys are not
+          // refused — the schema fills them into every block, so presence says nothing about intent, and the
+          // engine reports what it used in `provenance` instead.
           const ignored = ([
-            ['id', block.id],
             ['projector.id', block.projector?.id],
             ['projector.path', block.projector?.path],
           ] as const)
@@ -126,7 +126,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
             .map(([key]) => `model.transcription.${key}`);
           return ignored.length === 0
             ? undefined
-            : `the Cactus engine reads a .cact by path, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} it never reads; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
+            : `the Cactus engine decodes its own archive, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} nothing pairs; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
         },
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,

@@ -23,6 +23,7 @@ import {
   fetchVerified,
   sweepAbandonedPartials,
   modelSlot,
+  slotOf,
   isModelPresent,
   MODEL_CATALOG,
   DownloadStopped,
@@ -148,6 +149,67 @@ describe('the slot: one derivation of where a catalog id lives', () => {
     put('models/reranker/r1.gguf');
     expect(isModelPresent(root, 'reranker', 'r1')).toBe(true);
     expect(() => modelSlot(root, 'llm', '../x')).toThrow(/Invalid model id/);
+  });
+});
+
+describe('the archive format: one table decides the slot, the scan and the check', () => {
+  const write = (rel: string, bytes: Buffer): void => {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, bytes);
+  };
+  /** A Minimal file that announces itself the way the format says: GGUF by name, `.cact` by tag. */
+  const gguf = (): Buffer => Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(60)]);
+  const cact = (tag = 0x05e12a84): Buffer => {
+    const head = Buffer.alloc(64);
+    head.writeUInt32LE(tag, 0);
+    return head;
+  };
+
+  it('derives a catalog id\'s slot from its entry, so every caller agrees without passing a format', () => {
+    // `whistle` is a `cact` entry; `qwen3-asr-0.6b-q8` is a GGUF one. Neither caller names a format.
+    expect(modelSlot(root, 'transcription', 'whistle')).toBe(path.join(root, 'models/transcription/whistle.cact'));
+    expect(modelSlot(root, 'transcription', 'qwen3-asr-0.6b-q8')).toBe(path.join(root, 'models/transcription/qwen3-asr-0.6b-q8.gguf'));
+    expect(isModelPresent(root, 'transcription', 'whistle')).toBe(false);
+    write('models/transcription/whistle.cact', cact());
+    expect(isModelPresent(root, 'transcription', 'whistle')).toBe(true);
+    expect(isModelPresent(root, 'transcription', 'qwen3-asr-0.6b-q8')).toBe(false);
+  });
+
+  it('accepts both published `.cact` tags, and refuses a file that carries neither', async () => {
+    write('models/transcription/a.cact', cact(0x05e12a83));
+    write('models/transcription/b.cact', cact());
+    write('models/transcription/bad.cact', Buffer.from('not a cactus archive'));
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/a.cact' }, format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/a.cact'));
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/b.cact' }, format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/b.cact'));
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/bad.cact' }, format: 'cact' }))
+      .rejects.toThrow(/not a \.cact archive/);
+    // And a `.cact` named as a GGUF path is refused the same way round.
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/b.cact' } }))
+      .rejects.toThrow(/not a GGUF model file/);
+  });
+
+  it('adopts the sole file of the format it was asked for, ignoring the other format', async () => {
+    write('models/transcription/only.cact', cact());
+    write('models/transcription/other.gguf', gguf());
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/only.cact'));
+  });
+
+  it('refuses a catalog id of another format, naming both, before fetching anything', async () => {
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'whistle' } }))
+      .rejects.toThrow(/whistle.*is a \.cact archive.*opens GGUF/s);
+  });
+
+  it('the catalog carries Whistle as a `.cact` whose digest and size are pinned', () => {
+    const entry = MODEL_CATALOG.find((e) => e.id === 'whistle');
+    expect(entry?.format).toBe('cact');
+    expect(entry?.role).toBe('transcription');
+    expect(entry?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(entry?.sizeBytes).toBe(16_919_407);
+    expect(entry?.urls[0]).toBe('https://models.lloyal.ai/whistle.cact');
   });
 });
 

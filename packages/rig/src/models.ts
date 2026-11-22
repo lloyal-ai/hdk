@@ -2,8 +2,8 @@
  * Model catalog + verified, project-local resolution/fetch.
  *
  * The platform's curated default models, and the one walk that turns a
- * `harness.yml` model spec + a role into a concrete `.gguf` path — fetching
- * into the project's `models/<role>/<id>.gguf` slot on first use, **fail-closed
+ * `harness.yml` model spec + a role into a concrete archive path — fetching
+ * into the project's `models/<role>/<id><ext>` slot on first use, **fail-closed
  * digest-verified** against the catalog's `sha256`. This lives in the platform
  * (a dep of the generated project), not in user-editable scaffold code, so the
  * integrity check can't be weakened downstream — the same trust bar as the
@@ -36,7 +36,7 @@ export type ModelRole = SelectionRole<keyof typeof modelSettings>;
  * dropped or `path:`-referenced weight is trusted by possession.
  */
 export interface ModelCatalogEntry {
-  /** Stable id; the on-disk slot is `models/<role>/<id>.gguf`. */
+  /** Stable id; the on-disk slot is `models/<role>/<id><ext>`, `ext` from this entry's `format`. */
   id: string;
   role: ModelRole;
   /** Human label for progress + errors. */
@@ -47,6 +47,9 @@ export interface ModelCatalogEntry {
   sha256: string;
   /** Approx size, for a progress ETA when Content-Length is absent. */
   sizeBytes: number;
+  /** The archive this entry is. Absent means `gguf`; a runtime that opens another format refuses a mismatch
+   *  rather than fetching a file it cannot read. */
+  format?: ArchiveFormat;
   /** The context (nCtx) the model takes when the harness sets none: rig binds an embedding model at it, and the
    *  `lloyal-ai` CLI, from its own copy of this catalog, writes an llm's into a new project's `harness.yml`. */
   recommendedContext?: number;
@@ -76,7 +79,7 @@ export interface ModelCatalogEntry {
 const USER_AGENT = '@lloyal-labs/rig model-fetch';
 
 /**
- * A path segment safe to interpolate into `models/<role>/<id>.gguf` — a plain
+ * A path segment safe to interpolate into `models/<role>/<id><ext>` — a plain
  * name: no path separators, no `..`, no leading dot. Guards a config `id` or
  * `role` from escaping the project's `models/` directory.
  */
@@ -90,30 +93,42 @@ function assertSafeSegment(kind: 'role' | 'id', value: string): void {
   }
 }
 
-/** Where a catalog id lives once fetched — ONE derivation of the slot, so a caller asking "is this here?"
- *  and the resolver deciding "must I fetch this?" can never disagree. */
-export function modelSlot(projectRoot: string, role: ModelRole, id: string): string {
-  return path.join(projectRoot, slotOf(role, id));
+/** The archive an id is: what its catalog entry says, or — for an id this catalog does not know — the format
+ *  the caller's runtime opens. The ONE owner of that fallback, so a caller that knows the runtime and one that
+ *  does not still agree about where the id lives. */
+export function formatOf(role: ModelRole, id: string, preferred: ArchiveFormat = 'gguf'): ArchiveFormat {
+  return catalogEntry(role, id)?.format ?? preferred;
 }
 
-/** The slot a catalog model fills, relative to the project: `models/<role>/<id>.gguf` — the ONE spelling of
- *  the layout, which {@link modelSlot} roots and the install shows a reader. */
-export function slotOf(role: ModelRole, id: string): string {
+/** Where a catalog id lives once fetched — ONE derivation of the slot, so a caller asking "is this here?" and the
+ *  resolver deciding "must I fetch this?" can never disagree: both pass the runtime's format and read the entry's
+ *  through {@link formatOf}. */
+export function modelSlot(projectRoot: string, role: ModelRole, id: string, preferred: ArchiveFormat = 'gguf'): string {
+  return path.join(projectRoot, slotOf(role, id, preferred));
+}
+
+/** The relative slot for an id of a given format — the one place the layout is spelled, guards included. */
+function slotPath(role: ModelRole, id: string, format: ArchiveFormat): string {
   assertSafeSegment('role', role);
   assertSafeSegment('id', id);
-  return path.posix.join('models', role, `${id}.gguf`);
+  return path.posix.join('models', role, `${id}${ARCHIVES[format].extension}`);
+}
+
+/** The slot a catalog id fills: its entry's format decides the extension, else the runtime's. */
+export function slotOf(role: ModelRole, id: string, preferred: ArchiveFormat = 'gguf'): string {
+  return slotPath(role, id, formatOf(role, id, preferred));
 }
 
 /** Whether a catalog id is already on disk — what a boot asks before deciding whether there is anything to
  *  acquire at all. */
-export function isModelPresent(projectRoot: string, role: ModelRole, id: string): boolean {
-  return fs.existsSync(modelSlot(projectRoot, role, id));
+export function isModelPresent(projectRoot: string, role: ModelRole, id: string, preferred: ArchiveFormat = 'gguf'): boolean {
+  return fs.existsSync(modelSlot(projectRoot, role, id, preferred));
 }
 
 /**
  * The platform's default catalog. Extend by adding an entry — no plumbing
  * change. `id`s name the model (`qwen3.5-4b`), matching the on-disk slot
- * `models/<role>/<id>.gguf`.
+ * `models/<role>/<id><ext>`, `ext` from the entry's `format`.
  */
 
 /** nomic-embed-text v1.5's prefixes, from its card: required, and the space after each colon is part of it. */
@@ -135,6 +150,16 @@ const EMBEDDINGGEMMA_2_FRAMING: EmbeddingFraming = {
   similarity: { query: 'task: sentence similarity | query: ', document: 'task: sentence similarity | query: ' },
 };
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
+  {
+    id: 'whistle', role: 'transcription', label: 'Whistle 60M · Cactus', format: 'cact',
+    // Our mirror first: 16.9 MB, digest-pinned below, byte-identical to the upstream model card's file.
+    urls: [
+      'https://models.lloyal.ai/whistle.cact',
+      'https://huggingface.co/Cactus-Compute/whistle/resolve/88cb00eeb8928ddbcd410b491584f938ba030b07/whistle.cact',
+    ],
+    sha256: 'b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb',
+    sizeBytes: 16_919_407,
+  },
   {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
@@ -303,15 +328,29 @@ export interface ModelSpec {
  *  single-file archive, which no GGUF reader can open. */
 export type ArchiveFormat = 'gguf' | 'cact';
 
+/** What a format is: the extension its slot carries, and how a file of it announces itself. One table, so the
+ *  slot, the directory scan and the check cannot disagree about what a `.cact` is. */
+const ARCHIVES: Record<ArchiveFormat, {
+  readonly extension: string;
+  /** How the format is named in a message. */
+  readonly name: string;
+  /** Why a file of another kind is not it — the one thing a reader can be told before the load fails. */
+  readonly refusal: string;
+  readonly opens: (path: string) => boolean;
+}> = {
+  gguf: { extension: '.gguf', name: 'GGUF', refusal: 'is not a GGUF model file', opens: isGguf },
+  cact: { extension: '.cact', name: '.cact', refusal: 'is not a .cact archive', opens: isCact },
+};
+
 export interface ResolveModelOpts {
   /** Project root (where `models/` lives). */
   projectRoot: string;
   role: ModelRole;
   /** The `harness.yml` entry for this role (may be omitted → scan the slot). */
   spec?: ModelSpec;
-  /** The archive the role's runtime opens; a GGUF file unless a row says otherwise. This governs the `path:`
-   *  branch, which is what a bundled engine uses: catalog slots and the directory scan are GGUF by
-   *  construction, so a second archive format arrives by path. */
+  /** The archive the runtime opens, and therefore what this resolve must produce: a path, a slot or a scan of
+   *  another format is refused rather than returned. The slot's extension comes from the catalog entry, so this
+   *  is the runtime's requirement, not a second opinion about the layout. */
   format?: ArchiveFormat;
   onProgress?: ModelProgress;
   /** Inject a non-default `fetch` (proxied network, or tests). Defaults to global `fetch`. */
@@ -321,25 +360,48 @@ export interface ResolveModelOpts {
   signal?: AbortSignal;
 }
 
+/**
+ * A `.cact` announces itself with a tag in its first four bytes (little-endian): `0x05E12A83` is the Needle 2
+ * format, `0x05E12A84` is Needle 3, which Whistle is. The format's own documentation calls the tag "the
+ * contract"; a generation this build cannot read is the engine's refusal, not ours.
+ */
+const CACT_TAGS: readonly number[] = [0x05e12a83, 0x05e12a84];
+function isCact(p: string): boolean {
+  const head = tagOf(p);
+  return head !== null && CACT_TAGS.includes(head.readUInt32LE(0));
+}
+
 /** The first four bytes of every GGUF file spell its name. */
 function isGguf(p: string): boolean {
-  const fd = fs.openSync(p, 'r');
+  const head = tagOf(p);
+  return head !== null && head.toString('latin1') === 'GGUF';
+}
+
+/** A file's first four bytes, or nothing when it cannot be read as one. Every format's test reads its tag, so
+ *  the read itself lives once. */
+function tagOf(p: string): Buffer | null {
   try {
-    const head = Buffer.alloc(4);
-    return fs.readSync(fd, head, 0, 4, 0) === 4 && head.toString('latin1') === 'GGUF';
-  } finally {
-    fs.closeSync(fd);
+    const fd = fs.openSync(p, 'r');
+    try {
+      const head = Buffer.alloc(4);
+      return fs.readSync(fd, head, 0, 4, 0) === 4 ? head : null;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
   }
 }
 
 /**
- * Resolve a `(role, spec)` to a concrete local `.gguf` path, fetching +
+ * Resolve a `(role, spec)` to a concrete local archive path, fetching +
  * verifying if needed. The walk (dx.md §3.2):
  *
  *   explicit `path:`                  → use as-is (no copy; trusted by possession — a file, opening as a GGUF)
- *   `models/<role>/<id>.gguf` present → use it
+ *   `models/<role>/<id><ext>` present → use it
  *   `id:`                             → catalog fetch + fail-closed digest → write the slot
- *   no id                             → exactly one `.gguf` in the role dir → adopt; >1 → fail clearly
+ *   no id                             → exactly one file of the required format in the role dir → adopt; >1 →
+ *                                       fail clearly
  */
 export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   const { projectRoot, role, spec, format = 'gguf', onProgress, fetchImpl, signal } = opts;
@@ -358,9 +420,8 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
     if (!stat.isFile()) {
       throw new Error(`Model path for role "${role}" is not a file: ${p}`);
     }
-    // The one thing a reader can be told before the load fails on it: a GGUF file opens with its own name.
-    if (format === 'gguf' && !isGguf(p)) {
-      throw new Error(`Model path for role "${role}" is not a GGUF model file: ${p}`);
+    if (!ARCHIVES[format].opens(p)) {
+      throw new Error(`Model path for role "${role}" ${ARCHIVES[format].refusal}: ${p}`);
     }
     return p;
   }
@@ -369,28 +430,38 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   // owns beside it, full or not — a slot filled by the download that finally completed is never fetched
   // again, so the fetch alone would leave what earlier, killed attempts left there for good.
   if (spec?.id) {
-    const slot = modelSlot(projectRoot, role, spec.id);
+    // A runtime opens what it declared. A catalog entry of another format is a configuration mistake, named
+    // before a slot is looked at: a file already sitting there would be handed to a runtime that cannot read it.
+    const actual = formatOf(role, spec.id, format);
+    if (actual !== format) {
+      throw new Error(
+        `Model "${spec.id}" (role "${role}") is a ${ARCHIVES[actual].name} archive, but this runtime opens ` +
+          `${ARCHIVES[format].name}: set model.${role}.runner to the runtime that reads it, or name an id of the ` +
+          `right format.`,
+      );
+    }
+    const slot = modelSlot(projectRoot, role, spec.id, format);
     sweepAbandonedPartials(slot);
     if (fs.existsSync(slot)) return slot;
     const entry = catalogEntry(role, spec.id);
-    if (!entry) {
+    if (entry === undefined) {
       throw new Error(
         `Model "${spec.id}" (role "${role}") isn't at ${slot} and isn't in the catalog. ` +
-          `Drop the .gguf there, or set a known catalog id.`,
+          `Drop a ${ARCHIVES[format].extension} there, or set a known catalog id.`,
       );
     }
     return fetchVerified(entry, slot, { onProgress, fetchImpl, signal });
   }
 
-  // 4. no id / no path → adopt the sole .gguf in the role dir, or fail clearly.
+  // 4. no id / no path → adopt the sole file of the required format in the role dir, or fail clearly.
   // Guard for a real directory (a file at models/<role> shouldn't ENOTDIR) and
-  // count only regular `.gguf` files (not a directory that happens to end .gguf).
+  // count only regular files of the required format (not a directory that happens to carry the extension).
   let present: string[] = [];
   try {
     if (fs.statSync(roleDir).isDirectory()) {
       present = fs
         .readdirSync(roleDir, { withFileTypes: true })
-        .filter((d) => d.isFile() && d.name.endsWith('.gguf'))
+        .filter((d) => d.isFile() && d.name.endsWith(ARCHIVES[format].extension))
         .map((d) => d.name);
     }
   } catch {
@@ -400,11 +471,11 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   if (present.length === 0) {
     throw new Error(
       `No model configured for role "${role}" and none in models/${role}/. ` +
-        `Set an id/path in harness.yml, or drop a .gguf there.`,
+        `Set an id/path in harness.yml, or drop a ${ARCHIVES[format].extension} there.`,
     );
   }
   throw new Error(
-    `Ambiguous model for role "${role}": ${present.length} .gguf files in models/${role}/ ` +
+    `Ambiguous model for role "${role}": ${present.length} ${ARCHIVES[format].extension} files in models/${role}/ ` +
       `(${present.join(', ')}). Set an explicit id/path in harness.yml.`,
   );
 }

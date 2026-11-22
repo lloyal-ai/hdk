@@ -51,7 +51,8 @@ describe('the provider table', () => {
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 8192, maxTokens: 1024 })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { id: 'pair' } })).toMatch(/model\.transcription\.projector\.id/);
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { path: './p.gguf' } })).toMatch(/model\.transcription\.projector\.path/);
-    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', id: 'whistle' })).toMatch(/model\.transcription\.id/);
+    // A catalog id is read: it resolves a `.cact` into its own slot (models.ts), so it is not refused.
+    expect(runtimes.cactus?.refuse?.({ id: 'whistle' })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
     expect(runtimes.llamacpp?.refuse).toBeUndefined();
   });

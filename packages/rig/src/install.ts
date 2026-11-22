@@ -27,7 +27,7 @@ import type { ModelFamily } from './config';
 import type { BaseHarnessConfig, ConfigPatch } from './runner';
 import { checkMachine, gb, refusalMessage } from './machine';
 import { catalogEntry, isModelPresent, resolveModel, slotOf } from './models';
-import type { ModelCatalogEntry, ModelRole, ModelSpec } from './models';
+import type { ArchiveFormat, ModelCatalogEntry, ModelRole, ModelSpec } from './models';
 import { archiveFor, configuredServices, serviceRequirements } from './provision';
 import type { ServiceArtifacts, ServiceRequirement } from './provision';
 import { setPath } from './config-paths';
@@ -40,6 +40,8 @@ export interface PlannedStep extends InstallStep {
   role?: ModelRole;
   spec?: ModelSpec;
   refused?: string;
+  /** The archive this step fills, from the runtime its block names — decided once, at plan time. */
+  format?: ArchiveFormat;
 }
 
 /** Whether a step's block takes a `path` — the one condition under which a file the reader already has can stand in. */
@@ -60,9 +62,9 @@ function fileWouldBind(request: ServiceRequirement, model: ModelFamily): boolean
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** What a spec acquires and where it goes, for a reader: the catalog's name and the slot, or the file's own name and path. */
-function acquires(role: ModelRole, spec: ModelSpec): Pick<InstallStep, 'model' | 'slot'> {
+function acquires(role: ModelRole, spec: ModelSpec, format: ArchiveFormat): Pick<InstallStep, 'model' | 'slot'> {
   if (spec.path) return { model: spec.path.split('/').pop() ?? spec.path, slot: spec.path };
-  if (spec.id) return { model: catalogEntry(role, spec.id)?.label ?? spec.id, slot: slotOf(role, spec.id) };
+  if (spec.id) return { model: catalogEntry(role, spec.id)?.label ?? spec.id, slot: slotOf(role, spec.id, format) };
   return {};
 }
 
@@ -85,10 +87,10 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
   };
   const llm = model.llm ?? {};
   const llmSpec: ModelSpec | undefined = llm.path ? { path: llm.path } : llm.id ? { id: llm.id } : undefined;
-  const llmStep: PlannedStep = { id: 'llm', label: 'Downloading the reasoning model', status: 'pending', role: 'llm', file: takesFile('llm') };
+  const llmStep: PlannedStep = { id: 'llm', label: 'Downloading the reasoning model', status: 'pending', role: 'llm', format: archiveFor(model, 'llm'), file: takesFile('llm') };
   if (llmSpec) {
     try {
-      Object.assign(llmStep, { spec: llmSpec }, acquires('llm', llmSpec));
+      Object.assign(llmStep, { spec: llmSpec }, acquires('llm', llmSpec, llmStep.format!));
     } catch (err) {
       refuse(llmStep, err);
     }
@@ -96,13 +98,13 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
   const steps: PlannedStep[] = [{ id: 'machine', label: 'This machine', status: 'pending' }, llmStep];
   for (const request of configuredServices(model).flatMap(name => serviceRequirements(name, model))) {
     const role = request.role;
-    const step: PlannedStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, file: takesFile(role) && fileWouldBind(request, model) };
+    const step: PlannedStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, format: archiveFor(model, role), file: takesFile(role) && fileWouldBind(request, model) };
     try {
       const spec = request.select(model);
       // A projector the model chosen does not have is no step at all.
       if (!spec) continue;
       step.spec = spec;
-      Object.assign(step, acquires(role, spec));
+      Object.assign(step, acquires(role, spec, step.format!));
     } catch (err) {
       refuse(step, err);
     }
@@ -113,7 +115,8 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
 
 /** Whether a step moves bytes: a catalog id not yet in its slot. A `path`, or a slot to adopt from, is already here. */
 const fetches = (projectRoot: string, step: PlannedStep): boolean =>
-  step.role !== undefined && step.spec?.id !== undefined && !isModelPresent(projectRoot, step.role, step.spec.id);
+  step.role !== undefined && step.spec?.id !== undefined
+  && !isModelPresent(projectRoot, step.role, step.spec.id, step.format ?? 'gguf');
 
 const sameSpec = (a: ModelSpec | undefined, b: ModelSpec | undefined): boolean => a?.id === b?.id && a?.path === b?.path;
 
@@ -184,7 +187,7 @@ export function* install(opts: InstallOpts): Operation<Installed> {
   // says the one thing a view that asks must be told: the empty list, the decision that nothing (more) is
   // acquired. A placement announces its binding before the install runs, so no session phase can say it.
   let announced = false;
-  const send = (): void => opts.report({ type: 'install:step', steps: steps.map(({ role: _r, spec: _s, refused: _f, ...step }) => ({ ...step })) });
+  const send = (): void => opts.report({ type: 'install:step', steps: steps.map(({ role: _r, spec: _s, refused: _f, format: _fm, ...step }) => ({ ...step })) });
   const publish = (): void => { announced = true; send(); };
   const set = (step: PlannedStep, patch: Partial<InstallStep>): void => {
     Object.assign(step, patch);
@@ -298,7 +301,7 @@ function attemptStep(step: PlannedStep, opts: InstallOpts, controls: Subscriptio
           projectRoot: opts.projectRoot,
           role: step.role!,
           spec: step.spec,
-          format: archiveFor(opts.model, step.role!),
+          format: step.format ?? 'gguf',
           onProgress,
           signal: controller.signal,
           ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),

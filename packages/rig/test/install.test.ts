@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { run, createSignal, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
-import { DownloadStopped } from '../src/models';
+import { DownloadStopped, isModelPresent, slotOf } from '../src/models';
 import type { InstallCommand, InstallStepEvent } from '../src/install-protocol';
 
 const { resolveModel, present } = vi.hoisted(() => ({
@@ -35,6 +35,15 @@ beforeEach(() => {
 });
 
 const ids = (ev: InstallStepEvent): string => ev.steps.map((s) => `${s.id}:${s.status}`).join(' ');
+
+describe('a `.cact` model plans like any other', () => {
+  it('accepts a cactus catalog id, and asks presence of the slot the resolver would fill', () => {
+    const step = planInstall({ transcription: { runner: 'cactus', id: 'whistle' } }, { lenient: true })
+      .find(s => s.role === 'transcription');
+    expect(step?.refused).toBeUndefined();
+    expect(slotOf('transcription', 'whistle')).toBe('models/transcription/whistle.cact');
+  });
+});
 
 describe('planInstall: the steps, from the model family alone', () => {
   it('the machine, the model, then every configured service in the table\'s order — each with its spec, derived where the block names none', () => {
