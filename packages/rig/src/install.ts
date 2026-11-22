@@ -28,7 +28,7 @@ import type { BaseHarnessConfig, ConfigPatch } from './runner';
 import { checkMachine, gb, refusalMessage } from './machine';
 import { catalogEntry, isModelPresent, resolveModel, slotOf } from './models';
 import type { ModelCatalogEntry, ModelRole, ModelSpec } from './models';
-import { configuredServices, serviceRequirements } from './provision';
+import { archiveFor, configuredServices, serviceRequirements } from './provision';
 import type { ServiceArtifacts, ServiceRequirement } from './provision';
 import { setPath } from './config-paths';
 import type { InstallCommand, InstallStep, InstallStepEvent } from './install-protocol';
@@ -94,7 +94,7 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
     }
   }
   const steps: PlannedStep[] = [{ id: 'machine', label: 'This machine', status: 'pending' }, llmStep];
-  for (const request of configuredServices(model).flatMap(name => serviceRequirements(name))) {
+  for (const request of configuredServices(model).flatMap(name => serviceRequirements(name, model))) {
     const role = request.role;
     const step: PlannedStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, file: takesFile(role) && fileWouldBind(request, model) };
     try {
@@ -298,6 +298,7 @@ function attemptStep(step: PlannedStep, opts: InstallOpts, controls: Subscriptio
           projectRoot: opts.projectRoot,
           role: step.role!,
           spec: step.spec,
+          format: archiveFor(opts.model, step.role!),
           onProgress,
           signal: controller.signal,
           ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),

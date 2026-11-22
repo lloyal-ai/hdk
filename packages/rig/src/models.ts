@@ -299,12 +299,20 @@ export interface ModelSpec {
   path?: string;
 }
 
+/** The archive a role's runtime opens. `gguf` is checked by its magic; `cact` is the Cactus engine's
+ *  single-file archive, which no GGUF reader can open. */
+export type ArchiveFormat = 'gguf' | 'cact';
+
 export interface ResolveModelOpts {
   /** Project root (where `models/` lives). */
   projectRoot: string;
   role: ModelRole;
   /** The `harness.yml` entry for this role (may be omitted → scan the slot). */
   spec?: ModelSpec;
+  /** The archive the role's runtime opens; a GGUF file unless a row says otherwise. This governs the `path:`
+   *  branch, which is what a bundled engine uses: catalog slots and the directory scan are GGUF by
+   *  construction, so a second archive format arrives by path. */
+  format?: ArchiveFormat;
   onProgress?: ModelProgress;
   /** Inject a non-default `fetch` (proxied network, or tests). Defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
@@ -334,7 +342,7 @@ function isGguf(p: string): boolean {
  *   no id                             → exactly one `.gguf` in the role dir → adopt; >1 → fail clearly
  */
 export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
-  const { projectRoot, role, spec, onProgress, fetchImpl, signal } = opts;
+  const { projectRoot, role, spec, format = 'gguf', onProgress, fetchImpl, signal } = opts;
   assertSafeSegment('role', role);
   const roleDir = path.join(projectRoot, 'models', role);
 
@@ -351,7 +359,7 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
       throw new Error(`Model path for role "${role}" is not a file: ${p}`);
     }
     // The one thing a reader can be told before the load fails on it: a GGUF file opens with its own name.
-    if (!isGguf(p)) {
+    if (format === 'gguf' && !isGguf(p)) {
       throw new Error(`Model path for role "${role}" is not a GGUF model file: ${p}`);
     }
     return p;

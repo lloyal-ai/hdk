@@ -36,7 +36,10 @@ export interface TranscriberFrame {
 
 /** A transcriber built from a frame: every runtime differs only in `decode`. */
 export function transcriberOf(frame: TranscriberFrame): Transcriber {
-  const limits = Object.freeze(audioAdmission(frame.tuning));
+  // The four admission keys, taken here so a provider can hand over its block without the block's own tuning
+  // reaching `audioAdmission`, which validates every field it is given.
+  const { maxBytes, maxDurationSeconds, maxChannels, maxSampleRate } = frame.tuning;
+  const limits = Object.freeze(audioAdmission({ maxBytes, maxDurationSeconds, maxChannels, maxSampleRate }));
   return {
     limits,
     bias: frame.bias,

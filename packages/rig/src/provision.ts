@@ -17,10 +17,10 @@ import type { Operation } from 'effection';
 import type { ContextOptions } from '@lloyal-labs/sdk';
 import type { ModelFamily } from './config';
 import { resolveModel } from './models';
-import type { ModelProgress, ModelRole, ModelSpec } from './models';
+import type { ArchiveFormat, ModelProgress, ModelRole, ModelSpec } from './models';
 import { SERVICES, Services } from './services';
 import type { Service, ServiceMap } from './services';
-import { providers } from './providers';
+import { providers, runtimeOf } from './providers';
 import type { ModelBlock, ProviderRow } from './providers';
 
 /**
@@ -53,10 +53,12 @@ export interface ServiceRequirement {
   select(model: ModelFamily): ModelSpec | undefined;
 }
 
-export function serviceRequirements<K extends Service>(name: K): ServiceRequirement[] {
+export function serviceRequirements<K extends Service>(name: K, model: ModelFamily): ServiceRequirement[] {
   const row: ProviderRow<K> = providers[name];
-  const primary: ServiceRequirement = { role: name, name: row.name, select: model => specOf(name, model) };
-  const projector = row.projector;
+  const primary: ServiceRequirement = { role: name, name: row.name, select: family => specOf(name, family) };
+  // The runtime a block chooses decides whether a companion file exists at all: the Cactus engine decodes its
+  // own archive, so a block naming it asks for one file, not two.
+  const projector = runtimeOf(name, selectedBlock(name, model)).projector;
   return projector ? [primary, {
     role: projector.role, name: projector.name,
     select: model => projector.select(selectedBlock(name, model)),
@@ -89,10 +91,17 @@ export function specOf(name: Service, model: ModelFamily): ModelSpec {
   return spec;
 }
 
+/** Which archive a role opens: what the runtime its service's block chooses declares, and GGUF for a companion
+ *  file, which no runtime has ever varied. The walk asks this, so it never names an engine. */
+export function archiveFor(model: ModelFamily, role: ModelRole): ArchiveFormat {
+  const named = SERVICES.find(service => service === role);
+  return named === undefined ? 'gguf' : runtimeOf(named, selectedBlock(named, model)).archive;
+}
+
 /** What the row says stops its block from being bound, before anything runs — a refusal no file can answer. */
 export function refusalOf<K extends Service>(name: K, model: ModelFamily): string | undefined {
-  const row: ProviderRow<K> = providers[name];
-  return row.refuse?.(selectedBlock(name, model));
+  const block = selectedBlock(name, model);
+  return runtimeOf(name, block).refuse?.(block);
 }
 
 /**
@@ -103,14 +112,15 @@ export function refusalOf<K extends Service>(name: K, model: ModelFamily): strin
  */
 export function* resolveServices(configured: readonly Service[], opts: ProvisionOpts): Operation<ServiceArtifacts> {
   const artifacts: ServiceArtifacts = {};
-  const requested = configured.flatMap(name => serviceRequirements(name).map(requirement => ({
+  const requested = configured.flatMap(name => serviceRequirements(name, opts.model).map(requirement => ({
     name, role: requirement.role, spec: requirement.select(opts.model),
   })));
   for (const { name, role, spec } of requested) {
     if (!spec) continue;
     const onProgress: ModelProgress | undefined = opts.onProgress ? (got, total) => opts.onProgress!(name, got, total) : undefined;
+    const format = archiveFor(opts.model, role);
     artifacts[role] = yield* call(() =>
-      resolveModel({ projectRoot: opts.projectRoot, role, spec, ...(onProgress ? { onProgress } : {}) }),
+      resolveModel({ projectRoot: opts.projectRoot, role, spec, format, ...(onProgress ? { onProgress } : {}) }),
     );
   }
   return artifacts;
@@ -135,9 +145,11 @@ export function* bindServices(artifacts: ServiceArtifacts, model: ModelFamily): 
 /** One provider's instance into the bag: what `bind` yields, or — for a trunk provider, whose artifact is already
  *  on the resident context — the marker that says it is there. */
 function* bindRow<K extends Service>(bound: Partial<ServiceMap>, name: K, artifact: string, model: ModelFamily, artifacts: ServiceArtifacts): Operation<void> {
-  const row: ProviderRow<K> = providers[name];
   const block = selectedBlock(name, model);
-  bound[name] = row.bind ? yield* row.bind(artifact, block, row.projector ? artifacts[row.projector.role] : undefined) : ({ artifact } as ServiceMap[K]);
+  const runtime = runtimeOf(name, block);
+  bound[name] = runtime.bind
+    ? yield* runtime.bind(artifact, block, runtime.projector ? artifacts[runtime.projector.role] : undefined)
+    : ({ artifact } as ServiceMap[K]);
 }
 
 /**

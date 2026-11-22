@@ -46,9 +46,8 @@ export function createTranscriber(modelPath: string, projectorPath: string, opts
       projector: opts.projector?.path ? 'local' : opts.projector?.id ?? 'paired',
       sampleRate, context, maxTokens,
     });
-    const { maxBytes, maxDurationSeconds, maxChannels, maxSampleRate } = opts;
     yield* provide(transcriberOf({
-      tuning: { maxBytes, maxDurationSeconds, maxChannels, maxSampleRate },
+      tuning: opts,
       bias,
       provenance,
       decode: (audio, hint, limits) => service.run(function* (ctx) {

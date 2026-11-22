@@ -5,14 +5,16 @@ import { describe, it, expect } from 'vitest';
 import { SERVICES } from '../src/services';
 import { providers } from '../src/providers';
 import { modelSettings } from '../src/config';
+import { TRANSCRIPTION_RUNNERS } from '../src/runtimes';
 import type { ConfigKey } from '../src/config';
 
 describe('the provider table', () => {
-  it('has a row for every service, and every row binds or joins the trunk — never both, never neither', () => {
+  it('has a row for every service, and every row binds, joins the trunk, or names the runtimes that bind it — one of the three', () => {
     expect(Object.keys(providers).sort()).toEqual([...SERVICES].sort());
     for (const name of SERVICES) {
-      const row = providers[name] as { bind?: unknown; trunk?: unknown };
-      expect([typeof row.bind, typeof row.trunk].filter((t) => t === 'function'), name).toHaveLength(1);
+      const row = providers[name] as { bind?: unknown; trunk?: unknown; runtimes?: Record<string, unknown> };
+      const ways = [typeof row.bind === 'function', typeof row.trunk === 'function', row.runtimes !== undefined];
+      expect(ways.filter(Boolean), name).toHaveLength(1);
     }
   });
 
@@ -29,6 +31,29 @@ describe('the provider table', () => {
     expect(Object.fromEntries(Object.entries(providers).map(([k, row]) => [k, row.name]))).toEqual({
       reranker: 'reranker', vision: 'vision projector', embedding: 'embedding model', transcription: 'transcription model',
     });
+  });
+
+  it('the transcription row\'s runtimes are the declared list, so neither the choices nor the default can drift', () => {
+    const table = (providers.transcription as unknown as { runtimes?: object }).runtimes ?? {};
+    expect(Object.keys(table)).toEqual([...TRANSCRIPTION_RUNNERS]);
+  });
+
+  it('the transcription row names its runtimes; Cactus refuses tuning it would ignore, and llama.cpp requires a projector', () => {
+    const runtimes = (providers.transcription as unknown as {
+      runtimes: Record<string, { refuse?: (block: Record<string, unknown>) => string | undefined; archive?: string; projector?: unknown }>;
+    }).runtimes;
+    expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp']);
+    expect(runtimes.cactus?.archive).toBe('cact');
+    expect(runtimes.llamacpp?.projector).toBeDefined();
+    // Refusal is about acquisition: a projector or a catalog id would fetch a file the engine never reads. Every
+    // block carries the schema's tuning defaults, so those are not a signal of intent and are not refused.
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 4096, maxTokens: 512 })).toBeUndefined();
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 8192, maxTokens: 1024 })).toBeUndefined();
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { id: 'pair' } })).toMatch(/model\.transcription\.projector\.id/);
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { path: './p.gguf' } })).toMatch(/model\.transcription\.projector\.path/);
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', id: 'whistle' })).toMatch(/model\.transcription\.id/);
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
+    expect(runtimes.llamacpp?.refuse).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

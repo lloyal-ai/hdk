@@ -14,13 +14,15 @@
 import type { Operation } from 'effection';
 import type { ContextOptions } from '@lloyal-labs/sdk';
 import type { ModelFamily } from '../config';
-import type { ModelRole, ModelSpec } from '../models';
+import type { ArchiveFormat, ModelRole, ModelSpec } from '../models';
 import type { Service, ServiceMap, Trunk } from '../services';
+import type { TranscriptionRunner } from '../runtimes';
 import { catalogEntry } from '../models';
 import type { EmbeddingPooling } from '../retrieval';
 import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
+import { createCactusTranscriber } from './cactus-transcription';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
@@ -49,21 +51,85 @@ export interface ProviderRow<K extends Service> {
   /** Why a block that selects a model still cannot be bound — a tuning the row needs that neither the block nor
    *  the catalog says — said at plan time, before a byte is fetched or the trunk loads. Nothing to say: `undefined`. */
   refuse?(block: ModelBlock<K>): string | undefined;
+  /** The runtimes a service can bind through when its block names one (`model.<name>.runner`). Each entry says
+   *  what that runtime needs, so the walk asks the row and learns nothing about engines: absent, the row's own
+   *  `projector`, `bind` and `refuse` are the only runtime there is. */
+  runtimes?: Record<string, Runtime<K>>;
+}
+
+/** One way to bind a service, as a row declares it: what it pairs, how it binds, what it refuses, which archive
+ *  it opens. */
+export interface Runtime<K extends Service> {
+  /** The companion file this runtime pairs, if any. */
+  projector?: ProviderRow<K>['projector'];
+  bind?(artifact: string, block: ModelBlock<K>, projector?: string): Operation<ServiceMap[K]>;
+  refuse?(block: ModelBlock<K>): string | undefined;
+  /** The archive this runtime opens; `gguf` when it does not say. */
+  archive?: ArchiveFormat;
+}
+
+/** How a block is bound: a runtime with every field answered. */
+export type EffectiveRuntime<K extends Service> = Runtime<K> & { archive: ArchiveFormat };
+
+/** How a block is bound, for every row and in one value: a row with a runtime table answers the entry its block
+ *  chooses, and a row with one runtime is that runtime. Every walk reads this, so no walk merges a row's own
+ *  fields against a table's, and adding a runtime is one entry. */
+export function runtimeOf<K extends Service>(name: K, block: ModelBlock<K>): EffectiveRuntime<K> {
+  const row: ProviderRow<K> = providers[name];
+  const table = row.runtimes;
+  if (table === undefined) {
+    return { projector: row.projector, bind: row.bind, refuse: row.refuse, archive: 'gguf' };
+  }
+  const chosen = (block as { runner?: string }).runner;
+  // The table is written in the order the runtimes are declared, so its first entry is the default one.
+  const key = chosen ?? Object.keys(table)[0];
+  const runtime = key === undefined ? undefined : table[key];
+  if (runtime === undefined) {
+    throw new Error(`unknown runner "${String(key)}" for model.${name}; one of ${Object.keys(table).join(', ')}`);
+  }
+  return { ...runtime, archive: runtime.archive ?? 'gguf' };
 }
 
 export const providers: { [K in Service]: ProviderRow<K> } = {
   transcription: {
     name: 'transcription model',
-    projector: {
-      role: 'transcription.projector', name: 'audio projector',
+    // Typed by the declared list, so a runtime that exists in one place and not the other does not compile.
+    runtimes: {
       // A decoder needs its projector, and a file answers that, so the step refuses rather than the row.
-      select: block => pairedProjector('transcription', block)
-        ?? fail('set model.transcription.projector.id or model.transcription.projector.path; no audio projector follows from this decoder'),
-    },
-    bind: (artifact, block, projector) => {
-      if (!projector) throw new Error('transcription requires its audio projector');
-      return createTranscriber(artifact, projector, block);
-    },
+      llamacpp: {
+        projector: {
+          role: 'transcription.projector', name: 'audio projector',
+          select: block => pairedProjector('transcription', block)
+            ?? fail('set model.transcription.projector.id or model.transcription.projector.path; no audio projector follows from this decoder'),
+        },
+        bind: (artifact, block, projector) => {
+          if (!projector) throw new Error('transcription requires its audio projector');
+          return createTranscriber(artifact, projector, block);
+        },
+      },
+      // The engine opens its own archive and decodes with its own ladder: no projector to pair, and the tuning
+      // that would speak to one is refused rather than dropped.
+      cactus: {
+        archive: 'cact',
+        bind: (artifact, block) => createCactusTranscriber(artifact, block),
+        refuse: block => {
+          // Refusal is about acquisition: a key here would fetch a file this runtime never reads. A catalog id
+          // names a GGUF slot while a `.cact` arrives as a path, and a projector is a second file with nothing
+          // to pair it. Tuning keys are not refused — the schema fills them into every block, so their presence
+          // says nothing about intent, and the engine reports what it used in `provenance` instead.
+          const ignored = ([
+            ['id', block.id],
+            ['projector.id', block.projector?.id],
+            ['projector.path', block.projector?.path],
+          ] as const)
+            .filter(([, value]) => value !== undefined)
+            .map(([key]) => `model.transcription.${key}`);
+          return ignored.length === 0
+            ? undefined
+            : `the Cactus engine reads a .cact by path, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} it never reads; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
+        },
+      },
+    } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
   },
   reranker: {
     name: 'reranker',
@@ -117,7 +183,7 @@ function pairedProjector(service: 'transcription' | 'embedding', block: { id?: s
   const paired = cataloged?.projector;
   if (explicit?.id) {
     if (!catalogEntry(`${service}.projector`, explicit.id) || (cataloged && paired !== explicit.id)) {
-      fail(`model.${service}.projector.id does not name a compatible ${providers[service].projector?.name}; use a matching catalog pair or explicit local paths`);
+      fail(`model.${service}.projector.id does not name a compatible ${runtimeOf(service, block).projector?.name ?? `${service} projector`}; use a matching catalog pair or explicit local paths`);
     }
     return { id: explicit.id };
   }
