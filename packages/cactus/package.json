@@ -1,0 +1,51 @@
+{
+  "name": "@lloyal-labs/cactus",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "The Cactus engine as a child process: resolve the platform binary, run one transcription, read the JSON it prints",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lloyal-ai/hdk.git",
+    "directory": "packages/cactus"
+  },
+  "homepage": "https://github.com/lloyal-ai/hdk/tree/main/packages/cactus#readme",
+  "bugs": {
+    "url": "https://github.com/lloyal-ai/hdk/issues"
+  },
+  "keywords": [
+    "cactus",
+    "speech",
+    "transcription",
+    "whistle",
+    "on-device"
+  ],
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "commonjs",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE",
+    "LICENSE-FAQ.md"
+  ],
+  "dependencies": {
+    "@lloyal-labs/binding": "^0.5.0",
+    "effection": "^4.1.0",
+    "zod": "^4.6.5"
+  }
+}

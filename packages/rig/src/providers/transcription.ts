@@ -3,6 +3,7 @@ import { Attachments, waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import { audioAdmission, audioLimitsAt, resolveAudio } from '@lloyal-labs/media';
 import { ensure, resource } from 'effection';
 import type { Operation } from 'effection';
+import { normalizeBiasTerms } from '@lloyal-labs/binding';
 import type { BiasMechanism, TranscriptBias } from '@lloyal-labs/binding';
 import { parseTranscription } from '../transcription';
 import type { Transcriber } from '../transcription';
@@ -17,7 +18,7 @@ export type TranscriberLoadOpts = Partial<ModelBlock<'transcription'>> & {
 
 /** The system-turn sentence a prompt-biased decoder reads. Kept short: it is read on every call. */
 export function biasText(terms: readonly string[], strength: TranscriptBias['strength'] = 'hint'): string {
-  const kept = terms.map(term => term.trim()).filter(term => term.length > 0);
+  const kept = normalizeBiasTerms({ terms });
   if (kept.length === 0) return '';
   const lead = strength === 'prefer'
     ? 'These words matter; spell them exactly as written:'
@@ -59,9 +60,8 @@ export function createTranscriber(modelPath: string, projectorPath: string, opts
         if (audio.metadata.silent) return { ...result, text: '' };
         const audioLimits = audioLimitsAt(limits, sampleRate);
         const system = bias === 'prompt' && hint ? biasText(hint.terms, hint.strength) : '';
-        const applied = hint && hint.terms.some(term => term.trim())
-          ? { applied: bias, terms: hint.terms.filter(term => term.trim()).length }
-          : undefined;
+        const kept = normalizeBiasTerms(hint);
+        const applied = kept.length > 0 ? { applied: bias, terms: kept.length } : undefined;
         const delta = { ...buildUserDeltaMultimodal(ctx, '', [{ kind: 'audio', bytes: audio.bytes }], { audioLimits, enableThinking: false, ...(system ? { system } : {}) }), sep: [] };
         const demand = yield* waitUntilSettled(deltaCells(ctx, delta));
         if (demand + maxTokens > context) throw new Error('recording and output token limit exceed the transcription context');
