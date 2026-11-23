@@ -15,12 +15,11 @@
     "packages/ui",
     "packages/desktop",
     "packages/media",
-    "packages/cactus",
     "packages/abilities/*"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "typecheck": "tsc -b packages/cactus packages/media packages/sdk packages/agents packages/rig packages/host packages/desktop packages/channel-verify && npm run build -w packages/ui && tsc -p tsconfig.test.json",
+    "typecheck": "tsc -b packages/media packages/sdk packages/agents packages/rig packages/host packages/desktop packages/channel-verify && npm run build -w packages/ui && tsc -p tsconfig.test.json",
     "verify:packed": "bash scripts/verify-packed-install.sh",
     "clean": "rm -rf packages/*/dist packages/abilities/*/dist packages/*/tsconfig.tsbuildinfo packages/abilities/*/tsconfig.tsbuildinfo",
     "docs": "npx typedoc",

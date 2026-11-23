@@ -2,8 +2,7 @@
  * What the engine prints, and how it fails. Node-free: the shapes only, so a caller can be typed
  * without importing the child-process half.
  *
- * @packageDocumentation
- * @category Cactus
+ * @category Rig
  */
 import type { Transcription } from '@lloyal-labs/binding';
 

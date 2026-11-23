@@ -167,6 +167,24 @@ vendoring an API client:
 | `TavilyProvider`                   | Tavily-backed web search (key from constructor or env)            |
 | `createKeylessSearchProvider()`    | Keyless DuckDuckGo fallback with built-in pacer + circuit breaker |
 
+## Transcription runtimes
+
+`model.transcription.runner` picks the engine that serves transcription. `llamacpp` (the default) loads a decoder
+beside its audio projector. `cactus` runs the Cactus engine as a child process, over one `.cact` archive.
+
+**The Cactus engine is not included.** The HDK ships no binary for it: download one from Cactus Compute and point
+`LLOYAL_CACTUS_BIN` at the executable. Using it means accepting Cactus Compute's terms, which are worth reading
+before you build on it: the *released binary* ships an Apache-2.0 LICENSE, while the *source* carries a grant that
+covers organisations with under $2M of funding **and** under $2M of annual revenue, and terminates thirty days
+after either is crossed. That is a term the HDK cannot pass on to your users, which is why nothing here bundles it.
+Ask Cactus before you depend on it commercially; this paragraph is a summary, not legal advice.
+
+Two more things worth knowing about that runtime. Its bias is a **decode-time keyword list**, which reweights the
+decoder among words it can already spell: it steers a name like `Shavorn`, and it cannot produce a spelling outside
+the vocabulary, so `lloyal` stays `loyal` at any strength. A dictionary's guarantee is the replacement step after
+transcription, never the bias. And the weights arrive through the ordinary model installer like any other model:
+`id: whistle`.
+
 ## Node-only surface (`@lloyal-labs/rig/node`)
 
 | Symbol                 | Description                                                                |

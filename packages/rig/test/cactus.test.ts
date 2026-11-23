@@ -3,8 +3,10 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, sleep, spawn } from 'effection';
-import { CactusError, resolveCactus, transcribe } from '../src/index';
-import type { TranscribeOptions } from '../src/index';
+import { CactusError } from '../src/providers/cactus/types';
+import { resolveCactus } from '../src/providers/cactus/resolve';
+import { transcribe } from '../src/providers/cactus/run';
+import type { TranscribeOptions } from '../src/providers/cactus/run';
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));

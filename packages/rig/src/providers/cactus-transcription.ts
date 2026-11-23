@@ -17,7 +17,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { call, ensure, scoped } from 'effection';
 import type { Operation } from 'effection';
-import { resolveCactus, transcribe } from '@lloyal-labs/cactus';
+import { resolveCactus } from './cactus/resolve';
+import { transcribe } from './cactus/run';
 import type { Transcriber } from '../transcription';
 import { transcriberOf } from './transcriber-frame';
 import type { ModelBlock } from './index';
@@ -59,7 +60,7 @@ export function createCactusTranscriber(modelPath: string, opts: CactusTranscrib
         const path = join(dir, 'audio.wav');
         writeFileSync(path, audio.bytes);
         // Word timestamps are not asked for: `Transcription` has no `words` field, so the probabilities would
-        // be decoded and discarded (§9). The package still parses them when a caller asks.
+        // be decoded and discarded (§9). The adapter still parses them when a caller asks.
         const heard = yield* transcribe({
           bin,
           model: modelPath,

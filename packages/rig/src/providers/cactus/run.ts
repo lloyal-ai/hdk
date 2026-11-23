@@ -5,8 +5,7 @@
  * removes the keyword file, with no deadline involved. Cancellation is what a harness does when a session
  * ends, so this is the ordinary path, not the exceptional one.
  *
- * @packageDocumentation
- * @category Cactus
+ * @category Rig
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
