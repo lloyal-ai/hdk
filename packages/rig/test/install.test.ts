@@ -118,7 +118,7 @@ describe('planInstall: the steps, from the model family alone', () => {
   });
 
   it('a block that names nothing it can is refused before anything runs — and says when a derivation was tried', () => {
-    expect(() => planInstall({ llm: { path: '/m.gguf' }, vision: {} })).toThrow('`model.vision` names no model and none follows from the llm — set `model.vision.id` (a catalog id) or `model.vision.path` in harness.yml');
+    expect(() => planInstall({ llm: { path: '/m.gguf' }, vision: {} })).toThrow(/names no model and none follows from the llm's id/);
     expect(() => planInstall({ llm: { id: 'unknown-llm' }, vision: {} })).toThrow(/none follows from the llm/);
     expect(() => planInstall({ llm: { id: 'q' }, reranker: { context: 16384 } })).toThrow('`model.reranker` names no model — set `model.reranker.id` (a catalog id) or `model.reranker.path` in harness.yml');
     expect(planInstall({ llm: { path: '/m.gguf' }, vision: { id: 'other' } })[2].spec).toEqual({ id: 'other' });

@@ -111,7 +111,7 @@ export function planInstall(model: ModelFamily, opts: { lenient?: boolean } = {}
   const steps: PlannedStep[] = [machine, llmStep];
   for (const request of configuredServices(model).flatMap(name => serviceRequirements(name, model))) {
     const role = request.role;
-    const step: AcquireStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, format: archiveFor(model, role), file: takesFile(role) && fileWouldBind(request, model) };
+    const step: AcquireStep = { id: role, label: `Downloading the ${request.name}`, status: 'pending', role, format: request.format, file: takesFile(role) && fileWouldBind(request, model) };
     try {
       const spec = request.select(model);
       // A projector the model chosen does not have is no step at all.

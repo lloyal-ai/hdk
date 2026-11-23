@@ -12,18 +12,25 @@ describe('the provider table', () => {
   it('has a row for every service, and every row binds, joins the trunk, or names the runtimes that bind it — one of the three', () => {
     expect(Object.keys(providers).sort()).toEqual([...SERVICES].sort());
     for (const name of SERVICES) {
-      const row = providers[name] as { bind?: unknown; trunk?: unknown; runtimes?: Record<string, unknown> };
-      const ways = [typeof row.bind === 'function', typeof row.trunk === 'function', row.runtimes !== undefined];
-      expect(ways.filter(Boolean), name).toHaveLength(1);
+      // One shape: every row declares at least one runtime, and every runtime binds — unless the row joins the
+      // trunk, in which case the service contributes to the resident context instead of binding an instance.
+      const row = providers[name] as { runtimes: Record<string, { bind?: unknown }>; trunk?: unknown };
+      const joinsTrunk = typeof row.trunk === 'function';
+      expect(Object.keys(row.runtimes).length, name).toBeGreaterThan(0);
+      for (const [key, runtime] of Object.entries(row.runtimes)) {
+        expect(typeof runtime.bind, `${name}/${key}`).toBe(joinsTrunk ? 'undefined' : 'function');
+      }
     }
   });
 
   it('the vision row derives the projector the catalog pairs with the llm, and nothing under a path: llm or an unpaired id', () => {
-    const { derive, trunk } = providers.vision;
+    const { derive } = providers.vision.runtimes.llamacpp!;
+    const { trunk } = providers.vision;
     expect(derive!({ llm: { id: 'qwen3.5-4b' } })).toEqual({ id: 'qwen3.5-4b-mmproj' });
     expect(derive!({ llm: { path: '/m.gguf' } })).toBeUndefined();
     expect(derive!({ llm: { id: 'not-in-the-catalog' } })).toBeUndefined();
     expect(derive!({ llm: {} })).toBeUndefined();
+    expect(derive!({})).toBeUndefined();
     expect(trunk!('/models/vision/p.gguf', { minTokens: 64, maxTokens: 512 })).toEqual({ mmprojPath: '/models/vision/p.gguf', imageMinTokens: 64, imageMaxTokens: 512 });
   });
 
@@ -34,7 +41,7 @@ describe('the provider table', () => {
   });
 
   it('the transcription row\'s runtimes are the declared list, so neither the choices nor the default can drift', () => {
-    const table = (providers.transcription as unknown as { runtimes?: object }).runtimes ?? {};
+    const table = providers.transcription.runtimes;
     expect(Object.keys(table)).toEqual([...TRANSCRIPTION_RUNNERS]);
   });
 
@@ -58,7 +65,7 @@ describe('the provider table', () => {
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {
-    const row = providers.embedding as unknown as { bind: (artifact: string, block: Record<string, unknown>) => unknown; refuse: (block: Record<string, unknown>) => string | undefined };
+    const row = providers.embedding.runtimes.llamacpp as unknown as { bind: (artifact: string, block: Record<string, unknown>) => unknown; refuse: (block: Record<string, unknown>) => string | undefined };
     expect(typeof row.bind).toBe('function');
     expect(row.refuse({ path: '/e.gguf', context: 2048 })).toMatch(/`model\.embedding\.pooling`/);
     expect(row.refuse({ id: 'not-in-the-catalog', context: 2048 })).toMatch(/`model\.embedding\.pooling`/);

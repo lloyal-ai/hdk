@@ -1,7 +1,8 @@
 /**
- * The provider table: one row per name in `ServiceMap`, each written from the contract alone. A row says how
- * its artifact reaches the run — `bind` yields an instance of its own, `trunk` contributes options to the
- * resident context — and, where a block can mean something without naming a model, how the model is derived.
+ * The provider table: one row per name in `ServiceMap`, each written from the contract alone. A row names the
+ * runtimes that can serve it, and each runtime says how the artifact reaches the run — `bind` yields an instance
+ * of its own — while a row that joins the trunk contributes options to the resident context instead. A runtime
+ * also says what a block takes when it names no model.
  * Its keys live in `modelSettings` as `model.<name>.*`, and its block reaches the row typed from them. The
  * framework resolves the artifact into `models/<name>/`, binds or folds each present block in the owning
  * scope, and seeds the result into every ability scope — a contributor never sees that walk.
@@ -27,59 +28,55 @@ import { createCactusTranscriber } from './cactus-transcription';
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
 
-/** What a contributor writes for a service. */
+/** What a contributor writes for a service: one shape, whichever engine serves it. */
 export interface ProviderRow<K extends Service> {
   /** What a reader calls the thing this row acquires — "the reranker", "the vision projector" — as the install
    *  names its step. Framework words for what the model IS, never the harness's. */
   name: string;
-  /** Which model backs it when the block names none — only a row with a derivation has one. `undefined`
-   *  refuses, naming `model.<name>.id`. */
-  derive?(of: { llm: { id?: string; path?: string } }): ModelSpec | undefined;
-  /** Bind the artifact — the model file in the service's slot — as the instance `service(name)` answers. A
-   *  `resource()`: the instance lives as long as the scope that bound it. */
-  bind?(artifact: string, block: ModelBlock<K>, projector?: string): Operation<ServiceMap[K]>;
-  /** A companion projector acquired through the same verified model resolver. `select` answers nothing when the
-   *  model chosen has no projector, and refuses when it needs one that nothing names. */
+  /** The options the artifact contributes to the resident context — for a service that is a capability of the
+   *  trunk. `service(name)` then answers the {@link Trunk} marker, and the row's runtimes carry no `bind`: what a
+   *  service contributes to the context is the service's, not something an engine does differently. */
+  trunk?: ServiceMap[K] extends Trunk ? (artifact: string, block: ModelBlock<K>) => Partial<ContextOptions> : never;
+  /** How a block reaches the run: one entry per engine that can serve it. A block names one with
+   *  `model.<name>.runner`; a row with a single entry needs no such key. The walk reads every per-runtime
+   *  behaviour through {@link runtimeOf}, so it never learns an engine's name. */
+  runtimes: Record<string, Runtime<K>>;
+}
+
+/** One way to bind a service, as a row declares it: what it pairs, how it reaches the run, what it refuses, which
+ *  archive it opens, and which model it takes when the block names none. */
+export interface Runtime<K extends Service> {
+  /** The companion file this runtime pairs, if any. `select` answers nothing when the model chosen has no
+   *  projector, and refuses when it needs one that nothing names. */
   projector?: {
     role: Exclude<ModelRole, 'llm' | Service>;
     name: string;
     select(block: ModelBlock<K>): ModelSpec | undefined;
   };
-  /** The options the artifact contributes to the resident context — for a service that is a capability of the
-   *  trunk. `service(name)` then answers the {@link Trunk} marker. */
-  trunk?: ServiceMap[K] extends Trunk ? (artifact: string, block: ModelBlock<K>) => Partial<ContextOptions> : never;
-  /** Why a block that selects a model still cannot be bound — a tuning the row needs that neither the block nor
-   *  the catalog says — said at plan time, before a byte is fetched or the trunk loads. Nothing to say: `undefined`. */
-  refuse?(block: ModelBlock<K>): string | undefined;
-  /** The runtimes a service can bind through when its block names one (`model.<name>.runner`). Each entry says
-   *  what that runtime needs, so the walk asks the row and learns nothing about engines: absent, the row's own
-   *  `projector`, `bind` and `refuse` are the only runtime there is. */
-  runtimes?: Record<string, Runtime<K>>;
-}
-
-/** One way to bind a service, as a row declares it: what it pairs, how it binds, what it refuses, which archive
- *  it opens. */
-export interface Runtime<K extends Service> {
-  /** The companion file this runtime pairs, if any. */
-  projector?: ProviderRow<K>['projector'];
+  /** Bind the artifact — the model file in the service's slot — as the instance `service(name)` answers. A
+   *  `resource()`: the instance lives as long as the scope that bound it. */
   bind?(artifact: string, block: ModelBlock<K>, projector?: string): Operation<ServiceMap[K]>;
+  /** Why a block cannot be bound, said at plan time, before a byte is fetched or the trunk loads: a tuning the row
+   *  needs that neither the block nor the catalog says. Nothing to say: `undefined`. */
   refuse?(block: ModelBlock<K>): string | undefined;
   /** The archive this runtime opens; `gguf` when it does not say. */
   archive?: ArchiveFormat;
+  /** The model this runtime takes when a block names none — a fixed id, or one derived from the family the block
+   *  sits in. Absent, a block that names no model is refused. */
+  derive?(of: ModelFamily): ModelSpec | undefined;
+  /** What {@link derive} reads, in a reader's words — "the llm's id". Only a refusal uses it, to say what was
+   *  tried when a derivation answered nothing; the walk never names it. */
+  derivesFrom?: string;
 }
 
 /** How a block is bound: a runtime with every field answered. */
 export type EffectiveRuntime<K extends Service> = Runtime<K> & { archive: ArchiveFormat };
 
-/** How a block is bound, for every row and in one value: a row with a runtime table answers the entry its block
- *  chooses, and a row with one runtime is that runtime. Every walk reads this, so no walk merges a row's own
- *  fields against a table's, and adding a runtime is one entry. */
+/** How a block is bound, in one value. A row holds a table; a block names an entry with
+ *  `model.<name>.runner`, and a row with a single entry needs no such key. Every walk reads a binding through
+ *  this, so no walk reads a row's own fields and adding a runtime is one entry. */
 export function runtimeOf<K extends Service>(name: K, block: ModelBlock<K>): EffectiveRuntime<K> {
-  const row: ProviderRow<K> = providers[name];
-  const table = row.runtimes;
-  if (table === undefined) {
-    return { projector: row.projector, bind: row.bind, refuse: row.refuse, archive: 'gguf' };
-  }
+  const table: Record<string, Runtime<K>> = providers[name].runtimes;
   const chosen = (block as { runner?: string }).runner;
   // The table is written in the order the runtimes are declared, so its first entry is the default one.
   const key = chosen ?? Object.keys(table)[0];
@@ -133,37 +130,49 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
   },
   reranker: {
     name: 'reranker',
-    bind: (artifact, block) => createReranker(artifact, { nCtx: block.context, instruction: block.instruction }),
+    // One engine serves it: `llamacpp` names the resident context it binds into.
+    runtimes: {
+      llamacpp: { bind: (artifact, block) => createReranker(artifact, { nCtx: block.context, instruction: block.instruction }) },
+    },
   },
   vision: {
     name: 'vision projector',
-    // One vision tower serves every quant of the same model, so the catalog's pairing stands in for an id. A
-    // `path:` llm is bytes the catalog knows nothing about, and a projector inferred from its id would load for
-    // a model that is not running.
-    derive: ({ llm }) => {
-      if (llm.path || !llm.id) return undefined;
-      const paired = catalogEntry('llm', llm.id)?.vision;
-      return paired ? { id: paired } : undefined;
+    runtimes: {
+      llamacpp: {
+        // One vision tower serves every quant of the same model, so the catalog's pairing stands in for an id. A
+        // `path:` llm is bytes the catalog knows nothing about, and a projector inferred from its id would load
+        // for a model that is not running.
+        derivesFrom: "the llm's id",
+        derive: ({ llm }) => {
+          if (llm === undefined || llm.path || !llm.id) return undefined;
+          const paired = catalogEntry('llm', llm.id)?.vision;
+          return paired ? { id: paired } : undefined;
+        },
+      },
     },
     trunk: (artifact, block) => ({ mmprojPath: artifact, imageMinTokens: block.minTokens, imageMaxTokens: block.maxTokens }),
   },
   embedding: {
     name: 'embedding model',
-    // One space for text, images, video and sound, so what a harness saw and what it heard are searched alike.
-    derive: () => ({ id: 'embeddinggemma-2-q8' }),
-    projector: { role: 'embedding.projector', name: 'embedding projector', select: block => pairedProjector('embedding', block) },
-    refuse: (block) => {
-      const binding = embeddingBinding(block);
-      return 'refused' in binding ? binding.refused : undefined;
-    },
-    bind: (artifact, block, projector) => {
-      const binding = embeddingBinding(block);
-      if ('refused' in binding) throw new Error(binding.refused);
-      const { framing, dimensions, recommendedContext } = catalogedEmbedding(block) ?? {};
-      return createEmbedder(artifact, {
-        nCtx: block.context ?? recommendedContext, pooling: binding.pooling, ...(framing ? { framing } : {}), ...(dimensions ? { dimensions } : {}),
-        ...(projector ? { projector, imageMinTokens: block.vision?.minTokens, imageMaxTokens: block.vision?.maxTokens } : {}),
-      });
+    runtimes: {
+      llamacpp: {
+        // One space for text, images, video and sound, so what a harness saw and what it heard are searched alike.
+        derive: () => ({ id: 'embeddinggemma-2-q8' }),
+        projector: { role: 'embedding.projector', name: 'embedding projector', select: block => pairedProjector('embedding', block) },
+        refuse: (block) => {
+          const binding = embeddingBinding(block);
+          return 'refused' in binding ? binding.refused : undefined;
+        },
+        bind: (artifact, block, projector) => {
+          const binding = embeddingBinding(block);
+          if ('refused' in binding) throw new Error(binding.refused);
+          const { framing, dimensions, recommendedContext } = catalogedEmbedding(block) ?? {};
+          return createEmbedder(artifact, {
+            nCtx: block.context ?? recommendedContext, pooling: binding.pooling, ...(framing ? { framing } : {}), ...(dimensions ? { dimensions } : {}),
+            ...(projector ? { projector, imageMinTokens: block.vision?.minTokens, imageMaxTokens: block.vision?.maxTokens } : {}),
+          });
+        },
+      },
     },
   },
 };
