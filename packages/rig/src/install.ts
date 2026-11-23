@@ -28,7 +28,7 @@ import type { BaseHarnessConfig, ConfigPatch } from './runner';
 import { checkMachine, gb, refusalMessage } from './machine';
 import { catalogEntry, isModelPresent, resolveModel, slotOf } from './models';
 import type { ArchiveFormat, ModelCatalogEntry, ModelRole, ModelSpec } from './models';
-import { archiveFor, configuredServices, serviceRequirements } from './provision';
+import { archiveFor, configuredServices, machineNeeds, serviceRequirements } from './provision';
 import type { ServiceArtifacts, ServiceRequirement } from './provision';
 import { setPath } from './config-paths';
 import type { InstallCommand, InstallStep, InstallStepEvent } from './install-protocol';
@@ -159,6 +159,8 @@ export interface InstallOpts {
   model: ModelFamily;
   /** The box's total memory, for the machine step. */
   totalBytes: number;
+  /** The environment a runtime's `needs` is judged against, passed in for the same reason `totalBytes` is. */
+  env: NodeJS.ProcessEnv;
   /** Where each snapshot goes — the harness's channel, where a view can see it. */
   report: (ev: InstallStepEvent) => void;
   /** The install commands a view sends, where a view can: absent, a failed step ends the run. */
@@ -212,15 +214,20 @@ export function* install(opts: InstallOpts): Operation<Installed> {
   // them fail as hard as ones downloaded onto it. A model with no class is trusted by possession.
   const [machine, llmStep] = steps;
   const entry: ModelCatalogEntry | undefined = llmStep.spec?.id ? catalogEntry('llm', llmStep.spec.id) : undefined;
+  // One verdict about this machine, judged in one place from both kinds of fact: what the configuration's runtimes
+  // need that is not here, and whether the box can hold the model chosen. No remedy of a view's — a retry, a
+  // file, a new engine — changes either, so the row carries the whole refusal.
   const verdict = entry ? checkMachine(entry, opts.totalBytes) : null;
-  if (verdict) machine.note = `${gb(verdict.totalBytes)} · ${gb(verdict.neededBytes)} needed`;
-  if (verdict && !verdict.ok) {
-    // The row carries the whole refusal: it is the one thing a view has to show, and no remedy of the view's
-    // — a retry, a file, a new engine — changes the machine.
-    const refusal = refusalMessage(verdict, entry!.label);
+  const refusals = [
+    ...machineNeeds(model, opts.env),
+    ...(verdict !== null && !verdict.ok ? [refusalMessage(verdict, entry!.label)] : []),
+  ];
+  if (refusals.length > 0) {
+    const refusal = refusals.join('; ');
     set(machine, { status: 'failed', note: refusal });
     throw new Error(refusal);
   }
+  if (verdict) machine.note = `${gb(verdict.totalBytes)} · ${gb(verdict.neededBytes)} needed`;
   machine.status = 'done';
   if (steps.some((step) => fetches(opts.projectRoot, step))) publish();
 

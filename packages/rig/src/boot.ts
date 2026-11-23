@@ -166,7 +166,7 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
     let acquired: Installed;
     try {
       acquired = yield* install({
-        projectRoot, model, totalBytes: os.totalmem(),
+        projectRoot, model, totalBytes: os.totalmem(), env: bootEnv,
         report: (ev) => { events.send(ev as unknown as E); progress(ev); },
         ...(bridged ? {
           controls: installCommands,
@@ -264,7 +264,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
     // boot with its reason rather than at the port.
     let acquired: Installed;
     try {
-      acquired = yield* install({ projectRoot, model, totalBytes: os.totalmem(), report: progressOnStderr() });
+      acquired = yield* install({ projectRoot, model, totalBytes: os.totalmem(), env: bootEnv, report: progressOnStderr() });
     } catch (err) {
       return yield* exit(1, message(err));
     }

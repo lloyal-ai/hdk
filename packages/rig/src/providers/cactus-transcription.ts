@@ -25,6 +25,23 @@ import type { ModelBlock } from './index';
 
 export type CactusTranscriberLoadOpts = Partial<ModelBlock<'transcription'>>;
 
+/**
+ * Why this machine cannot run the Cactus runtime: the engine is not shipped with the HDK, so someone has to have
+ * downloaded one. The environment is passed in, the way `machine.ts` states every other machine fact, so a test
+ * says which machine it is judging; the message is the resolver's own rather than a second wording of it.
+ *
+ * `bind` still resolves from the process's own environment, and deliberately: this is a judgement, which may be
+ * about a machine that is not this one, while constructing the instance can only be about the process doing it.
+ */
+export function cactusNeeds(of: { env: NodeJS.ProcessEnv }): string | undefined {
+  try {
+    resolveCactus(of.env);
+    return undefined;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
 /** The engine decodes at this rate whatever the recording was. */
 const CACTUS_SAMPLE_RATE = 16_000;
 /** Whistle caps a transcript at 320 tokens, and that is its honest context and output ceiling. */

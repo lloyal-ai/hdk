@@ -23,7 +23,7 @@ import type { EmbeddingPooling } from '../retrieval';
 import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
-import { createCactusTranscriber } from './cactus-transcription';
+import { createCactusTranscriber, cactusNeeds } from './cactus-transcription';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
@@ -67,6 +67,10 @@ export interface Runtime<K extends Service> {
   /** What {@link derive} reads, in a reader's words — "the llm's id". Only a refusal uses it, to say what was
    *  tried when a derivation answered nothing; the walk never names it. */
   derivesFrom?: string;
+  /** Why this machine cannot run me — an engine this project does not ship and nobody downloaded, a device that is
+   *  not here. Answered at the machine step, with the environment passed in: whether a box can run something is a
+   *  machine fact, and `machine.ts` states those rather than reading them. Nothing to say: `undefined`. */
+  needs?(of: { env: NodeJS.ProcessEnv }): string | undefined;
 }
 
 /** How a block is bound: a runtime with every field answered. */
@@ -108,6 +112,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
       // that would speak to one is refused rather than dropped.
       cactus: {
         archive: 'cact',
+        needs: cactusNeeds,
         bind: (artifact, block) => createCactusTranscriber(artifact, block),
         refuse: block => {
           // Refusal is about acquisition: what is refused here would fetch a file this runtime never reads. A

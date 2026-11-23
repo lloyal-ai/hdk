@@ -47,7 +47,11 @@ describe('the provider table', () => {
 
   it('the transcription row names its runtimes; Cactus refuses tuning it would ignore, and llama.cpp requires a projector', () => {
     const runtimes = (providers.transcription as unknown as {
-      runtimes: Record<string, { refuse?: (block: Record<string, unknown>) => string | undefined; archive?: string; projector?: unknown }>;
+      runtimes: Record<string, {
+        refuse?: (block: Record<string, unknown>) => string | undefined;
+        needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined;
+        archive?: string; projector?: unknown;
+      }>;
     }).runtimes;
     expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp']);
     expect(runtimes.cactus?.archive).toBe('cact');
@@ -62,6 +66,9 @@ describe('the provider table', () => {
     expect(runtimes.cactus?.refuse?.({ id: 'whistle' })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
     expect(runtimes.llamacpp?.refuse).toBeUndefined();
+    // A runtime the project does not ship says what this machine needs; one that ships says nothing.
+    expect(runtimes.cactus?.needs?.({ env: {} })).toMatch(/LLOYAL_CACTUS_BIN/);
+    expect(runtimes.llamacpp?.needs).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

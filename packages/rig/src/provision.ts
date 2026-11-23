@@ -96,6 +96,14 @@ export function specOf(name: Service, model: ModelFamily): ModelSpec {
   return spec;
 }
 
+/** What the configured services need from this machine that it may not have — a runtime nobody supplied. One
+ *  answer per service, from the runtime its block chooses; the machine step is the only place that asks. */
+export function machineNeeds(model: ModelFamily, env: NodeJS.ProcessEnv): string[] {
+  return configuredServices(model)
+    .map(name => runtimeOf(name, selectedBlock(name, model)).needs?.({ env }))
+    .filter((why): why is string => why !== undefined);
+}
+
 /** Which archive a role opens: what the runtime its service's block chooses declares, and GGUF for a companion
  *  file, which no runtime has ever varied. The walk asks this, so it never names an engine. */
 export function archiveFor(model: ModelFamily, role: ModelRole): ArchiveFormat {

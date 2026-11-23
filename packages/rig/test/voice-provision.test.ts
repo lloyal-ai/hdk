@@ -51,14 +51,14 @@ describe('transcription provisioning', () => {
   });
 
   it('refuses an incomplete pair before any acquisition, including the reasoning model', async () => {
-    await expect(run(() => install({ projectRoot: '/p', model: family({ path: '/asr.gguf' }), totalBytes: 16 * 1024 ** 3, report: () => {} }))).rejects.toThrow(/transcription.projector/);
+    await expect(run(() => install({ projectRoot: '/p', model: family({ path: '/asr.gguf' }), totalBytes: 16 * 1024 ** 3, env: {}, report: () => {} }))).rejects.toThrow(/transcription.projector/);
     expect(resolveModel).not.toHaveBeenCalled();
   });
 
   it('acquires both through the existing resolver, reports projector progress and keeps it off the trunk', async () => {
     present.add(`transcription/${decoder}`);
     const events: InstallStepEvent[] = [];
-    const result = await run(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, report: e => events.push(e) }));
+    const result = await run(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, env: {}, report: e => events.push(e) }));
     expect(result.services).toMatchObject({ transcription: `/models/transcription/${decoder}.gguf`, 'transcription.projector': `/models/transcription.projector/${projector}.gguf` });
     expect(events.some(e => e.steps.some(s => s.id === 'transcription.projector' && s.got === 10))).toBe(true);
     expect(trunkOptions(result.services, result.model)).toEqual({});
@@ -74,7 +74,7 @@ describe('transcription provisioning', () => {
     });
     const controls = createSignal<InstallCommand, void>();
     await run(function* () {
-      const job = yield* spawn(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, controls, report: e => {
+      const job = yield* spawn(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, env: {}, controls, report: e => {
         if (e.steps.some(s => s.status === 'failed')) controls.send({ type: 'install:retry' });
       } }));
       return yield* job;
@@ -93,7 +93,7 @@ describe('transcription provisioning', () => {
     let model = family(); const patches: unknown[] = [];
     const controls = createSignal<InstallCommand, void>();
     const result = await run(function* () {
-      const job = yield* spawn(() => install({ projectRoot: '/p', model, totalBytes: 16 * 1024 ** 3, controls, report: () => {}, persist: patch => {
+      const job = yield* spawn(() => install({ projectRoot: '/p', model, totalBytes: 16 * 1024 ** 3, env: {}, controls, report: () => {}, persist: patch => {
         patches.push(patch);
         model = mergeConfig(modelSettings, { version: 2, abilities: {}, sources: {}, model }, patch).model;
         return model;
