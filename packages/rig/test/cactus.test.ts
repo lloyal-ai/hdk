@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, sleep, spawn } from 'effection';
+import { createCactusTranscriber } from '../src/providers/cactus-transcription';
 import { CactusError } from '../src/providers/cactus/types';
 import { resolveCactus } from '../src/providers/cactus/resolve';
 import { transcribe } from '../src/providers/cactus/run';
@@ -107,5 +108,31 @@ describe.skipIf(process.platform === 'win32')('the engine as a child process', (
       yield* task.halt();
     });
     expect(Date.now() - began).toBeLessThan(10_000);
+  });
+});
+
+describe('binding from a machine the caller names', () => {
+  it('resolves the engine from the environment it is given, never the process\'s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cactus-env-'));
+    const bin = join(dir, 'cactus');
+    writeFileSync(bin, '');
+    const previous = process.env.LLOYAL_CACTUS_BIN;
+    process.env.LLOYAL_CACTUS_BIN = bin;      // the process has one…
+    try {
+      // …and a caller that names an empty machine still gets the refusal: the gate that judged this machine and
+      // the constructor that runs on it are judging the same one.
+      await expect(run(function* () {
+        return yield* createCactusTranscriber('/w.cact', {}, {});
+      })).rejects.toMatchObject({ code: 'no-binary' });
+
+      const bound = await run(function* () {
+        return yield* createCactusTranscriber('/w.cact', {}, { LLOYAL_CACTUS_BIN: bin });
+      });
+      expect(bound.bias).toBe('decode');
+    } finally {
+      if (previous === undefined) delete process.env.LLOYAL_CACTUS_BIN;
+      else process.env.LLOYAL_CACTUS_BIN = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

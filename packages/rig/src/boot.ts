@@ -190,7 +190,7 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
     // Owned from the request: a halt while the weights load still frees the context when it arrives.
     const ctx = yield* acquire(() => createResidentContext(resident, trunkOptions(acquired.services, model)), (c) => c.dispose?.());
     yield* NSeqMax.set(resident.branches ?? DEFAULT_N_SEQ_MAX);
-    yield* bindServices(acquired.services, model);
+    yield* bindServices(acquired.services, model, bootEnv);
 
     const traceWriter = yield* useTraceWriter((cfg as { sources: { outputDir: string } }).sources.outputDir, dev, (ev) => events.send(ev as unknown as E));
     yield* RunnerCtx.set({
@@ -293,7 +293,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
         yield* NSeqMax.set(resident.branches ?? DEFAULT_N_SEQ_MAX);
         // Per session, off the artifacts the boot already acquired: each session binds its own instances,
         // they live as long as it does, and one session's failure to bind is its own death, not the host's.
-        yield* bindServices(acquired.services, model);
+        yield* bindServices(acquired.services, model, bootEnv);
         if (dev) yield* ensure(startHostResources((ev) => m.uiChannel.send(ev as unknown as E)));
         const traceWriter = yield* useTraceWriter((cfg as { sources: { outputDir: string } }).sources.outputDir, dev, (ev) => m.uiChannel.send(ev as unknown as E));
         yield* RunnerCtx.set(makeServedRunner<ConfigOf<T>, OriginOf<T>>(cfg, {

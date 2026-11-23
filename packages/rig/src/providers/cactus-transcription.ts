@@ -30,8 +30,8 @@ export type CactusTranscriberLoadOpts = Partial<ModelBlock<'transcription'>>;
  * downloaded one. The environment is passed in, the way `machine.ts` states every other machine fact, so a test
  * says which machine it is judging; the message is the resolver's own rather than a second wording of it.
  *
- * `bind` still resolves from the process's own environment, and deliberately: this is a judgement, which may be
- * about a machine that is not this one, while constructing the instance can only be about the process doing it.
+ * `createCactusTranscriber` takes the same environment, because the gate that judged this machine and the
+ * constructor that runs on it must be judging one machine; a direct caller who passes none gets the process's.
  */
 export function cactusNeeds(of: { env: NodeJS.ProcessEnv }): string | undefined {
   try {
@@ -53,9 +53,13 @@ const CACTUS_MAX_TOKENS = 320;
  * The binary is resolved once, at bind time, so a missing engine — the HDK ships none — is a refusal with a code
  * at start-up rather than a failure in the middle of a dictation.
  */
-export function createCactusTranscriber(modelPath: string, opts: CactusTranscriberLoadOpts = {}): Operation<Transcriber> {
+export function createCactusTranscriber(
+  modelPath: string,
+  opts: CactusTranscriberLoadOpts = {},
+  env: NodeJS.ProcessEnv = process.env,
+): Operation<Transcriber> {
   return call(function* () {
-    const { bin } = resolveCactus();
+    const { bin } = resolveCactus(env);
     const provenance = Object.freeze({
       model: opts.id ?? 'local',
       projector: 'none',

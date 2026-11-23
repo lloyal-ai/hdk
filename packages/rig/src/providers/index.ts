@@ -54,8 +54,10 @@ export interface Runtime<K extends Service> {
     select(block: ModelBlock<K>): ModelSpec | undefined;
   };
   /** Bind the artifact — the model file in the service's slot — as the instance `service(name)` answers. A
-   *  `resource()`: the instance lives as long as the scope that bound it. */
-  bind?(artifact: string, block: ModelBlock<K>, projector?: string): Operation<ServiceMap[K]>;
+   *  `resource()`: the instance lives as long as the scope that bound it. The environment arrives here for the
+   *  same reason {@link needs} takes it: an engine that is not shipped is located from the machine the boot is
+   *  running on, and the gate that judged it must be judging the same one. */
+  bind?(artifact: string, block: ModelBlock<K>, projector?: string, env?: NodeJS.ProcessEnv): Operation<ServiceMap[K]>;
   /** Why a block cannot be bound, said at plan time, before a byte is fetched or the trunk loads: a tuning the row
    *  needs that neither the block nor the catalog says. Nothing to say: `undefined`. */
   refuse?(block: ModelBlock<K>): string | undefined;
@@ -113,7 +115,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
       cactus: {
         archive: 'cact',
         needs: cactusNeeds,
-        bind: (artifact, block) => createCactusTranscriber(artifact, block),
+        bind: (artifact, block, _projector, env) => createCactusTranscriber(artifact, block, env),
         refuse: block => {
           // Refusal is about acquisition: what is refused here would fetch a file this runtime never reads. A
           // projector is a second file with nothing to pair it, since the engine decodes its own archive; a

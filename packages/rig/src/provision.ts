@@ -156,22 +156,22 @@ export function* resolveServices(configured: readonly Service[], opts: Provision
  *
  * @category Rig
  */
-export function* bindServices(artifacts: ServiceArtifacts, model: ModelFamily): Operation<void> {
+export function* bindServices(artifacts: ServiceArtifacts, model: ModelFamily, env: NodeJS.ProcessEnv = process.env): Operation<void> {
   const bound: Partial<ServiceMap> = {};
   for (const name of SERVICES) {
     const artifact = artifacts[name];
-    if (artifact !== undefined) yield* bindRow(bound, name, artifact, model, artifacts);
+    if (artifact !== undefined) yield* bindRow(bound, name, artifact, model, artifacts, env);
   }
   yield* Services.set(bound);
 }
 
 /** One provider's instance into the bag: what `bind` yields, or — for a trunk provider, whose artifact is already
  *  on the resident context — the marker that says it is there. */
-function* bindRow<K extends Service>(bound: Partial<ServiceMap>, name: K, artifact: string, model: ModelFamily, artifacts: ServiceArtifacts): Operation<void> {
+function* bindRow<K extends Service>(bound: Partial<ServiceMap>, name: K, artifact: string, model: ModelFamily, artifacts: ServiceArtifacts, env: NodeJS.ProcessEnv): Operation<void> {
   const block = selectedBlock(name, model);
   const runtime = runtimeOf(name, block);
   bound[name] = runtime.bind
-    ? yield* runtime.bind(artifact, block, runtime.projector ? artifacts[runtime.projector.role] : undefined)
+    ? yield* runtime.bind(artifact, block, runtime.projector ? artifacts[runtime.projector.role] : undefined, env)
     : ({ artifact } as ServiceMap[K]);
 }
 
