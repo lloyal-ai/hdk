@@ -49,6 +49,7 @@ TARGETS=(
   "$HDK_DIR/packages/sdk/LICENSE-FAQ.md"
   "$HDK_DIR/packages/rig/LICENSE-FAQ.md"
   "$HDK_DIR/packages/binding/LICENSE-FAQ.md"
+  "$HDK_DIR/packages/cactus/LICENSE-FAQ.md"
   "$HDK_DIR/packages/host/LICENSE-FAQ.md"
   "$HDK_DIR/packages/media/LICENSE-FAQ.md"
   "$HDK_DIR/packages/relay/LICENSE-FAQ.md"

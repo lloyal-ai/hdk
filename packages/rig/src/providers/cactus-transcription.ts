@@ -32,8 +32,8 @@ const CACTUS_MAX_TOKENS = 320;
 /**
  * One transcription service backed by the engine binary.
  *
- * The binary is resolved once, at bind time, so a missing platform package is a refusal with a code at
- * start-up rather than a failure in the middle of a dictation.
+ * The binary is resolved once, at bind time, so a missing engine — the HDK ships none — is a refusal with a code
+ * at start-up rather than a failure in the middle of a dictation.
  */
 export function createCactusTranscriber(modelPath: string, opts: CactusTranscriberLoadOpts = {}): Operation<Transcriber> {
   return call(function* () {

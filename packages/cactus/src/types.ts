@@ -34,7 +34,7 @@ export type CactusTranscript = Pick<Transcription, 'text' | 'language'> & {
  * a transcript must not reach a log.
  */
 export type CactusFailure =
-  /** No binary for this platform, and no `LLOYAL_CACTUS_BIN` to point at one. */
+  /** `LLOYAL_CACTUS_BIN` is unset, or names nothing on this machine. The HDK ships no engine. */
   | 'no-binary'
   /** The engine refused the model: not a `.cact`, a weights directory, or a format it cannot read. */
   | 'no-model'
@@ -49,8 +49,9 @@ export type CactusFailure =
 
 export class CactusError extends Error {
   readonly code: CactusFailure;
-  constructor(code: CactusFailure) {
-    super(`cactus: ${code}`);
+  /** Where to look next, said in the message. Never content: a code plus a pointer, nothing the engine printed. */
+  constructor(code: CactusFailure, hint?: string) {
+    super(hint === undefined ? `cactus: ${code}` : `cactus: ${code} (${hint})`);
     this.name = 'CactusError';
     this.code = code;
   }

@@ -4,7 +4,7 @@
   "engines": {
     "node": ">=24"
   },
-  "description": "The Cactus engine as a child process: resolve the platform binary, run one transcription, read the JSON it prints",
+  "description": "The Cactus engine as a child process: resolve the binary the developer downloaded, run one transcription, read the JSON it prints",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "publishConfig": {

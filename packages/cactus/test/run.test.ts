@@ -28,7 +28,7 @@ const asr = (options: TranscribeOptions) => run(function* () { return yield* tra
 describe.skipIf(process.platform === 'win32')('the engine as a child process', () => {
   it('resolves an explicit binary from the environment', () => {
     const bin = fake('exit 0');
-    expect(resolveCactus({ LLOYAL_CACTUS_BIN: bin })).toEqual({ bin, from: 'env' });
+    expect(resolveCactus({ LLOYAL_CACTUS_BIN: bin })).toEqual({ bin });
   });
 
   it('refuses a path that is not there, rather than returning it', () => {
