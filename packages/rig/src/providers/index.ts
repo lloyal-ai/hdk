@@ -24,6 +24,7 @@ import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
 import { createCactusTranscriber, cactusNeeds } from './cactus-transcription';
+import { createSherpaTranscriber, sherpaNeeds } from './sherpa-transcription';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
@@ -75,6 +76,23 @@ export interface Runtime<K extends Service> {
   needs?(of: { env: NodeJS.ProcessEnv }): string | undefined;
 }
 
+/**
+ * Why a block cannot bind a runtime that decodes its own model and pairs no companion file: a projector key would fetch
+ * a second file nothing reads. Refusal is about acquisition, so tuning keys are left alone — the schema fills them into
+ * every block, and the engine reports what it used in `provenance`.
+ */
+const noProjector = (block: ModelBlock<'transcription'>): string | undefined => {
+  const ignored = ([
+    ['projector.id', block.projector?.id],
+    ['projector.path', block.projector?.path],
+  ] as const)
+    .filter(([, value]) => value !== undefined)
+    .map(([key]) => `model.transcription.${key}`);
+  return ignored.length === 0
+    ? undefined
+    : `this engine pairs no projector, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} nothing reads; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
+};
+
 /** How a block is bound: a runtime with every field answered. */
 export type EffectiveRuntime<K extends Service> = Runtime<K> & { archive: ArchiveFormat };
 
@@ -110,28 +128,22 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
           return createTranscriber(artifact, projector, block);
         },
       },
+      // A multi-file model, materialised by the resolver into a directory the engine opens. Its addon is a peer
+      // dependency, so a harness that never picks it installs nothing — and the machine step says so when it is
+      // missing, before a 473 MB bundle is fetched for an engine that cannot load it.
+      sherpa: {
+        archive: 'bundle',
+        needs: sherpaNeeds,
+        refuse: noProjector,
+        bind: (artifact, block) => createSherpaTranscriber(artifact, block),
+      },
       // The engine opens its own archive and decodes with its own ladder: no projector to pair, and the tuning
       // that would speak to one is refused rather than dropped.
       cactus: {
         archive: 'cact',
         needs: cactusNeeds,
         bind: (artifact, block, _projector, env) => createCactusTranscriber(artifact, block, env),
-        refuse: block => {
-          // Refusal is about acquisition: what is refused here would fetch a file this runtime never reads. A
-          // projector is a second file with nothing to pair it, since the engine decodes its own archive; a
-          // catalog id is fine, because a `.cact` fills its own slot like any other model. Tuning keys are not
-          // refused — the schema fills them into every block, so presence says nothing about intent, and the
-          // engine reports what it used in `provenance` instead.
-          const ignored = ([
-            ['projector.id', block.projector?.id],
-            ['projector.path', block.projector?.path],
-          ] as const)
-            .filter(([, value]) => value !== undefined)
-            .map(([key]) => `model.transcription.${key}`);
-          return ignored.length === 0
-            ? undefined
-            : `the Cactus engine decodes its own archive, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} nothing pairs; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
-        },
+        refuse: noProjector,
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
   },

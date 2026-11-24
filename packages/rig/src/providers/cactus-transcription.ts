@@ -12,14 +12,12 @@
  *
  * @category Rig
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { call, ensure, scoped } from 'effection';
+import { call } from 'effection';
 import type { Operation } from 'effection';
 import { resolveCactus } from './cactus/resolve';
 import { transcribe } from './cactus/run';
 import type { Transcriber } from '../transcription';
+import { audioFile } from './audio-file';
 import { transcriberOf } from './transcriber-frame';
 import type { ModelBlock } from './index';
 
@@ -71,17 +69,11 @@ export function createCactusTranscriber(
       tuning: opts,
       bias: 'decode',
       provenance,
-      // The engine reads a path, so the admitted bytes are written for it once per call, in a scope of their
-      // own: a halted transcription removes them, and the child dies with the scope that started it.
-      decode: (audio, hint) => scoped(function* () {
-        const dir = mkdtempSync(join(tmpdir(), 'lloyal-cactus-audio-'));
-        yield* ensure(() => {
-          rmSync(dir, { recursive: true, force: true });
-        });
-        const path = join(dir, 'audio.wav');
-        writeFileSync(path, audio.bytes);
-        // Word timestamps are not asked for: `Transcription` has no `words` field, so the probabilities would
-        // be decoded and discarded (§9). The adapter still parses them when a caller asks.
+      // The engine reads a path, so the admitted bytes are written for it once per call by the shared operation: a
+      // halted transcription removes them, and the child dies with the scope that started it.
+      decode: (audio, hint) => audioFile(audio.bytes, path => call(function* () {
+        // Word timestamps are not asked for: `Transcription` has no `words` field, so the probabilities would be
+        // decoded and discarded. The adapter still parses them when a caller asks.
         const heard = yield* transcribe({
           bin,
           model: modelPath,
@@ -89,7 +81,7 @@ export function createCactusTranscriber(
           ...(hint !== undefined ? { bias: hint } : {}),
         });
         return { text: heard.text, ...(heard.language ? { language: heard.language } : {}) };
-      }),
+      })),
     });
   });
 }

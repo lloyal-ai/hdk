@@ -1,7 +1,8 @@
 /**
  * The files a multi-file model is made of, and how an archive becomes them.
  *
- * A transducer is an encoder, a decoder, a joiner and a token list; a whisper is three of those. Every other archive
+ * A transducer is an encoder, a decoder, a joiner, a token list and the bpe vocabulary it biases through; a whisper is
+ * three files. Every other archive
  * the resolver knows is one file, so the multiplicity is expressed here and nowhere else: the artifact stays one
  * `.tar.gz` with one digest, and the resolver materialises it *as part of resolving a slot* — with the same
  * partial-then-rename, the same sweep and the same cancellation as a download.
@@ -10,7 +11,8 @@
  *
  * ```json
  * { "version": 1, "family": "transducer",
- *   "files": { "encoder": "encoder.int8.onnx", "decoder": "…", "joiner": "…", "tokens": "tokens.txt" } }
+ *   "files": { "encoder": "encoder.int8.onnx", "decoder": "…", "joiner": "…",
+ *              "tokens": "tokens.txt", "bpeVocab": "bpe.vocab" } }
  * ```
  *
  * `family` is what picks an engine's flag set; `files` names what may be extracted, and **nothing else is written**
@@ -38,7 +40,7 @@ const ManifestSchema = z.object({
   /** Role → file name inside the archive. Only these are extracted. */
   files: z.record(z.string().min(1), z.string().min(1)),
 });
-type Manifest = z.infer<typeof ManifestSchema>;
+export type Manifest = z.infer<typeof ManifestSchema>;
 
 /** Written beside the files, so a materialised directory says what it is without being unpacked again. */
 const MANIFEST_FILE = 'manifest.json';
@@ -49,7 +51,7 @@ const MANIFEST_FILE = 'manifest.json';
  * a directory that looked complete.
  */
 const FAMILY_FILES: Record<Manifest['family'], readonly string[]> = {
-  transducer: ['encoder', 'decoder', 'joiner', 'tokens'],
+  transducer: ['encoder', 'decoder', 'joiner', 'tokens', 'bpeVocab'],
   whisper: ['encoder', 'decoder', 'tokens'],
 };
 
@@ -131,6 +133,22 @@ function seenMarker(dir: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** What a materialised directory claims to be, or nothing when it is not one. A provider asks this to learn which
+ *  flags its engine takes and which files it must hand over. */
+export function readManifest(dir: string): Manifest | null {
+  let text: string;
+  try {
+    text = readFileSync(resolve(dir, MANIFEST_FILE), 'utf8');
+  } catch {
+    return null; // no manifest at all: not a bundle
+  }
+  // A manifest that is there and wrong is a fault, not an absence: the schema says what is wrong with it, and the
+  // family check says what it is missing — so a reader can trust what it is handed.
+  const manifest = ManifestSchema.parse(JSON.parse(text));
+  checkFamily(manifest);
+  return manifest;
 }
 
 /**

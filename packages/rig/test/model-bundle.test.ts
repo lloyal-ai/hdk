@@ -165,6 +165,29 @@ describe('a model that is several files', () => {
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('second');
   });
 
+  it('carries a transducer vocabulary as a named file, replaced with the archive like everything else', async () => {
+    const root = project();
+    const files = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 'tokens.txt', bpeVocab: 'bpe.vocab' };
+    const archive = bundle(root, 'vocab', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'transducer', files })],
+      ['e.onnx', 'E'], ['d.onnx', 'D'], ['j.onnx', 'J'],
+      ['tokens.txt', 'loyal 1\nlloyal 2\n'],
+      ['bpe.vocab', 'loyal\t-1.0\nlloyal\t-1.0\n'],
+    ]);
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(dir, 'bpe.vocab'), 'utf8')).toBe('loyal\t-1.0\nlloyal\t-1.0\n');
+
+    // Different tokens at the same path: the vocabulary is materialised with them, never left over.
+    bundle(root, 'vocab', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'transducer', files })],
+      ['e.onnx', 'E2'], ['d.onnx', 'D2'], ['j.onnx', 'J2'],
+      ['tokens.txt', 'hello 1\n'], ['bpe.vocab', 'hello\t-1.0\n'],
+    ]);
+    const fresh = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(fresh, 'bpe.vocab'), 'utf8')).toBe('hello\t-1.0\n');
+    expect(readFileSync(join(fresh, 'e.onnx'), 'utf8')).toBe('E2');
+  });
+
   it('sweeps a partial directory whose process is gone, as it does for a download', async () => {
     const root = project();
     const archive = bundle(root, 'swept', whisperFiles());

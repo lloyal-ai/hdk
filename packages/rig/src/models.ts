@@ -167,6 +167,16 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 16_919_407,
   },
   {
+    id: 'parakeet-tdt-0.6b-v2-int8', role: 'transcription', label: 'Parakeet TDT 0.6B v2 · int8',
+    // Our repack: the same weights, as one `.tar.gz` whose manifest names everything a transducer needs.
+    format: 'bundle',
+    // The name carries the digest's prefix: a replaced artifact must get a new URL, or a CDN edge serves the old bytes
+    // to a client whose whole job is to refuse them.
+    urls: ['https://models.lloyal.ai/parakeet-tdt-0.6b-v2-int8-1649a259.tar.gz'],
+    sha256: '1649a259d4a7987874bf8d741d0a479efdc5fbc7fc531256da74cb8dca168cb2',
+    sizeBytes: 473_136_265,
+  },
+  {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
       'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/Qwen3-ASR-0.6B-Q8_0.gguf',

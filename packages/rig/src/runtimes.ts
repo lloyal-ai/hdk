@@ -6,6 +6,6 @@
  *
  * @category Rig
  */
-export const TRANSCRIPTION_RUNNERS = ['llamacpp', 'cactus'] as const;
+export const TRANSCRIPTION_RUNNERS = ['llamacpp', 'sherpa', 'cactus'] as const;
 
 export type TranscriptionRunner = (typeof TRANSCRIPTION_RUNNERS)[number];

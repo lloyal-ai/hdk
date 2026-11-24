@@ -64,7 +64,8 @@
     "zod": "^4.6.5"
   },
   "peerDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.2.0"
+    "@lloyal-labs/lloyal.node": "^4.2.0",
+    "sherpa-onnx-node": "^1.13.8"
   },
   "files": [
     "dist/",
@@ -73,5 +74,10 @@
   ],
   "devDependencies": {
     "@types/ws": "^8.18.1"
+  },
+  "peerDependenciesMeta": {
+    "sherpa-onnx-node": {
+      "optional": true
+    }
   }
 }

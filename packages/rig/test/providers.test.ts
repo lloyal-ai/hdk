@@ -53,7 +53,7 @@ describe('the provider table', () => {
         archive?: string; projector?: unknown;
       }>;
     }).runtimes;
-    expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp']);
+    expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp', 'sherpa']);
     expect(runtimes.cactus?.archive).toBe('cact');
     expect(runtimes.llamacpp?.projector).toBeDefined();
     // Refusal is about acquisition: a projector or a catalog id would fetch a file the engine never reads. Every
