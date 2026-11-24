@@ -21,6 +21,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Service } from './services';
+export { Stopped } from './stops';
+import { openBundle } from './model-files';
+import type { OpenOpts } from './model-files';
+import { isStop, stopped, Stopped } from './stops';
+import { stage, sweepAbandonedPartials } from './partials';
+export { sweepAbandonedPartials } from './partials';
 import type { modelSettings } from './config';
 import type { EmbeddingFraming, EmbeddingPooling } from './retrieval';
 import type { MachineClass } from './machine';
@@ -324,9 +330,16 @@ export interface ModelSpec {
   path?: string;
 }
 
-/** The archive a role's runtime opens. `gguf` is checked by its magic; `cact` is the Cactus engine's
- *  single-file archive, which no GGUF reader can open. */
-export type ArchiveFormat = 'gguf' | 'cact';
+/** The archive a role's runtime opens: one file, whichever kind. `gguf` is checked by its magic, `cact` is the
+ *  Cactus engine's single-file archive, and `bundle` is a gzipped tar of files that a multi-file engine asks for. */
+export type ArchiveFormat = 'gguf' | 'cact' | 'bundle';
+
+/** What a format does with a resolved slot: the identity for a single-file archive, materialise-and-answer for a
+ *  bundle. It returns what the runtime opens, so a multi-file engine is handed a directory by the same call that
+ *  gives a single-file engine a path. */
+export interface OpenAs {
+  (slot: string, opts: OpenOpts): Promise<string>;
+}
 
 /** What a format is: the extension its slot carries, and how a file of it announces itself. One table, so the
  *  slot, the directory scan and the check cannot disagree about what a `.cact` is. */
@@ -337,9 +350,17 @@ const ARCHIVES: Record<ArchiveFormat, {
   /** Why a file of another kind is not it — the one thing a reader can be told before the load fails. */
   readonly refusal: string;
   readonly opens: (path: string) => boolean;
+  /** The last step of a resolve: what the runtime opens, from the slot that was found or fetched. */
+  readonly open: OpenAs;
 }> = {
-  gguf: { extension: '.gguf', name: 'GGUF', refusal: 'is not a GGUF model file', opens: isGguf },
-  cact: { extension: '.cact', name: '.cact', refusal: 'is not a .cact archive', opens: isCact },
+  gguf: { extension: '.gguf', name: 'GGUF', refusal: 'is not a GGUF model file', opens: isGguf, open: async slot => slot },
+  cact: { extension: '.cact', name: '.cact', refusal: 'is not a .cact archive', opens: isCact, open: async slot => slot },
+  // A model that is several files, shipped as one artifact: still one file, one digest, one slot. Materialised
+  // beside it as part of resolving it, so the plan, the presence check and the digest stay as they are.
+  bundle: {
+    extension: '.tar.gz', name: 'bundle', refusal: 'is not a .tar.gz model bundle', opens: isGzip,
+    open: (slot, opts) => openBundle(slot, materialisedDir(slot, 'bundle'), opts),
+  },
 };
 
 export interface ResolveModelOpts {
@@ -369,6 +390,19 @@ const CACT_TAGS: readonly number[] = [0x05e12a83, 0x05e12a84];
 function isCact(p: string): boolean {
   const head = tagOf(p);
   return head !== null && CACT_TAGS.includes(head.readUInt32LE(0));
+}
+
+/** Where a bundle's files go: its slot without the format's extension. One derivation, so the marker, the sweep
+ *  and the extraction cannot disagree about the directory. */
+function materialisedDir(slot: string, format: ArchiveFormat): string {
+  const extension = ARCHIVES[format].extension;
+  return slot.endsWith(extension) ? slot.slice(0, -extension.length) : slot;
+}
+
+/** A gzip stream: what a `.tar.gz` bundle begins with, read by the same helper as every other tag. */
+function isGzip(p: string): boolean {
+  const tag = tagOf(p);
+  return tag !== null && tag[0] === 0x1f && tag[1] === 0x8b;
 }
 
 /** The first four bytes of every GGUF file spell its name. */
@@ -421,6 +455,15 @@ export function archiveMismatch(role: ModelRole, id: string, format: ArchiveForm
  *                                       fail clearly
  */
 export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
+  const { format = 'gguf' } = opts;
+  // The walk finds the artifact; one step turns it into what the runtime opens. A fifth way to find a model cannot
+  // forget to open it, because it does not return on its own.
+  const { slot, entry } = await locate(opts);
+  return ARCHIVES[format].open(slot, { signal: opts.signal, ...(entry === undefined ? {} : { from: { sha256: entry.sha256 } }) });
+}
+
+/** The resolver's walk: which artifact a role has, where it came from, and what it is in the catalog. */
+async function locate(opts: ResolveModelOpts): Promise<{ slot: string; entry?: ModelCatalogEntry }> {
   const { projectRoot, role, spec, format = 'gguf', onProgress, fetchImpl, signal } = opts;
   assertSafeSegment('role', role);
   const roleDir = path.join(projectRoot, 'models', role);
@@ -440,7 +483,7 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
     if (!ARCHIVES[format].opens(p)) {
       throw new Error(`Model path for role "${role}" ${ARCHIVES[format].refusal}: ${p}`);
     }
-    return p;
+    return { slot: p };
   }
 
   // 2/3. configured id → slot; fetch + verify if absent. Every resolve of a slot sweeps the partials nobody
@@ -453,15 +496,15 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
     if (mismatch !== undefined) throw new Error(mismatch);
     const slot = modelSlot(projectRoot, role, spec.id, format);
     sweepAbandonedPartials(slot);
-    if (fs.existsSync(slot)) return slot;
     const entry = catalogEntry(role, spec.id);
+    if (fs.existsSync(slot)) return { slot, ...(entry === undefined ? {} : { entry }) };
     if (entry === undefined) {
       throw new Error(
         `Model "${spec.id}" (role "${role}") isn't at ${slot} and isn't in the catalog. ` +
           `Drop a ${ARCHIVES[format].extension} there, or set a known catalog id.`,
       );
     }
-    return fetchVerified(entry, slot, { onProgress, fetchImpl, signal });
+    return { slot: await fetchVerified(entry, slot, { onProgress, fetchImpl, signal }), entry };
   }
 
   // 4. no id / no path → adopt the sole file of the required format in the role dir, or fail clearly.
@@ -478,7 +521,7 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   } catch {
     // roleDir absent or not statable → no local models for this role
   }
-  if (present.length === 1) return path.join(roleDir, present[0]);
+  if (present.length === 1) return { slot: path.join(roleDir, present[0]) };
   if (present.length === 0) {
     throw new Error(
       `No model configured for role "${role}" and none in models/${role}/. ` +
@@ -500,41 +543,6 @@ export interface FetchVerifiedOpts {
   signal?: AbortSignal;
 }
 
-/** What a stopped download throws — its own name, so a caller tells a cancel from a dead mirror. */
-export class DownloadStopped extends Error {
-  constructor() {
-    super('the download was stopped');
-    this.name = 'DownloadStopped';
-  }
-}
-
-/** Whether a process is alive: the zero signal probes without sending. `EPERM` is a live process we may not signal. */
-function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
-/**
- * Remove the partials nobody owns: a download's partial is named for the process writing it, so one whose
- * process is gone — killed mid-download, crashed, the machine off — belongs to nobody and would sit in the
- * slot at model size for good. Swept on every resolve of the slot — the one moment it is looked at, full or
- * not — and before every fetch into it. A partial whose process is alive is another fetch in flight and is
- * left alone. Returns what was removed.
- *
- * @category Rig
- */
-export function sweepAbandonedPartials(dest: string): string[] {
-  const dir = path.dirname(dest);
-  const base = path.basename(dest);
-  const removed: string[] = [];
-  let names: string[];
-  try { names = fs.readdirSync(dir); } catch { return removed; }
-  for (const name of names) {
-    const m = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(\\d+)\\.[0-9a-f]+\\.partial$`).exec(name);
-    if (!m || alive(Number(m[1]))) continue;
-    try { fs.unlinkSync(path.join(dir, name)); removed.push(name); } catch { /* gone already, or not ours to remove */ }
-  }
-  return removed;
-}
 
 /**
  * Stream a catalog entry into `dest`, verify sha256 fail-closed, atomic rename.
@@ -547,20 +555,20 @@ export async function fetchVerified(
   opts: FetchVerifiedOpts = {},
 ): Promise<string> {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  sweepAbandonedPartials(dest);
-  // Per-invocation temp name so concurrent fetches of the same model never
-  // race on — or delete — each other's partial.
-  const tmp = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.partial`;
+  // Per-invocation staging, so concurrent fetches of the same model never race on — or delete — each other's partial.
+  const staging = stage(dest, opts.signal);
 
   const errors: string[] = [];
   for (const url of entry.urls) {
     // A stop is not a dead mirror: it ends the walk, never advances it.
-    if (opts.signal?.aborted) throw new DownloadStopped();
+    if (opts.signal?.aborted) throw stopped(opts.signal);
     try {
-      return await streamOne(entry, url, tmp, dest, opts);
+      await streamOne(entry, url, staging.partial, opts);
+      staging.publish();
+      return dest;
     } catch (err) {
-      try { fs.unlinkSync(tmp); } catch { /* best effort */ }
-      if (opts.signal?.aborted) throw new DownloadStopped();
+      staging.discard();
+      if (opts.signal?.aborted) throw stopped(opts.signal);
       errors.push(`  ${url}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -571,9 +579,8 @@ async function streamOne(
   entry: ModelCatalogEntry,
   url: string,
   tmp: string,
-  dest: string,
   opts: FetchVerifiedOpts,
-): Promise<string> {
+): Promise<void> {
   const doFetch = opts.fetchImpl ?? fetch;
   const res = await doFetch(url, { redirect: 'follow', headers: { 'User-Agent': USER_AGENT }, ...(opts.signal ? { signal: opts.signal } : {}) });
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -614,19 +621,6 @@ async function streamOne(
       `Digest mismatch for ${entry.label}: expected ${entry.sha256}, got ${digest} — refusing to load.`,
     );
   }
-  // Atomic replace. POSIX `rename` replaces silently; Windows `rename` fails if
-  // `dest` exists — and a concurrent fetch may already have placed a
-  // (digest-verified) copy there, in which case an existing `dest` is fine.
-  try {
-    fs.renameSync(tmp, dest);
-  } catch (err) {
-    if (fs.existsSync(dest)) {
-      try { fs.unlinkSync(tmp); } catch { /* best effort */ }
-    } else {
-      throw err;
-    }
-  }
   opts.onProgress?.(got, total, url);
-  return dest;
 }
 

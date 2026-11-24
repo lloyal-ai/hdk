@@ -39,7 +39,7 @@ export { loadResources, chunkResources, resolveCorpusInput } from './resources';
 
 // Node-only: model catalog + verified project-local resolution/fetch
 // (requires node:fs / node:crypto / streaming fetch)
-export { MODEL_CATALOG, catalogEntry, modelSlot, isModelPresent, resolveModel, fetchVerified, DownloadStopped } from './models';
+export { MODEL_CATALOG, catalogEntry, modelSlot, isModelPresent, resolveModel, fetchVerified, Stopped } from './models';
 // Node-only: the install — what a run acquires before it can work, step by step, from the model family alone.
 export { install, planInstall } from './install';
 export type { InstallOpts, Installed, PlannedStep } from './install';

@@ -26,7 +26,7 @@ import {
   slotOf,
   isModelPresent,
   MODEL_CATALOG,
-  DownloadStopped,
+  Stopped,
   type ModelCatalogEntry,
   type ModelRole,
 } from '../src/models';
@@ -337,7 +337,7 @@ describe('fetchVerified — streaming digest verification', () => {
     const walk = fetchVerified(entry(sha256(bytes), ['mock://slow', 'mock://next']), dest, { fetchImpl, signal: controller.signal });
     await new Promise((r) => setTimeout(r, 20));
     controller.abort();
-    await expect(walk).rejects.toBeInstanceOf(DownloadStopped);
+    await expect(walk).rejects.toBeInstanceOf(Stopped);
     expect(tried).toEqual(['mock://slow']);
     expect(fs.existsSync(dest)).toBe(false);
     expect(fs.readdirSync(path.dirname(dest)).filter((f) => f.includes('.partial'))).toHaveLength(0);

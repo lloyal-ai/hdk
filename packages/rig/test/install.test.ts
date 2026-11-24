@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { run, createSignal, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
-import { DownloadStopped, isModelPresent, slotOf } from '../src/models';
+import { Stopped, isModelPresent, slotOf } from '../src/models';
 import type { InstallCommand, InstallStepEvent } from '../src/install-protocol';
 
 const { resolveModel, present } = vi.hoisted(() => ({
@@ -253,7 +253,7 @@ describe('install: a run that acquires', () => {
     // The first resolve is a download that only ends when its signal says so.
     resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => {
       asked.push(o);
-      o.signal!.addEventListener('abort', () => reject(new DownloadStopped()));
+      o.signal!.addEventListener('abort', () => reject(new Stopped()));
     }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
@@ -305,7 +305,7 @@ describe('install: a run that acquires', () => {
   it('a file for the llm re-derives the projector: under a catalog id it stays; under the file it is refused, and the row says so and holds', async () => {
     resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => {
       asked.push(o);
-      o.signal!.addEventListener('abort', () => reject(new DownloadStopped()));
+      o.signal!.addEventListener('abort', () => reject(new Stopped()));
     }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
@@ -332,7 +332,7 @@ describe('install: a run that acquires', () => {
   it('a file for a step already done sends it back through the walk and replaces its artifact; a sibling whose spec is unchanged keeps its place', async () => {
     // llm done at once; the reranker's download parks until told.
     resolveModel.mockImplementationOnce(async (o: Asked) => { asked.push(o); return '/proj/models/llm/qwen3.5-4b.gguf'; });
-    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new DownloadStopped())); }));
+    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new Stopped())); }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
@@ -353,7 +353,7 @@ describe('install: a run that acquires', () => {
   });
 
   it('a file for a step not yet reached is its spec when its turn comes; nothing else moves', async () => {
-    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new DownloadStopped())); }));
+    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new Stopped())); }));
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
