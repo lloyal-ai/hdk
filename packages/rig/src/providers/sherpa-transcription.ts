@@ -79,7 +79,7 @@ const FAMILIES: Record<Manifest['family'], {
 /** Why this machine cannot run the sherpa runtime: the addon is a peer dependency, so someone has to install it. */
 export function sherpaNeeds(): string | undefined {
   try {
-    require.resolve('sherpa-onnx-node');
+    resolveAddon();
     return undefined;
   } catch {
     return 'the sherpa runtime needs the sherpa-onnx-node addon, which is not installed: npm i sherpa-onnx-node, or set model.transcription.runner to another runtime';
@@ -145,11 +145,23 @@ function at(dir: string, files: Manifest['files'], role: string): string {
   return join(dir, files[role]!);
 }
 
+/**
+ * Where the addon is: **the application's**, not this package's.
+ *
+ * A peer dependency is the consumer's to install, and this package may be linked or hoisted somewhere else entirely
+ * (a workspace, a `link-local` checkout), so resolution starts from the working directory the harness runs in — the
+ * same one its own `node_modules` sits in — and falls back to this file's own position for a hoisted install.
+ */
+function resolveAddon(): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  return require.resolve('sherpa-onnx-node', { paths: [process.cwd(), __dirname] });
+}
+
 /** Load the addon, or say what to install — the plan says so earlier, and this is the backstop. */
 function loadSherpa(): SherpaModule {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('sherpa-onnx-node') as SherpaModule;
+    return require(resolveAddon()) as SherpaModule;
   } catch {
     throw new Error(`sherpa: no-addon (${sherpaNeeds()})`);
   }
