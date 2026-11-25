@@ -6,11 +6,10 @@
  * responder through the real channel on a plain Node process, opened with the shell's own encoding.
  */
 import { describe, it, expect } from 'vitest';
-import { fork } from 'node:child_process';
+import { forkEngine } from '@lloyal-labs/binding/node';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CHANNEL_SERIALIZATION } from '@lloyal-labs/binding/node';
 
 const responder = join(import.meta.dirname, '..', 'src', 'ingest-responder.ts');
 
@@ -31,21 +30,24 @@ process.send({ t: 'child-ready' });
 `;
 
 function startChild(): Promise<{
-  child: ReturnType<typeof fork>;
+  child: ReturnType<typeof forkEngine>;
   replies: unknown[];
   stop: () => void;
 }> {
   const dir = mkdtempSync(join(tmpdir(), 'ingest-fork-'));
   const file = join(dir, 'child.ts');
   writeFileSync(file, CHILD);
-  // `--import tsx` so the child loads the real TypeScript, not a stand-in.
-  const child = fork(file, [], {
+  // Opened the way a shell opens it, so the encoding under test is the real one. `--import tsx` runs the real
+  // TypeScript rather than a stand-in.
+  const child = forkEngine(file, {
     execPath: process.execPath,
     execArgv: ['--import', 'tsx'],
     cwd: join(import.meta.dirname, '..', '..', '..'),
-    serialization: CHANNEL_SERIALIZATION,
-    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    stdio: 'pipe',
   });
+  // The opener pipes the child's output, and a pipe nobody reads eventually blocks the writer.
+  child.stdout?.resume();
+  child.stderr?.resume();
   const replies: unknown[] = [];
   child.on('message', (m) => replies.push(m));
   return new Promise((resolve, reject) => {

@@ -9,6 +9,11 @@
  * (Ink) is app-side and conforms to the same shape; in-process is plain
  * `bus.subscribe` (pub/sub), not a transport. The remote `wss` binding is the
  * server-side superset — it also authors the session plane.
+ *
+ * The engine's own channel lives here too, because it is the one transport that is
+ * not a frame format but a pair of processes: `channel()` is the engine end (post,
+ * listen, close), `forkEngine()` the shell end that opens a child with the encoding
+ * the wire requires, and `EngineChannel` the handle each consumer of it composes.
  */
 
 import type {
@@ -19,9 +24,43 @@ import type {
   RoutedBindingFrame,
 } from "./index";
 
-import type { EngineChannel } from "./channel";
+import { fork, type ChildProcess } from "node:child_process";
+import { CHANNEL_SERIALIZATION, type EngineChannel } from "./channel";
 export { CHANNEL_SERIALIZATION } from "./channel";
 export type { EngineChannel } from "./channel";
+
+/** How a host opens the engine, and the only arguments every shell must agree on. */
+export interface EngineForkOptions {
+  readonly args?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+  /** The Node runtime — a real one, never Electron's: an addon handing back native memory fails there. */
+  readonly execPath?: string;
+  /** Extra Node flags for that runtime, e.g. a loader the engine's source needs. */
+  readonly execArgv?: readonly string[];
+  /** `inherit` (default) leaves the child on this process's stdout and stderr. `pipe` gives the host readable streams
+   *  to log or drop — it must drain both, because a pipe nobody reads eventually blocks the writer. */
+  readonly stdio?: "inherit" | "pipe";
+}
+
+/** The shell end of the channel: how a host opens a Node-forked engine. */
+export type EngineOpener = (bin: string, opts?: EngineForkOptions) => ChildProcess;
+
+/**
+ * Fork the engine with the encoding the wire allows.
+ *
+ * The encoding is the reason this exists: `child_process.fork` defaults to JSON, which turns the `Uint8Array` an
+ * ingest posts into an object of indices — silently, and only at the moment a real attachment is sent.
+ */
+export const forkEngine: EngineOpener = (bin, opts = {}) =>
+  fork(bin, [...(opts.args ?? [])], {
+    serialization: CHANNEL_SERIALIZATION,
+    ...(opts.execPath !== undefined ? { execPath: opts.execPath } : {}),
+    ...(opts.execArgv !== undefined ? { execArgv: [...opts.execArgv] } : {}),
+    ...(opts.env !== undefined ? { env: opts.env } : {}),
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+    ...(opts.stdio === "pipe" ? { stdio: ["ignore", "pipe", "pipe", "ipc"] as const } : {}),
+  });
 
 /** Tear down a binding: unsubscribe, remove listeners, stop keep-alive. */
 export type Dispose = () => void;

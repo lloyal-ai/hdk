@@ -44,7 +44,6 @@ const forked = vi.hoisted(() => {
   const fork = vi.fn(() => { state.child = makeChild(); return state.child; });
   return { state, fork };
 });
-vi.mock('node:child_process', () => ({ fork: forked.fork }));
 
 import { bridgeConnection } from '../../relay/src/index';
 import type { RelaySocket } from '../../relay/src/index';
@@ -90,7 +89,10 @@ const relay: Adapter = {
   name: 'relay — a child process per connection',
   async serve(body) {
     const socket = new FakeSocket();
-    const dispose = bridgeConnection(socket as unknown as RelaySocket, { harness: { bin: 'the-harness-bin' } });
+    const dispose = bridgeConnection(socket as unknown as RelaySocket, {
+      harness: { bin: 'the-harness-bin' },
+      fork: forked.fork as never,
+    });
     const child = forked.state.child!;
     child.emit('message', { t: 'ready' });   // the child's own ready: relay reads it as `live`
     try {

@@ -14,8 +14,8 @@
  * against per-Session buses instead; that is the compute-strand's host.)
  */
 
-import { fork, type ChildProcess } from "node:child_process";
-import { CHANNEL_SERIALIZATION } from "@lloyal-labs/binding";
+import type { ChildProcess } from "node:child_process";
+import { forkEngine, type EngineOpener } from "@lloyal-labs/binding/node";
 import { randomUUID } from "node:crypto";
 import type {
   BindingFrame,
@@ -50,6 +50,9 @@ export interface BridgeConnectionOpts {
   harness: RelayHarnessSpec;
   /** observe the client-visible lifecycle the relay authors (in addition to the wire) */
   onState?: (state: SessionState) => void;
+  /** How the child is opened. Defaults to the channel owner's opener, so the encoding is not this host's to remember;
+   *  a test hands in a fake child. */
+  fork?: EngineOpener;
 }
 
 /**
@@ -69,6 +72,7 @@ export function bridgeConnection(
   opts: BridgeConnectionOpts,
 ): () => void {
   const { harness, onState } = opts;
+  const open = opts.fork ?? forkEngine;
 
   // One fixed Session per connection (MVP); carried on every wss frame so the
   // protocol never bakes in connection ≡ Session.
@@ -106,9 +110,9 @@ export function bridgeConnection(
   if (closed) return dispose;
 
   try {
-    child = fork(harness.bin, harness.args ?? [], {
+    child = open(harness.bin, {
+      args: harness.args,
       env: { ...process.env, ...harness.env, RR_BRIDGE: "1" },
-      serialization: CHANNEL_SERIALIZATION,
     });
   } catch {
     // fork failed (e.g. bad bin path) — report died + tear down, don't hang in warming.
