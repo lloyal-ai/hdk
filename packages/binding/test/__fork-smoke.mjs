@@ -33,7 +33,7 @@ if (process.env.__BIND_CHILD) {
     console.error("FAIL — fork round-trip incomplete:", seen);
     process.exit(1);
   };
-  child.on("message", (m) => {
+  child.onMessage((m) => {
     if (m?.t === "ready") {
       seen.ready = true;
       child.send({ t: "command", payload: { type: "ping" } });
@@ -42,6 +42,6 @@ if (process.env.__BIND_CHILD) {
     if (m?.t === "cmd-echo") seen.cmdEcho = true;
     if (seen.ready && seen.event && seen.cmdEcho) finish(true);
   });
-  child.on("error", () => finish(false));
+  child.onEnd((end) => { if (end.error) finish(false); });
   setTimeout(() => finish(false), 5000);
 }

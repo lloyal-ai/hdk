@@ -4,6 +4,7 @@
  * settled by its answer, its cancel, or its death.
  */
 import { describe, it, expect } from 'vitest';
+import { engineChildOf } from '@lloyal-labs/binding/node';
 import { createEngine } from '../src/engine';
 import type { ChildProcess } from 'node:child_process';
 import type { Frame, SessionState } from '@lloyal-labs/binding';
@@ -21,11 +22,21 @@ function fakeProcess() {
     killed: false,
     send(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); return true; },
     on(event: string, listener: (m: never) => void) { (listeners[event] ??= []).push(listener as (m: unknown) => void); return proc; },
+    off(event: string, listener: (m: never) => void) {
+      listeners[event] = (listeners[event] ?? []).filter((l) => l !== (listener as unknown as (m: unknown) => void));
+      return proc;
+    },
     kill() { alive = false; proc.killed = true; return true; },
     say(m: unknown) { for (const l of listeners['message'] ?? []) l(m); },
     exit(code: number) { alive = false; for (const l of listeners['exit'] ?? []) l(code); },
   } as never;
-  return proc;
+  // The handle speaks the wire; the fake's own verbs stay reachable for the test to drive the engine.
+  return Object.assign(engineChildOf(proc as unknown as ChildProcess), {
+    say: (m: unknown) => proc.say(m),
+    exit: (code: number) => proc.exit(code),
+    get posted() { return proc.posted; },
+    get killed() { return proc.killed; },
+  });
 }
 
 describe('createEngine', () => {
@@ -130,7 +141,7 @@ describe('the engine publishes its session', () => {
     return { made, fork: () => { const p = fakeProcess(); made.push(p); return p; } };
   }
   const phases = (seen: SessionState[]): string[] => seen.map((s) => s.phase);
-  function start(f: { fork: () => ChildProcess }, bin = 'engine') {
+  function start(f: { fork: () => ReturnType<typeof fakeProcess> }, bin = 'engine') {
     const seen: SessionState[] = [];
     const forwarded: Frame<Ev>[] = [];
     const engine = createEngine<Ev, { type: 'x' }, S>({

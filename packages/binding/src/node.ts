@@ -26,7 +26,6 @@ import type {
 
 import { fork, type ChildProcess } from "node:child_process";
 import { CHANNEL_SERIALIZATION, type EngineChannel } from "./channel";
-export { CHANNEL_SERIALIZATION } from "./channel";
 export type { EngineChannel } from "./channel";
 
 /** How a host opens the engine, and the only arguments every shell must agree on. */
@@ -43,24 +42,113 @@ export interface EngineForkOptions {
   readonly stdio?: "inherit" | "pipe";
 }
 
-/** The shell end of the channel: how a host opens a Node-forked engine. */
-export type EngineOpener = (bin: string, opts?: EngineForkOptions) => ChildProcess;
+/**
+ * The shell's handle on the channel: the mirror of {@link EngineChannel}, for the process behind it.
+ *
+ * `send` and `onMessage` are the wire — a frame may hold a `Uint8Array`, and the encoding `forkEngine` sets is what
+ * makes that true. The rest is the child's life: its output, its end, the end asked for. A host reads these and never
+ * reaches for the `ChildProcess` underneath.
+ */
+export interface EngineChild {
+  /** Post through the channel. False when the child has gone. */
+  send(message: unknown): boolean;
+  /** Inbound frames, bytes restored. Returns the detach. */
+  onMessage(listener: (message: unknown) => void): () => void;
+  /** The child's own output as it arrives — a chunk per call, trimmed of trailing newlines. Returns the detach. */
+  onOutput(listener: (stream: "stdout" | "stderr", line: string) => void): () => void;
+  /** How it ended, said once. Returns the detach. A killed child still ends here. */
+  onEnd(listener: (end: EngineEnd) => void): () => void;
+  /** Ask it to stop. Its end still arrives through `onEnd`. */
+  kill(): void;
+}
 
 /**
- * Fork the engine with the encoding the wire allows.
- *
- * The encoding is the reason this exists: `child_process.fork` defaults to JSON, which turns the `Uint8Array` an
- * ingest posts into an object of indices — silently, and only at the moment a real attachment is sent.
+ * How the child ended: an `exit` with the code Node reports, or the failure that stopped it from running — a missing
+ * binary, a refused spawn. Exactly one of these is said per child, so a host decides what an end means and does not
+ * reason about Node's habit of emitting `error` and then `exit`.
  */
+export interface EngineEnd {
+  readonly code: number | null;
+  readonly signal: string | null;
+  /** Present when it never ran. `code` and `signal` are null then. */
+  readonly error?: Error;
+}
+
+/** The shell end of the channel: how a host opens a Node-forked engine. */
+export type EngineOpener = (bin: string, opts?: EngineForkOptions) => EngineChild;
+
+/** Fork the engine with the channel's own encoding, set once here so no host remembers it. */
 export const forkEngine: EngineOpener = (bin, opts = {}) =>
-  fork(bin, [...(opts.args ?? [])], {
+  engineChildOf(fork(bin, [...(opts.args ?? [])], {
     serialization: CHANNEL_SERIALIZATION,
     ...(opts.execPath !== undefined ? { execPath: opts.execPath } : {}),
     ...(opts.execArgv !== undefined ? { execArgv: [...opts.execArgv] } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     ...(opts.stdio === "pipe" ? { stdio: ["ignore", "pipe", "pipe", "ipc"] as const } : {}),
-  });
+  }));
+
+/**
+ * The shell handle over a child process: what `forkEngine` returns, and what a test builds over a fake child so it
+ * speaks the same wire as the real one. It owns nothing about *how* the child was opened — only what the shell may do
+ * with it.
+ */
+export function engineChildOf(proc: ChildProcess): EngineChild {
+  // `on` tuned to the events this handle cares about, so the casts stay in one place instead of at each caller.
+  const on = (event: string, listener: (a: never, b: never) => void): (() => void) => {
+    (proc.on as unknown as (e: string, cb: typeof listener) => void)(event, listener);
+    return () => {
+      (proc.off as unknown as (e: string, cb: typeof listener) => void)(event, listener);
+    };
+  };
+  return {
+    send(message: unknown): boolean {
+      // `connected` is false once the IPC channel closes; absent on a test's fake, which `send` then reports itself.
+      if (proc.killed || proc.connected === false) return false;
+      try {
+        proc.send(message as Parameters<NonNullable<ChildProcess["send"]>>[0]);
+        return true;
+      } catch {
+        return false; // the child went away mid-flight
+      }
+    },
+    onMessage: (listener) => on("message", ((m: unknown) => listener(m)) as never),
+    onOutput(listener): () => void {
+      const onData = (stream: "stdout" | "stderr", d: { toString(): string }): void =>
+        listener(stream, d.toString().trimEnd());
+      const out = (d: { toString(): string }): void => onData("stdout", d);
+      const err = (d: { toString(): string }): void => onData("stderr", d);
+      proc.stdout?.on("data", out);
+      proc.stderr?.on("data", err);
+      return () => {
+        proc.stdout?.off("data", out);
+        proc.stderr?.off("data", err);
+      };
+    },
+    onEnd(listener): () => void {
+      // Node says `error` and then, often, `exit` for the same death. The host hears one end, once.
+      let said = false;
+      const finish = (end: EngineEnd): void => {
+        if (said) return;
+        said = true;
+        listener(end);
+      };
+      const offCode = on("exit", (code: number | null, signal: string | null) => finish({ code, signal }));
+      const offError = on("error", (error: Error) => finish({ code: null, signal: null, error }));
+      return () => {
+        offCode();
+        offError();
+      };
+    },
+    kill(): void {
+      try {
+        proc.kill();
+      } catch {
+        /* already gone; its end still arrives through onEnd */
+      }
+    },
+  };
+}
 
 /** Tear down a binding: unsubscribe, remove listeners, stop keep-alive. */
 export type Dispose = () => void;

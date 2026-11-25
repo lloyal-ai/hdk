@@ -27,15 +27,12 @@
  * @category Desktop
  */
 import { existsSync } from 'node:fs';
-import type { ChildProcess } from 'node:child_process';
+import type { EngineChild } from '@lloyal-labs/binding/node';
 import { forkEngine } from '@lloyal-labs/binding/node';
 import type { EngineOpener } from '@lloyal-labs/binding/node';
 import { findNode } from './node-runtime';
 import type { Descriptor } from '@lloyal-labs/media';
 import type { Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
-
-/** What `send` accepts: the frames this shell builds are plain JSON-compatible objects. */
-type Sendable = Parameters<NonNullable<ChildProcess['send']>>[0];
 
 export interface CreateEngineOpts<E, S> {
   /** The engine binary — this project's own built cli boot, e.g. `join(process.cwd(), 'bin', 'run.js')`. */
@@ -132,7 +129,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
   let epoch = Date.now();
   let seq = 0;
   let state = opts.initialState;
-  let child: ChildProcess | null = null;
+  let child: EngineChild | null = null;
   /** Which fork we own. A dead child's listeners stay attached to its own process object. */
   let generation = 0;
   let stopping = false;   // we asked it to go
@@ -161,12 +158,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
 
   const post = (message: unknown): boolean => {
     if (!child) return false;
-    try {
-      child.send?.(message as Sendable);
-      return true;
-    } catch {
-      return false;
-    }
+    return child.send(message);
   };
 
   const failPending = (why: string): void => {
@@ -179,7 +171,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
     stopping = false;
     replacing = false;
     announce({ phase: 'warming' });
-    let proc: ChildProcess;
+    let proc: EngineChild;
     try {
       proc = open(opts.bin, {
         env: {
@@ -199,9 +191,8 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       return;
     }
     child = proc;
-    proc.stdout?.on('data', (d) => opts.log?.('stdout', d.toString().trimEnd()));
-    proc.stderr?.on('data', (d) => opts.log?.('stderr', d.toString().trimEnd()));
-    proc.on('message', (raw) => {
+    proc.onOutput((stream, line) => opts.log?.(stream, line));
+    proc.onMessage((raw) => {
       if (mine !== generation) return;   // a child we no longer own, still talking
       const msg = raw as { t?: string; payload?: E; id?: number; root?: Descriptor; error?: string };
       if (msg?.t === 'ready') {
@@ -229,9 +220,9 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       if (msg.t === 'ingested' && msg.root) waiting.resolve(msg.root);
       else if (msg.t === 'ingestFailed') waiting.reject(new Error(msg.error ?? 'ingest failed'));
     });
-    proc.on('exit', (code) => {
+    proc.onEnd(({ code, error }) => {
       if (mine !== generation) return;
-      opts.log?.('exit', String(code));
+      opts.log?.('exit', error ? error.message : String(code));
       // Drop the handle FIRST: a stale one passes `if (!child)`, and a message to a dead process is discarded
       // silently. An ingest in flight must FAIL, not hang.
       child = null;
@@ -282,7 +273,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       if (!child) return;
       stopping = true;
       announce({ phase: 'draining' });
-      try { child.kill(); } catch { /* already gone; its exit still arrives */ }
+      child.kill();
     },
     restart() {
       if (restarting) return restarting;   // the reader pressed it twice; one engine, one promise
@@ -292,7 +283,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
           replacing = true;
           announce({ phase: 'draining' });
           const gone = new Promise<void>((resolve) => { awaitExit = resolve; });
-          try { child.kill(); } catch { /* already gone; its exit still arrives */ }
+          child.kill();
           await gone;   // the model is resident until the process is gone: never two at once
         }
         // A fresh stream. The renderer compares frames only within an epoch, so the replacement

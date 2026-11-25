@@ -15,6 +15,10 @@ const h = vi.hoisted(() => {
       kill: vi.fn(() => {
         child.killed = true;
       }),
+      off(ev: string, cb: (...a: unknown[]) => void) {
+        listeners[ev] = (listeners[ev] ?? []).filter((l) => l !== cb);
+        return child;
+      },
       on(ev: string, cb: (...a: unknown[]) => void) {
         (listeners[ev] ??= []).push(cb);
       },
@@ -33,9 +37,9 @@ const h = vi.hoisted(() => {
 });
 
 import { bridgeConnection, type RelaySocket } from "../src/index";
-import type { EngineOpener } from "@lloyal-labs/binding/node";
+import { engineChildOf, type EngineOpener } from "@lloyal-labs/binding/node";
 
-const fakeFork = { fork: h.fork as unknown as EngineOpener };
+const fakeFork = { fork: ((...args: unknown[]) => engineChildOf((h.fork as unknown as (...a: unknown[]) => never)(...args))) as unknown as EngineOpener };
 
 class FakeSocket extends EventEmitter {
   sent: string[] = [];

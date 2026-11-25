@@ -1,13 +1,13 @@
 /**
  * The shape of the engine's channel to its shell, and the one rule the wire imposes on whoever opens it.
  *
- * This module imports nothing, because both sides need it: `@lloyal-labs/binding`'s isomorphic core re-exports it for
- * shells that never touch a process API, and `@lloyal-labs/binding/node` implements it next to the transports.
+ * This module imports nothing, because it is the contract rather than an implementation: `@lloyal-labs/binding/node`
+ * implements the channel next to the transports, and re-exports these names for its consumers.
  */
 
 /**
- * The encoding every engine channel uses: V8 structured clone, so attachment bytes arrive as `Uint8Array` rather than
- * as an object of indices. `child_process.fork` defaults to JSON and silently changes that.
+ * The wire's encoding: V8 structured clone, so a `Uint8Array` arrives as bytes rather than as an object of indices —
+ * `child_process.fork` defaults to JSON, which would quietly change that. Set by whoever forks the engine.
  */
 export const CHANNEL_SERIALIZATION = "advanced" as const;
 

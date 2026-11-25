@@ -45,6 +45,7 @@ const forked = vi.hoisted(() => {
   return { state, fork };
 });
 
+import { engineChildOf } from '@lloyal-labs/binding/node';
 import { bridgeConnection } from '../../relay/src/index';
 import type { RelaySocket } from '../../relay/src/index';
 
@@ -91,7 +92,7 @@ const relay: Adapter = {
     const socket = new FakeSocket();
     const dispose = bridgeConnection(socket as unknown as RelaySocket, {
       harness: { bin: 'the-harness-bin' },
-      fork: forked.fork as never,
+      fork: ((...args: unknown[]) => engineChildOf((forked.fork as unknown as (...a: unknown[]) => never)(...args))) as never,
     });
     const child = forked.state.child!;
     child.emit('message', { t: 'ready' });   // the child's own ready: relay reads it as `live`

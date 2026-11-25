@@ -45,13 +45,14 @@ function startChild(): Promise<{
     cwd: join(import.meta.dirname, '..', '..', '..'),
     stdio: 'pipe',
   });
-  // The opener pipes the child's output, and a pipe nobody reads eventually blocks the writer.
-  child.stdout?.resume();
-  child.stderr?.resume();
+  // The opener pipes the child's output, and a pipe nobody reads eventually blocks the writer: subscribing drops it.
+  child.onOutput(() => {});
   const replies: unknown[] = [];
-  child.on('message', (m) => replies.push(m));
+  child.onMessage((m) => replies.push(m));
   return new Promise((resolve, reject) => {
-    child.once('error', reject);
+    child.onEnd((end) => {
+      if (end.error) reject(end.error);
+    });
     const ready = setInterval(() => {
       if (replies.some((r) => (r as { t?: string }).t === 'child-ready')) {
         clearInterval(ready);

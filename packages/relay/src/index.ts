@@ -14,8 +14,7 @@
  * against per-Session buses instead; that is the compute-strand's host.)
  */
 
-import type { ChildProcess } from "node:child_process";
-import { forkEngine, type EngineOpener } from "@lloyal-labs/binding/node";
+import { forkEngine, type EngineChild, type EngineOpener } from "@lloyal-labs/binding/node";
 import { randomUUID } from "node:crypto";
 import type {
   BindingFrame,
@@ -81,11 +80,11 @@ export function bridgeConnection(
   // reached from the socket "close" event, child exit, OR a send failure (the
   // socket died without a clean close, so nothing else would tear the child down).
   let closed = false;
-  let child: ChildProcess | undefined;
+  let child: EngineChild | undefined;
   const dispose = (): void => {
     if (closed) return;
     closed = true;
-    if (child && !child.killed) child.kill();
+    child?.kill();
     socket.close();
   };
   const route = (
@@ -123,7 +122,7 @@ export function bridgeConnection(
 
   // child → socket: the forked harness posts **bare** run-plane BindingFrames over
   // fork IPC. Wrap each in the routed envelope; the child's `ready` flips → live.
-  child.on("message", (m: unknown) => {
+  child.onMessage((m: unknown) => {
     const frame = m as BindingFrame<unknown, unknown>;
     if (frame?.t === "ready") postState({ phase: "live" });
     route(frame);
@@ -139,15 +138,8 @@ export function bridgeConnection(
     } catch {
       return; // ignore non-JSON / binary frames
     }
-    // Guard: a late command after the child died/disconnected would throw
-    // ERR_IPC_CHANNEL_CLOSED and crash the relay.
-    if (m?.frame?.t === "command" && child?.connected) {
-      try {
-        child.send(m.frame);
-      } catch {
-        /* child channel closed between the check and the send */
-      }
-    }
+    // A late command after the child died is refused by `send` itself, so there is nothing to guard here.
+    if (m?.frame?.t === "command") child?.send(m.frame);
   });
 
   // A spawn failure (bad bin / ENOENT) or IPC-level error surfaces as an `error`
@@ -155,20 +147,15 @@ export function bridgeConnection(
   // exception that crashes the relay. (fork()'s try/catch above only catches
   // SYNCHRONOUS throws; ENOENT surfaces asynchronously here.) Report died + tear
   // down instead.
-  child.on("error", () => {
+  // terminal: how it ended → `died` (carrying signal/code when it ran and a plain `died` when it never did); then tear
+  // down. Guarded so a prior teardown does not report a second death.
+  child.onEnd(({ code, signal, error }) => {
     if (closed) return;
-    postState({ phase: "died" });
-    dispose();
-  });
-
-  // terminal: child death → `died` (carry signal/code); then tear down. Guarded
-  // so an `error`-then-`exit` (or a prior teardown) reports `died` only once.
-  child.on("exit", (code, signal) => {
-    if (closed) return;
+    // An end that never ran says only that it died; one that ran carries what Node reported.
     postState({
       phase: "died",
-      ...(signal ? { signal } : {}),
-      ...(code != null ? { code } : {}),
+      ...(signal !== null ? { signal } : {}),
+      ...(code !== null ? { code } : {}),
     });
     dispose();
   });
