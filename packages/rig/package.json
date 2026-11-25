@@ -65,7 +65,7 @@
   },
   "peerDependencies": {
     "@lloyal-labs/lloyal.node": "^4.2.0",
-    "sherpa-onnx-node": "^1.13.8"
+    "sherpa-onnx-node": "^2.0.3"
   },
   "files": [
     "dist/",

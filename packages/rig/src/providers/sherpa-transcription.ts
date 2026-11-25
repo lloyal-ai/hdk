@@ -77,13 +77,23 @@ const FAMILIES: Record<Manifest['family'], {
 };
 
 /** Why this machine cannot run the sherpa runtime: the addon is a peer dependency, so someone has to install it. */
-export function sherpaNeeds(): string | undefined {
+export function sherpaNeeds(of: { env: NodeJS.ProcessEnv }): string | undefined {
   try {
-    resolveAddon();
+    resolveAddon(of.env);
     return undefined;
   } catch {
-    return 'the sherpa runtime needs the sherpa-onnx-node addon, which is not installed: npm i sherpa-onnx-node, or set model.transcription.runner to another runtime';
+    return 'the sherpa runtime needs the sherpa-onnx-node addon, which is not installed: npm i sherpa-onnx-node, set LLOYAL_SHERPA_MODULE to one you installed elsewhere, or set model.transcription.runner to another runtime';
   }
+}
+
+/**
+ * What a caller may substitute: the environment the boot was given, and a module in place of the installed addon.
+ */
+export interface SherpaDeps {
+  /** The environment the boot was given, so the addon is resolved the way the gate answered it. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** A module in place of the installed one — a test's fake, never a second rule for finding it. */
+  readonly load?: () => SherpaModule;
 }
 
 /**
@@ -95,13 +105,14 @@ export function sherpaNeeds(): string | undefined {
 export function createSherpaTranscriber(
   modelDir: string,
   opts: SherpaTranscriberLoadOpts = {},
-  load: () => SherpaModule = loadSherpa,
+  deps: SherpaDeps = {},
 ): Operation<Transcriber> {
+  const env = deps.env ?? process.env;
   return call(function* () {
     const manifest = readManifest(modelDir);
     if (manifest === null) throw new Error('sherpa: this directory is not a materialised bundle, so there is nothing to load');
     const family = FAMILIES[manifest.family];
-    const sherpa = load();
+    const sherpa = deps.load ? deps.load() : loadSherpa(env);
     const recognizer = new sherpa.OfflineRecognizer({
       featConfig: { sampleRate: SAMPLE_RATE, featureDim: FEATURE_DIM },
       modelConfig: {
@@ -151,18 +162,23 @@ function at(dir: string, files: Manifest['files'], role: string): string {
  * A peer dependency is the consumer's to install, and this package may be linked or hoisted somewhere else entirely
  * (a workspace, a `link-local` checkout), so resolution starts from the working directory the harness runs in — the
  * same one its own `node_modules` sits in — and falls back to this file's own position for a hoisted install.
+ * `LLOYAL_SHERPA_MODULE` names a package installed elsewhere: a packaging step, a CI image that installs it once, or a
+ * developer trying a new pin before the peer range moves.
  */
-function resolveAddon(): string {
+function resolveAddon(env: NodeJS.ProcessEnv): string {
+  const from = env.LLOYAL_SHERPA_MODULE;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  return require.resolve('sherpa-onnx-node', { paths: [process.cwd(), __dirname] });
+  return from
+    ? require.resolve(from, { paths: [process.cwd()] })
+    : require.resolve('sherpa-onnx-node', { paths: [process.cwd(), __dirname] });
 }
 
 /** Load the addon, or say what to install — the plan says so earlier, and this is the backstop. */
-function loadSherpa(): SherpaModule {
+function loadSherpa(env: NodeJS.ProcessEnv): SherpaModule {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require(resolveAddon()) as SherpaModule;
+    return require(resolveAddon(env)) as SherpaModule;
   } catch {
-    throw new Error(`sherpa: no-addon (${sherpaNeeds()})`);
+    throw new Error(`sherpa: no-addon (${sherpaNeeds({ env })})`);
   }
 }

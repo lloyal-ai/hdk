@@ -63,7 +63,7 @@ describe('the sherpa runtime', () => {
 
     const heard = await run(function* () {
       yield* Attachments.set(store);
-      const transcriber = yield* createSherpaTranscriber(dir, {}, () => engine.module);
+      const transcriber = yield* createSherpaTranscriber(dir, {}, { load: () => engine.module });
       expect(transcriber.bias).toBe('decode');
       return yield* transcriber.transcribe(attachment as Attachment, { terms: ['lloyal'], strength: 'hint' });
     });
@@ -90,7 +90,7 @@ describe('the sherpa runtime', () => {
 
     await run(function* () {
       yield* Attachments.set(store);
-      const transcriber = yield* createSherpaTranscriber(dir, {}, () => engine.module);
+      const transcriber = yield* createSherpaTranscriber(dir, {}, { load: () => engine.module });
       expect(transcriber.bias).toBe('none');
       yield* transcriber.transcribe(attachment as Attachment, { terms: ['lloyal'] });
     });
@@ -103,7 +103,7 @@ describe('the sherpa runtime', () => {
   it('says what to install when the addon is not there, in a code rather than a native stack', async () => {
     const dir = materialised('transducer', { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 't.txt', bpeVocab: 'bpe.vocab' });
     await expect(run(function* () {
-      return yield* createSherpaTranscriber(dir, {}, () => { throw new Error('sherpa: no-addon (install sherpa-onnx-node)'); });
+      return yield* createSherpaTranscriber(dir, {}, { load: () => { throw new Error('sherpa: no-addon (install sherpa-onnx-node)'); } });
     })).rejects.toThrow(/no-addon/);
   });
 
@@ -111,7 +111,7 @@ describe('the sherpa runtime', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sherpa-none-'));
     writeFileSync(join(dir, 'random.txt'), 'x');
     await expect(run(function* () {
-      return yield* createSherpaTranscriber(dir, {}, () => fakeEngine().module);
+      return yield* createSherpaTranscriber(dir, {}, { load: () => fakeEngine().module });
     })).rejects.toThrow(/not a materialised bundle/);
   });
 });

@@ -135,7 +135,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         archive: 'bundle',
         needs: sherpaNeeds,
         refuse: noProjector,
-        bind: (artifact, block) => createSherpaTranscriber(artifact, block),
+        bind: (artifact, block, _projector, env) => createSherpaTranscriber(artifact, block, { env }),
       },
       // The engine opens its own archive and decodes with its own ladder: no projector to pair, and the tuning
       // that would speak to one is refused rather than dropped.
