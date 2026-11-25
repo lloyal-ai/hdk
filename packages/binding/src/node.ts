@@ -12,7 +12,8 @@
  *
  * The engine's own channel lives here too, because it is the one transport that is
  * not a frame format but a pair of processes: `channel()` is the engine end (post,
- * listen, close), `forkEngine()` the shell end that opens a child on that channel,
+ * listen, close), `forkEngine()` the shell end that opens a Node child on that channel,
+ * `engineChildOf()` the shell's handle over whichever child a host opened,
  * `EngineChannel` the handle each consumer of it composes, and `wire.ts` what a
  * frame may be made of.
  */
@@ -36,7 +37,7 @@ export interface EngineForkOptions {
   readonly args?: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
   readonly cwd?: string;
-  /** The Node runtime — a real one, never Electron's: an addon handing back native memory fails there. */
+  /** The Node runtime to fork on. Omitted, it is this process's own. */
   readonly execPath?: string;
   /** Extra Node flags for that runtime, e.g. a loader the engine's source needs. */
   readonly execArgv?: readonly string[];
@@ -77,7 +78,7 @@ export interface EngineEnd {
   readonly error?: Error;
 }
 
-/** The shell end of the channel: how a host opens a Node-forked engine. */
+/** The shell end of the channel: how a host opens its engine. */
 export type EngineOpener = (bin: string, opts?: EngineForkOptions) => EngineChild;
 
 /** Fork the engine on Node's IPC with the wire's own frame encoding (`./wire.ts`), so no host states it. */
@@ -90,12 +91,42 @@ export const forkEngine: EngineOpener = (bin, opts = {}) =>
     ...(opts.stdio === "pipe" ? { stdio: ["ignore", "pipe", "pipe", "ipc"] as const } : {}),
   }));
 
+/** A child's output stream, as far as this handle reads it. */
+interface ChildOutput {
+  on(event: "data", listener: (chunk: { toString(): string }) => void): unknown;
+  off(event: "data", listener: (chunk: { toString(): string }) => void): unknown;
+}
+
 /**
- * The shell handle over a child process: what `forkEngine` returns, and what a test builds over a fake child so it
- * speaks the same wire as the real one. It owns nothing about *how* the child was opened — only what the shell may do
- * with it.
+ * An Electron utility process, as a shell holds it: a forked Node child in everything this handle uses but the verb
+ * that posts. Structural, so this package names the shape and never imports Electron — the mirror of what `channel()`
+ * does for the port at the engine's end.
  */
-export function engineChildOf(proc: ChildProcess): EngineChild {
+export interface UtilityChild {
+  postMessage(message: unknown): void;
+  on(event: "message", listener: (message: unknown) => void): unknown;
+  on(event: "exit", listener: (code: number) => void): unknown;
+  off(event: "message", listener: (message: unknown) => void): unknown;
+  off(event: "exit", listener: (code: number) => void): unknown;
+  kill(): boolean;
+  readonly stdout: ChildOutput | null;
+  readonly stderr: ChildOutput | null;
+}
+
+/**
+ * The shell handle over a child process: what `forkEngine` returns, what an Electron shell builds over its utility
+ * process, and what a test builds over a fake child so it speaks the same wire as the real one. It owns nothing about
+ * *how* the child was opened — only what the shell may do with it.
+ */
+export function engineChildOf(proc: ChildProcess | UtilityChild): EngineChild {
+  // The carrier, resolved once: a fork is told with `send`, a utility process with `postMessage`, and only a fork can
+  // say its channel has closed. Everything below this reads as one child.
+  const utility = "postMessage" in proc ? proc : undefined;
+  const forked = utility ? undefined : (proc as ChildProcess);
+  const post = utility
+    ? (framed: unknown): void => utility.postMessage(framed)
+    : (framed: unknown): void => void forked!.send(framed as Parameters<NonNullable<ChildProcess["send"]>>[0]);
+  const output: { readonly stdout?: ChildOutput | null; readonly stderr?: ChildOutput | null } = proc;
   // `on` tuned to the events this handle cares about, so the casts stay in one place instead of at each caller.
   const on = (event: string, listener: (a: never, b: never) => void): (() => void) => {
     (proc.on as unknown as (e: string, cb: typeof listener) => void)(event, listener);
@@ -106,10 +137,10 @@ export function engineChildOf(proc: ChildProcess): EngineChild {
   return {
     send(message: unknown): boolean {
       // `connected` is false once the IPC channel closes; absent on a test's fake, which `send` then reports itself.
-      if (proc.killed || proc.connected === false) return false;
-      const framed = pack(message) as Parameters<NonNullable<ChildProcess["send"]>>[0]; // a bad frame throws here
+      if (forked && (forked.killed || forked.connected === false)) return false;
+      const framed = pack(message); // a bad frame throws here
       try {
-        proc.send(framed);
+        post(framed);
         return true;
       } catch {
         return false; // the child went away mid-flight
@@ -121,11 +152,11 @@ export function engineChildOf(proc: ChildProcess): EngineChild {
         listener(stream, d.toString().trimEnd());
       const out = (d: { toString(): string }): void => onData("stdout", d);
       const err = (d: { toString(): string }): void => onData("stderr", d);
-      proc.stdout?.on("data", out);
-      proc.stderr?.on("data", err);
+      output.stdout?.on("data", out);
+      output.stderr?.on("data", err);
       return () => {
-        proc.stdout?.off("data", out);
-        proc.stderr?.off("data", err);
+        output.stdout?.off("data", out);
+        output.stderr?.off("data", err);
       };
     },
     onEnd(listener): () => void {
@@ -136,8 +167,10 @@ export function engineChildOf(proc: ChildProcess): EngineChild {
         said = true;
         listener(end);
       };
-      const offCode = on("exit", (code: number | null, signal: string | null) => finish({ code, signal }));
-      const offError = on("error", (error: Error) => finish({ code: null, signal: null, error }));
+      // A utility process exits with a code and names no signal.
+      const offCode = on("exit", (code: number | null, signal?: string | null) => finish({ code, signal: signal ?? null }));
+      // Only a fork can fail to run at all, and it says so with an `Error`; a utility process's end is its `exit`.
+      const offError = forked ? on("error", (error: Error) => finish({ code: null, signal: null, error })) : (): void => {};
       return () => {
         offCode();
         offError();

@@ -2,8 +2,9 @@
  * What a frame on the engine channel may be made of.
  *
  * The channel is JSON, and that is not a preference: structured clone's format is version-tagged, so a frame made by
- * one V8 cannot be read by another — and the shell and the engine are always two different V8s here, because an
- * Electron shell must run the engine on a plain Node (`utilityProcess` forbids the external buffers an addon returns).
+ * one V8 cannot be read by another — and nothing makes a shell and its engine share one, since a host may fork the
+ * engine on a runtime of its choosing. JSON is also what lets one wire serve every carrier: a Node fork's IPC and an
+ * Electron utility process's port post the same frame.
  *
  * JSON has no bytes. This module carries them: a `Uint8Array` in a frame becomes `{ "$b64": … }` on the way out and a
  * `Uint8Array` again on the way in, so a protocol names bytes and no consumer spells out a translation. `$`-prefixed

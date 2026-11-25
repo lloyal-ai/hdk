@@ -1,6 +1,6 @@
 /**
- * The engine: the project's own cli bin, forked as a plain Node child — with
- * the `ipc` binding mounted, and the shell's fold over what it says.
+ * The engine: the project's own cli bin, forked as an Electron utility process
+ * with the `ipc` binding mounted, and the shell's fold over what it says.
  *
  * Streaming model, the same as every target: the engine emits raw events; the
  * shell numbers each one (`seq` within this engine's `epoch`) and forwards the
@@ -27,10 +27,10 @@
  * @category Desktop
  */
 import { existsSync } from 'node:fs';
+import { utilityProcess } from 'electron';
 import type { EngineChild } from '@lloyal-labs/binding/node';
-import { forkEngine } from '@lloyal-labs/binding/node';
+import { engineChildOf } from '@lloyal-labs/binding/node';
 import type { EngineOpener } from '@lloyal-labs/binding/node';
-import { findNode } from './node-runtime';
 import type { Descriptor } from '@lloyal-labs/media';
 import type { Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 
@@ -57,11 +57,8 @@ export interface CreateEngineOpts<E, S> {
   forward: (frame: Frame<E>) => void;
   /** The engine's own stdout/stderr lines. */
   log?: (stream: 'stdout' | 'stderr' | 'exit', text: string) => void;
-  /** The Node runtime to run the engine on. A packaged app passes the one it ships; a project run omits it and the
-   *  environment or the runtime beside this process answers (see `findNode`). */
-  nodeExec?: string;
-  /** Open it yourself — a test hands in a fake child. The default opens the engine on a real Node through the channel
-   *  owner's opener, with the same options every other Node host passes. */
+  /** Open it yourself — a test hands in a fake child. The default forks `bin` as an Electron utility process, held by
+   *  the channel owner's handle so it speaks the same wire as every other host's engine. */
   fork?: EngineOpener;
 }
 
@@ -113,18 +110,19 @@ export interface Engine<C, S> {
 }
 
 export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S> {
-  // The shell's own two decisions, and nothing else: which Node, and that the child's output comes to the shell. The
-  // rest of the options are the caller's, passed straight to the channel owner's opener.
+  // The shell's own two decisions, and nothing else: that the engine is a utility process of this application, and
+  // that its output comes to the shell. What the shell may then do with it is the channel owner's handle.
   const open: EngineOpener =
     opts.fork ??
     ((bin, o = {}) => {
       // A missing binary is the one failure worth naming: the window would otherwise open onto an engine that never speaks.
       if (!existsSync(bin)) throw new Error(`engine not built: ${bin} not found — build the cli target first.`);
-      return forkEngine(bin, {
-        ...o,
-        execPath: findNode({ nodeExec: opts.nodeExec, env: o.env ?? process.env }),
+      return engineChildOf(utilityProcess.fork(bin, [...(o.args ?? [])], {
+        serviceName: 'harness-engine',
         stdio: 'pipe',
-      });
+        ...(o.env !== undefined ? { env: o.env } : {}),
+        ...(o.cwd !== undefined ? { cwd: o.cwd } : {}),
+      }));
     });
   let epoch = Date.now();
   let seq = 0;

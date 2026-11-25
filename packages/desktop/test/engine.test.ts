@@ -6,21 +6,21 @@
 import { describe, it, expect } from 'vitest';
 import { engineChildOf } from '@lloyal-labs/binding/node';
 import { createEngine } from '../src/engine';
-import type { ChildProcess } from 'node:child_process';
+import type { UtilityChild } from '@lloyal-labs/binding/node';
 import type { Frame, SessionState } from '@lloyal-labs/binding';
 
 type Ev = { type: 'n'; n: number };
 type S = { sum: number };
 
-/** A child process the test drives: it records what the shell sends and lets the test speak as the engine. */
+/** A utility process the test drives: it records what the shell posts and lets the test speak as the engine. */
 function fakeProcess() {
   const listeners: Record<string, ((m: unknown) => void)[]> = {};
   const posted: unknown[] = [];
   let alive = true;
-  const proc: ChildProcess & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
+  const proc: UtilityChild & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
     posted,
     killed: false,
-    send(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); return true; },
+    postMessage(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); },
     on(event: string, listener: (m: never) => void) { (listeners[event] ??= []).push(listener as (m: unknown) => void); return proc; },
     off(event: string, listener: (m: never) => void) {
       listeners[event] = (listeners[event] ?? []).filter((l) => l !== (listener as unknown as (m: unknown) => void));
@@ -31,7 +31,7 @@ function fakeProcess() {
     exit(code: number) { alive = false; for (const l of listeners['exit'] ?? []) l(code); },
   } as never;
   // The handle speaks the wire; the fake's own verbs stay reachable for the test to drive the engine.
-  return Object.assign(engineChildOf(proc as unknown as ChildProcess), {
+  return Object.assign(engineChildOf(proc), {
     say: (m: unknown) => proc.say(m),
     exit: (code: number) => proc.exit(code),
     get posted() { return proc.posted; },
