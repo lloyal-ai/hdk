@@ -179,6 +179,11 @@ covers organisations with under $2M of funding **and** under $2M of annual reven
 after either is crossed. That is a term the HDK cannot pass on to your users, which is why nothing here bundles it.
 Ask Cactus before you depend on it commercially; this paragraph is a summary, not legal advice.
 
+**The sherpa addon is not included either**, and it is the runtime transcription uses for a bundled transducer (the
+one Parakeet arrives as): `sherpa-onnx-node` is an optional peer, so a harness that picks it installs it. A machine
+that keeps it outside the project — a packaging step, a CI image — names it with `LLOYAL_SHERPA_MODULE`, the
+counterpart of `LLOYAL_CACTUS_BIN`.
+
 Two more things worth knowing about that runtime. Its bias is a **decode-time keyword list**, which reweights the
 decoder among words it can already spell: it steers a name like `Shavorn`, and it cannot produce a spelling outside
 the vocabulary, so `lloyal` stays `loyal` at any strength. A dictionary's guarantee is the replacement step after

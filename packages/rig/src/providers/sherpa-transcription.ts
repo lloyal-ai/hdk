@@ -81,8 +81,8 @@ export function sherpaNeeds(of: { env: NodeJS.ProcessEnv }): string | undefined 
   try {
     resolveAddon(of.env);
     return undefined;
-  } catch {
-    return 'the sherpa runtime needs the sherpa-onnx-node addon, which is not installed: npm i sherpa-onnx-node, set LLOYAL_SHERPA_MODULE to one you installed elsewhere, or set model.transcription.runner to another runtime';
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
 }
 
@@ -167,18 +167,30 @@ function at(dir: string, files: Manifest['files'], role: string): string {
  */
 function resolveAddon(env: NodeJS.ProcessEnv): string {
   const from = env.LLOYAL_SHERPA_MODULE;
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  return from
-    ? require.resolve(from, { paths: [process.cwd()] })
-    : require.resolve('sherpa-onnx-node', { paths: [process.cwd(), __dirname] });
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return from
+      ? require.resolve(from, { paths: [process.cwd()] })
+      : require.resolve('sherpa-onnx-node', { paths: [process.cwd(), __dirname] });
+  } catch {
+    // The one place that says what is missing, and why *this* machine is missing it.
+    throw new Error(
+      from
+        ? `sherpa: no-addon (LLOYAL_SHERPA_MODULE names ${from}, which does not resolve as sherpa-onnx-node)`
+        : 'sherpa: no-addon (the sherpa runtime needs the sherpa-onnx-node addon: npm i sherpa-onnx-node, or set ' +
+          'LLOYAL_SHERPA_MODULE to one installed elsewhere; or set model.transcription.runner to another runtime)',
+    );
+  }
 }
 
 /** Load the addon, or say what to install — the plan says so earlier, and this is the backstop. */
 function loadSherpa(env: NodeJS.ProcessEnv): SherpaModule {
+  // Resolution's own failure speaks for itself; this only wraps a package that resolves and will not load.
+  const at = resolveAddon(env);
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require(resolveAddon(env)) as SherpaModule;
-  } catch {
-    throw new Error(`sherpa: no-addon (${sherpaNeeds({ env })})`);
+    return require(at) as SherpaModule;
+  } catch (err) {
+    throw new Error(`sherpa: no-addon (${at} is not loadable: ${err instanceof Error ? err.message : String(err)})`);
   }
 }

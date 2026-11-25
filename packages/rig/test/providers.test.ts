@@ -68,6 +68,10 @@ describe('the provider table', () => {
     expect(runtimes.llamacpp?.refuse).toBeUndefined();
     // A runtime the project does not ship says what this machine needs; one that ships says nothing.
     expect(runtimes.cactus?.needs?.({ env: {} })).toMatch(/LLOYAL_CACTUS_BIN/);
+    // The sherpa addon is a peer too, and its override names what a gate could not find.
+    expect(runtimes.sherpa?.needs?.({ env: {} })).toMatch(/sherpa-onnx-node/);
+    expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
+      .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
     expect(runtimes.llamacpp?.needs).toBeUndefined();
   });
 
