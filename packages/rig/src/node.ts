@@ -98,7 +98,7 @@ export type { SettingsDeps } from './settings';
 // Node-only: the host-resources sampler a dev boot runs beside the trace writer.
 export { startHostResources } from './host-resources';
 
-// Node-only: the engine's half of a desktop shell's ingress, over the utilityProcess channel.
+// Node-only: the engine's half of a desktop shell's ingress, over the engine channel.
 export { serveIngest } from './ingest-responder';
 export type { IngestRequest, IngestReply } from './ingest-responder';
 

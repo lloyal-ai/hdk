@@ -15,6 +15,7 @@ export { connectProjection, availabilityOf } from "./projection";
 export type { Bridge, Frame, Snapshot, Projection, WireStatus, Availability } from "./projection";
 export type { SessionState, SessionFrame } from "./session";
 export { isRequestId } from './request';
+export { CHANNEL_SERIALIZATION } from './channel';
 export { normalizeBiasTerms } from './voice';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias, VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from './voice';
 export type { UntranscribedWindow, VideoAudioRef, VideoCapabilities, VideoCommand, VideoEvent, VideoFrameRef } from './video';

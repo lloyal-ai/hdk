@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { createBus } from "../src/index";
-import { ndjson, ipc } from "../src/node";
+import { channel, ndjson, ipc, tryChannel } from "../src/node";
 
 describe("ndjson — one-way JSON Lines binding", () => {
   it("drains bootstrap then streams live events as raw NDJSON, in order", () => {
@@ -113,7 +113,11 @@ describe("ipc — parentPort-else-fork bridge binding", () => {
     delete (process as unknown as { parentPort?: unknown }).parentPort;
     (process as unknown as { send?: unknown }).send = undefined; // simulate no fork IPC
     try {
-      expect(() => ipc()(createBus(), () => {}, [])).toThrow(/no IPC channel/);
+      // The refusal names the channel, not the adapter that composes it.
+      expect(() => ipc()(createBus(), () => {}, [])).toThrow(/no engine channel/);
+      expect(() => channel()).toThrow(/no engine channel/);
+      // A terminal run has no shell, which is an answer rather than a failure.
+      expect(tryChannel()).toBeUndefined();
     } finally {
       (process as unknown as { send?: unknown }).send = orig;
     }

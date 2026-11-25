@@ -19,6 +19,10 @@ import type {
   RoutedBindingFrame,
 } from "./index";
 
+import type { EngineChannel } from "./channel";
+export { CHANNEL_SERIALIZATION } from "./channel";
+export type { EngineChannel } from "./channel";
+
 /** Tear down a binding: unsubscribe, remove listeners, stop keep-alive. */
 export type Dispose = () => void;
 
@@ -67,96 +71,151 @@ export function ndjson<E, C = never>(
   };
 }
 
+interface ParentPortLike {
+  postMessage(m: unknown): void;
+  on(e: "message", cb: (ev: { data: unknown }) => void): void;
+  off?(e: "message", cb: (ev: { data: unknown }) => void): void;
+  removeListener?(e: "message", cb: (ev: { data: unknown }) => void): void;
+  start?(): void;
+}
+
 /**
- * The `parentPort`-else-`fork` bridge: full-duplex `BindingFrame` over Electron
- * `parentPort` if present, else a `child_process.fork()` child's IPC channel.
+ * The channel if this process has one, `undefined` if it does not — a terminal run is a normal state, not an error, so
+ * a consumer that can live without a shell asks this rather than catching.
+ */
+export function tryChannel(): EngineChannel | undefined {
+  return hasChannel() ? channel() : undefined;
+}
+
+/** Whether this process was given a shell channel at all. */
+function hasChannel(): boolean {
+  return (
+    (process as unknown as { parentPort?: ParentPortLike }).parentPort !== undefined ||
+    typeof process.send === "function"
+  );
+}
+
+/**
+ * The engine's end of the shell channel: post, listen, stop.
+ *
+ * Electron's `parentPort` and a `child_process.fork()` child's `process.send` differ in two things — the wrapper a
+ * listener is handed (`{ data }` versus the message) and the call that posts — and in nothing else. This owns both,
+ * and the channel's lifetime with them: once it closes, `send` drops and every `onClose` listener runs, so a consumer
+ * cannot outlive the wire it is answering on.
+ *
+ * Everything above this belongs to the contracts and the host: message shapes, the reducer, ingest, epochs.
+ *
+ * Absent both, this throws: a plain Node process has no shell to talk to, and a terminal run means it.
+ */
+export function channel(): EngineChannel {
+  const pp = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+  if (!hasChannel()) {
+    throw new Error(
+      "no engine channel — needs an Electron parentPort or a child_process.fork() child " +
+        "(neither process.parentPort nor process.send)",
+    );
+  }
+  // A *handle*, not the wire: each consumer gets its own listeners and its own lifetime, so disposing one (the ingest
+  // responder) cannot deafen another (the command/event binding) on the same channel.
+  let closed = false;
+  const closers = new Set<() => void>();
+  const detachers: (() => void)[] = [];
+
+  // The host, resolved once: the fork's `send`/`on("message")`, or the port's `postMessage`/`on("message")` with its
+  // `{ data }` envelope unwrapped. Everything below this reads as one carrier.
+  const post = pp ? (m: unknown): void => pp.postMessage(m) : (m: unknown): void => void process.send!(m);
+  const listen = (listener: (message: unknown) => void): (() => void) => {
+    if (!pp) {
+      const raw = (m: unknown): void => {
+        if (!closed) listener(m);
+      };
+      process.on("message", raw);
+      const off = (): void => {
+        process.off("message", raw);
+      };
+      detachers.push(off);
+      return off;
+    }
+    // Electron wraps a message in `{ data }`; the fork hands it over as-is.
+    const wrapped = (ev: { data: unknown }): void => {
+      if (!closed) listener(ev.data);
+    };
+    pp.on("message", wrapped);
+    pp.start?.();
+    const off = (): void => (pp.off ?? pp.removeListener)?.call(pp, "message", wrapped);
+    detachers.push(off);
+    return off;
+  };
+
+  // The peer going away is heard on `disconnect` for a fork child and on the port's own `close` for Electron's; both
+  // are registered, because a handle must stop when either says so and neither host is guaranteed to say both.
+  const onGone = (): void => close();
+  process.on("disconnect", onGone);
+  const port = pp as unknown as { on?(e: string, cb: () => void): void; off?(e: string, cb: () => void): void } | undefined;
+  port?.on?.("close", onGone);
+
+  function close(): void {
+    if (closed) return;
+    closed = true;
+    for (const detach of detachers.splice(0)) detach();
+    process.off("disconnect", onGone);
+    port?.off?.("close", onGone);
+    for (const listener of [...closers]) listener();
+    closers.clear();
+  }
+
+  return {
+    send(message: unknown): void {
+      if (closed) return;
+      try {
+        post(message);
+      } catch {
+        close(); // the channel closed mid-flight
+      }
+    },
+    onMessage: listen,
+    onClose(listener: () => void): () => void {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      closers.add(listener);
+      return () => closers.delete(listener);
+    },
+    close,
+  };
+}
+
+/**
+ * The `parentPort`-else-`fork` bridge: full-duplex `BindingFrame` over the engine channel.
  * Events + a trailing `ready` go down; `command` frames come up.
  */
 export function ipc<E, C>(): Binding<E, C> {
   return (bus, dispatch, bootstrap) => {
-    const pp = (
-      process as unknown as {
-        parentPort?: {
-          postMessage(m: unknown): void;
-          on(e: "message", cb: (ev: { data: unknown }) => void): void;
-          off?(e: "message", cb: (ev: { data: unknown }) => void): void;
-          removeListener?(
-            e: "message",
-            cb: (ev: { data: unknown }) => void,
-          ): void;
-          start?(): void;
-        };
-      }
-    ).parentPort;
+    const ch = channel();
 
-    // Needs a real IPC channel: Electron `parentPort`, else a
-    // `child_process.fork()` child's `process.send`. Fail fast in a plain Node
-    // process rather than a cryptic "process.send is not a function" when the
-    // first frame posts.
-    if (!pp && typeof process.send !== "function") {
-      throw new Error(
-        "ipc(): no IPC channel — needs an Electron parentPort or a " +
-          "child_process.fork() child (neither process.parentPort nor process.send).",
-      );
-    }
+    ch.onMessage((m) => {
+      const frame = m as { t?: string; payload?: unknown };
+      if (frame?.t === "command") dispatch(frame.payload as C);
+    });
+    const unsub = bus.subscribe((ev) => ch.send({ t: "event", payload: ev } as BindingFrame<E, C>));
 
-    // Stop posting once the IPC channel is gone (host quit / channel closed) so a
-    // post failure can't crash the engine child; the disposer sets it too.
-    let closed = false;
-    const post = (m: BindingFrame<E, C>): void => {
-      if (closed) return;
-      try {
-        if (pp) pp.postMessage(m);
-        else process.send!(m);
-      } catch {
-        closed = true; // IPC channel closed mid-flight
-      }
-    };
-    const onMsg = (m: { t?: string; payload?: unknown }): void => {
-      if (closed) return; // halt inbound too — no dispatch after teardown
-      if (m?.t === "command") dispatch(m.payload as C);
-    };
-    // Named wrapper so the disposer can detach the parentPort listener (Node's
-    // MessagePort and Electron's MessagePortMain both alias `off` → removeListener).
-    const ppOnMsg = (e: { data: unknown }): void =>
-      onMsg(e.data as { t?: string; payload?: unknown });
-
-    if (pp) {
-      pp.on("message", ppOnMsg);
-      pp.start?.();
-    } else {
-      process.on("message", onMsg);
-    }
-
-    const unsub = bus.subscribe((ev) => post({ t: "event", payload: ev }));
-
-    // No Ink/stdin handle holds the libuv loop open here; keep it alive while the
-    // suspended command loop waits.
+    // No Ink/stdin handle holds the libuv loop open here; keep it alive while the suspended command loop waits.
     const keepAlive = setInterval(() => {}, 1 << 30);
     const stopKeepAlive = (): void => clearInterval(keepAlive);
     process.on("exit", stopKeepAlive);
-    // Parent died / IPC channel closed: stop the keep-alive so the child exits
-    // instead of hanging as an orphan holding a dead channel open.
-    const onDisconnect = (): void => {
-      closed = true;
-      stopKeepAlive();
-    };
-    process.on("disconnect", onDisconnect);
+    // The peer went away: stop the keep-alive so the child exits instead of hanging as an orphan on a dead channel.
+    ch.onClose(stopKeepAlive);
 
     // Seed bootstrap through the (already-subscribed) bus, then signal ready.
     for (const ev of bootstrap) bus.send(ev);
-    post({ t: "ready" });
+    ch.send({ t: "ready" });
 
     return () => {
-      closed = true;
+      ch.close();
       unsub();
       stopKeepAlive();
       process.off("exit", stopKeepAlive);
-      process.off("disconnect", onDisconnect);
-      // Prefer `off`; fall back to `removeListener` for hosts whose MessagePort
-      // exposes only the EventEmitter alias.
-      if (pp) (pp.off ?? pp.removeListener)?.call(pp, "message", ppOnMsg);
-      else process.off("message", onMsg);
     };
   };
 }

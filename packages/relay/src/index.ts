@@ -15,6 +15,7 @@
  */
 
 import { fork, type ChildProcess } from "node:child_process";
+import { CHANNEL_SERIALIZATION } from "@lloyal-labs/binding";
 import { randomUUID } from "node:crypto";
 import type {
   BindingFrame,
@@ -107,6 +108,7 @@ export function bridgeConnection(
   try {
     child = fork(harness.bin, harness.args ?? [], {
       env: { ...process.env, ...harness.env, RR_BRIDGE: "1" },
+      serialization: CHANNEL_SERIALIZATION,
     });
   } catch {
     // fork failed (e.g. bad bin path) — report died + tear down, don't hang in warming.
