@@ -120,7 +120,10 @@ export function bridgeConnection(
     return dispose;
   }
 
-  // child → socket: the forked harness posts **bare** run-plane BindingFrames over
+  // child → socket: a frame leaving the engine has had its bytes restored, and this hop is JSON on a socket, which
+  // carries none of them — the relay forwards the run plane, and the content plane carries the bytes by reference.
+  //
+  // The forked harness posts **bare** run-plane BindingFrames over
   // fork IPC. Wrap each in the routed envelope; the child's `ready` flips → live.
   child.onMessage((m: unknown) => {
     const frame = m as BindingFrame<unknown, unknown>;

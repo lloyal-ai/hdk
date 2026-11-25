@@ -46,7 +46,7 @@ export function serveIngest(ingress: ContentIngress): () => void {
       inflight.get(m.id)?.abort();
       return;
     }
-    if (m.t !== 'ingest' || !m.bytes) return;
+    if (m.t !== 'ingest' || !(m.bytes instanceof Uint8Array)) return;
     const { id, bytes } = m as Extract<IngestRequest, { t: 'ingest' }>;
     const ctrl = new AbortController();
     inflight.set(id, ctrl);

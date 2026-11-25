@@ -12,8 +12,9 @@
  *
  * The engine's own channel lives here too, because it is the one transport that is
  * not a frame format but a pair of processes: `channel()` is the engine end (post,
- * listen, close), `forkEngine()` the shell end that opens a child with the encoding
- * the wire requires, and `EngineChannel` the handle each consumer of it composes.
+ * listen, close), `forkEngine()` the shell end that opens a child on that channel,
+ * `EngineChannel` the handle each consumer of it composes, and `wire.ts` what a
+ * frame may be made of.
  */
 
 import type {
@@ -25,8 +26,10 @@ import type {
 } from "./index";
 
 import { fork, type ChildProcess } from "node:child_process";
-import { CHANNEL_SERIALIZATION, type EngineChannel } from "./channel";
+import type { EngineChannel } from "./channel";
+import { pack, unpack } from "./wire";
 export type { EngineChannel } from "./channel";
+export { pack, unpack } from "./wire";
 
 /** How a host opens the engine, and the only arguments every shell must agree on. */
 export interface EngineForkOptions {
@@ -45,9 +48,9 @@ export interface EngineForkOptions {
 /**
  * The shell's handle on the channel: the mirror of {@link EngineChannel}, for the process behind it.
  *
- * `send` and `onMessage` are the wire — a frame may hold a `Uint8Array`, and the encoding `forkEngine` sets is what
- * makes that true. The rest is the child's life: its output, its end, the end asked for. A host reads these and never
- * reaches for the `ChildProcess` underneath.
+ * `send` and `onMessage` are the wire: a frame may hold a `Uint8Array` and it arrives as one, because the channel
+ * carries it (`wire.ts`). The rest is the child's life — its output, its end, the end asked for — so a host reads
+ * these and never reaches for the `ChildProcess` underneath.
  */
 export interface EngineChild {
   /** Post through the channel. False when the child has gone. */
@@ -77,10 +80,9 @@ export interface EngineEnd {
 /** The shell end of the channel: how a host opens a Node-forked engine. */
 export type EngineOpener = (bin: string, opts?: EngineForkOptions) => EngineChild;
 
-/** Fork the engine with the channel's own encoding, set once here so no host remembers it. */
+/** Fork the engine on Node's IPC with the wire's own frame encoding (`./wire.ts`), so no host states it. */
 export const forkEngine: EngineOpener = (bin, opts = {}) =>
   engineChildOf(fork(bin, [...(opts.args ?? [])], {
-    serialization: CHANNEL_SERIALIZATION,
     ...(opts.execPath !== undefined ? { execPath: opts.execPath } : {}),
     ...(opts.execArgv !== undefined ? { execArgv: [...opts.execArgv] } : {}),
     ...(opts.env !== undefined ? { env: opts.env } : {}),
@@ -105,14 +107,15 @@ export function engineChildOf(proc: ChildProcess): EngineChild {
     send(message: unknown): boolean {
       // `connected` is false once the IPC channel closes; absent on a test's fake, which `send` then reports itself.
       if (proc.killed || proc.connected === false) return false;
+      const framed = pack(message) as Parameters<NonNullable<ChildProcess["send"]>>[0]; // a bad frame throws here
       try {
-        proc.send(message as Parameters<NonNullable<ChildProcess["send"]>>[0]);
+        proc.send(framed);
         return true;
       } catch {
         return false; // the child went away mid-flight
       }
     },
-    onMessage: (listener) => on("message", ((m: unknown) => listener(m)) as never),
+    onMessage: (listener) => on("message", ((m: unknown) => listener(unpack(m))) as never),
     onOutput(listener): () => void {
       const onData = (stream: "stdout" | "stderr", d: { toString(): string }): void =>
         listener(stream, d.toString().trimEnd());
@@ -250,11 +253,12 @@ export function channel(): EngineChannel {
 
   // The host, resolved once: the fork's `send`/`on("message")`, or the port's `postMessage`/`on("message")` with its
   // `{ data }` envelope unwrapped. Everything below this reads as one carrier.
+  // The carrier posts what `send` framed; framing here as well would walk into the key the first walk made.
   const post = pp ? (m: unknown): void => pp.postMessage(m) : (m: unknown): void => void process.send!(m);
   const listen = (listener: (message: unknown) => void): (() => void) => {
     if (!pp) {
       const raw = (m: unknown): void => {
-        if (!closed) listener(m);
+        if (!closed) listener(unpack(m));
       };
       process.on("message", raw);
       const off = (): void => {
@@ -265,7 +269,7 @@ export function channel(): EngineChannel {
     }
     // Electron wraps a message in `{ data }`; the fork hands it over as-is.
     const wrapped = (ev: { data: unknown }): void => {
-      if (!closed) listener(ev.data);
+      if (!closed) listener(unpack(ev.data));
     };
     pp.on("message", wrapped);
     pp.start?.();
@@ -294,8 +298,11 @@ export function channel(): EngineChannel {
   return {
     send(message: unknown): void {
       if (closed) return;
+      // Framing happens outside the guard: a frame that uses the reserved key is the sender's bug, and it must not be
+      // mistaken for the channel dying.
+      const framed = pack(message);
       try {
-        post(message);
+        post(framed);
       } catch {
         close(); // the channel closed mid-flight
       }

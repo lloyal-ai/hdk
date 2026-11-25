@@ -1,15 +1,10 @@
 /**
- * The shape of the engine's channel to its shell, and the one rule the wire imposes on whoever opens it.
+ * The shape of the engine's channel to its shell.
  *
  * This module imports nothing, because it is the contract rather than an implementation: `@lloyal-labs/binding/node`
- * implements the channel next to the transports, and re-exports these names for its consumers.
+ * implements the channel next to the transports. What a frame is made of belongs to `wire.ts`; a consumer only ever
+ * sees the message it sent, bytes and all.
  */
-
-/**
- * The wire's encoding: V8 structured clone, so a `Uint8Array` arrives as bytes rather than as an object of indices —
- * `child_process.fork` defaults to JSON, which would quietly change that. Set by whoever forks the engine.
- */
-export const CHANNEL_SERIALIZATION = "advanced" as const;
 
 /** One consumer's handle on the channel. */
 export interface EngineChannel {

@@ -19,7 +19,7 @@ import { serveIngest } from ${JSON.stringify(responder)};
 
 serveIngest({
   async ingest(bytes, signal) {
-    // Report what actually arrived: a Uint8Array under structured clone, an object of indices under JSON.
+    // Report what actually arrived: the wire promises bytes, so this says what turned up.
     process.send({ t: 'saw', id: -1, kind: bytes.constructor.name, length: bytes.length });
     signal.addEventListener('abort', () => process.send({ t: 'aborted', id: -2 }));
     await new Promise((done) => setTimeout(done, signal.aborted ? 0 : 120));
