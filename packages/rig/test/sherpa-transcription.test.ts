@@ -26,9 +26,10 @@ function materialised(family: 'transducer' | 'whisper', files: Record<string, st
 }
 
 /** An engine that records what it was configured with and what it was asked to bias. */
-function fakeEngine(): { module: SherpaModule; configs: unknown[]; hotwords: (string | undefined)[] } {
+function fakeEngine(): { module: SherpaModule; configs: unknown[]; hotwords: (string | undefined)[]; reads: unknown[][] } {
   const configs: unknown[] = [];
   const hotwords: (string | undefined)[] = [];
+  const reads: unknown[][] = [];
   class Recognizer {
     constructor(config: unknown) { configs.push(config); }
     createStream(hot?: string) { hotwords.push(hot); return { acceptWaveform(): void {} }; }
@@ -38,9 +39,10 @@ function fakeEngine(): { module: SherpaModule; configs: unknown[]; hotwords: (st
   return {
     configs,
     hotwords,
+    reads,
     module: {
       OfflineRecognizer: Recognizer as unknown as SherpaModule['OfflineRecognizer'],
-      readWave: () => ({ samples: new Float32Array(16), sampleRate: 16000 }),
+      readWave: (...args: unknown[]) => { reads.push(args); return { samples: new Float32Array(16), sampleRate: 16000 }; },
     },
   };
 }
@@ -98,6 +100,22 @@ describe('the sherpa runtime', () => {
     const config = engine.configs[0] as { decodingMethod?: string; whisper: unknown };
     expect(config.decodingMethod).toBeUndefined();
     expect(engine.hotwords[0]).toBeUndefined();
+  });
+
+  it('asks the engine for samples in memory the runtime owns, so it runs under a host that forbids external buffers', async () => {
+    const dir = materialised('whisper', { encoder: 'e.onnx', decoder: 'd.onnx', tokens: 't.txt' });
+    const engine = fakeEngine();
+    const { store, attachment } = await withAudio(dir);
+
+    await run(function* () {
+      yield* Attachments.set(store);
+      const transcriber = yield* createSherpaTranscriber(dir, {}, { load: () => engine.module });
+      yield* transcriber.transcribe(attachment as Attachment);
+    });
+
+    // The addon hands back an external buffer unless told otherwise, and Electron refuses one outright.
+    expect(engine.reads).toHaveLength(1);
+    expect(engine.reads[0]![1]).toBe(false);
   });
 
   it('says what to install when the addon is not there, in a code rather than a native stack', async () => {

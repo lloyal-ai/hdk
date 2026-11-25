@@ -35,7 +35,7 @@ export type SherpaTranscriberLoadOpts = Partial<ModelBlock<'transcription'>>;
 /** The part of `sherpa-onnx-node` this provider uses. Passed in, so a test needs no native addon. */
 export interface SherpaModule {
   readonly OfflineRecognizer: new (config: unknown) => SherpaRecognizer;
-  readonly readWave: (file: string) => { readonly samples: Float32Array; readonly sampleRate: number };
+  readonly readWave: (file: string, enableExternalBuffer?: boolean) => { readonly samples: Float32Array; readonly sampleRate: number };
 }
 
 export interface SherpaRecognizer {
@@ -140,7 +140,9 @@ export function createSherpaTranscriber(
         // Several phrases are `/`-separated, as sherpa documents; only a family that biases is offered any.
         const hotwords = family.bias === 'decode' && terms.length > 0 ? terms.join('/') : undefined;
         const stream = recognizer.createStream(hotwords);
-        const wave = sherpa.readWave(path);
+        // Samples in memory the runtime owns: the addon's default is an external buffer, which an Electron host refuses,
+        // and a provider must not depend on which host runs it.
+        const wave = sherpa.readWave(path, false);
         stream.acceptWaveform({ samples: wave.samples, sampleRate: wave.sampleRate });
         recognizer.decode(stream);
         const heard = recognizer.getResult(stream);
