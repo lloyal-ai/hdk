@@ -5,21 +5,21 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createEngine } from '../src/engine';
-import type { EngineProcess } from '../src/engine';
+import type { ChildProcess } from 'node:child_process';
 import type { Frame, SessionState } from '@lloyal-labs/binding';
 
 type Ev = { type: 'n'; n: number };
 type S = { sum: number };
 
-/** A utility process the test drives: it records posts and lets the test speak as the engine. */
+/** A child process the test drives: it records what the shell sends and lets the test speak as the engine. */
 function fakeProcess() {
   const listeners: Record<string, ((m: unknown) => void)[]> = {};
   const posted: unknown[] = [];
   let alive = true;
-  const proc: EngineProcess & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
+  const proc: ChildProcess & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
     posted,
     killed: false,
-    postMessage(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); },
+    send(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); return true; },
     on(event: string, listener: (m: never) => void) { (listeners[event] ??= []).push(listener as (m: unknown) => void); return proc; },
     kill() { alive = false; proc.killed = true; return true; },
     say(m: unknown) { for (const l of listeners['message'] ?? []) l(m); },
@@ -75,27 +75,27 @@ describe('createEngine', () => {
 describe('where the engine runs and where its work goes', () => {
   it('forks in the working directory it was given, and tells the engine where its work lives', () => {
     const proc = fakeProcess();
-    const seen: { bin: string; opts: { env: NodeJS.ProcessEnv; cwd?: string } }[] = [];
+    const seen: { bin: string; opts?: { env?: NodeJS.ProcessEnv; cwd?: string } }[] = [];
     createEngine<Ev, never, S>({
       bin: 'x', cwd: '/app/Contents/Resources', projectRoot: '/data/fieldnote',
       initialState: { sum: 0 }, reduce: (s) => s, forward: () => {},
       fork: (bin, opts) => { seen.push({ bin, opts }); return proc; },
     });
     expect(seen).toHaveLength(1);
-    expect(seen[0].opts.cwd).toBe('/app/Contents/Resources');
-    expect(seen[0].opts.env.LLOYAL_PROJECT_ROOT).toBe('/data/fieldnote');
-    expect(seen[0].opts.env.RR_BRIDGE).toBe('1');
+    expect(seen[0].opts?.cwd).toBe('/app/Contents/Resources');
+    expect(seen[0].opts?.env?.LLOYAL_PROJECT_ROOT).toBe('/data/fieldnote');
+    expect(seen[0].opts?.env?.RR_BRIDGE).toBe('1');
   });
 
   it('says nothing about either when nobody said — a project run is its own working directory', () => {
     const proc = fakeProcess();
-    const seen: { opts: { env: NodeJS.ProcessEnv; cwd?: string } }[] = [];
+    const seen: { opts?: { env?: NodeJS.ProcessEnv; cwd?: string } }[] = [];
     createEngine<Ev, never, S>({
       bin: 'x', initialState: { sum: 0 }, reduce: (s) => s, forward: () => {},
       fork: (_bin, opts) => { seen.push({ opts }); return proc; },
     });
-    expect(seen[0].opts.cwd).toBeUndefined();
-    expect('LLOYAL_PROJECT_ROOT' in seen[0].opts.env).toBe(false);
+    expect(seen[0].opts?.cwd).toBeUndefined();
+    expect('LLOYAL_PROJECT_ROOT' in (seen[0].opts?.env ?? {})).toBe(false);
   });
 });
 
@@ -130,7 +130,7 @@ describe('the engine publishes its session', () => {
     return { made, fork: () => { const p = fakeProcess(); made.push(p); return p; } };
   }
   const phases = (seen: SessionState[]): string[] => seen.map((s) => s.phase);
-  function start(f: { fork: () => EngineProcess }, bin = 'engine') {
+  function start(f: { fork: () => ChildProcess }, bin = 'engine') {
     const seen: SessionState[] = [];
     const forwarded: Frame<Ev>[] = [];
     const engine = createEngine<Ev, { type: 'x' }, S>({

@@ -8,7 +8,8 @@
  * @category Desktop
  */
 export { createEngine } from './engine';
-export type { Engine, EngineProcess, CreateEngineOpts, InstallFrame } from './engine';
+export type { Engine, CreateEngineOpts, InstallFrame } from './engine';
+export { findNode } from './node-runtime';
 export { serveEngine } from './serve-engine';
 export { registerContentScheme, serveContentScheme, CONTENT_ORIGIN } from './content';
 export { cannotRun } from './cannot-run';

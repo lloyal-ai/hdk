@@ -1,6 +1,6 @@
 /**
- * The engine: the project's own cli bin, forked as an Electron utility process
- * with the `ipc` binding mounted, and the shell's fold over what it says.
+ * The engine: the project's own cli bin, forked as a plain Node child — with
+ * the `ipc` binding mounted, and the shell's fold over what it says.
  *
  * Streaming model, the same as every target: the engine emits raw events; the
  * shell numbers each one (`seq` within this engine's `epoch`) and forwards the
@@ -27,19 +27,15 @@
  * @category Desktop
  */
 import { existsSync } from 'node:fs';
-import { utilityProcess } from 'electron';
+import type { ChildProcess } from 'node:child_process';
+import { forkEngine } from '@lloyal-labs/binding/node';
+import type { EngineOpener } from '@lloyal-labs/binding/node';
+import { findNode } from './node-runtime';
 import type { Descriptor } from '@lloyal-labs/media';
 import type { Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 
-/** The slice of Electron's `UtilityProcess` the engine uses, structurally — a test hands in a fake. */
-export interface EngineProcess {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (message: unknown) => void): this;
-  on(event: 'exit', listener: (code: number) => void): this;
-  kill(): boolean;
-  stdout?: { on(event: 'data', listener: (chunk: { toString(): string }) => void): unknown } | null;
-  stderr?: { on(event: 'data', listener: (chunk: { toString(): string }) => void): unknown } | null;
-}
+/** What `send` accepts: the frames this shell builds are plain JSON-compatible objects. */
+type Sendable = Parameters<NonNullable<ChildProcess['send']>>[0];
 
 export interface CreateEngineOpts<E, S> {
   /** The engine binary — this project's own built cli boot, e.g. `join(process.cwd(), 'bin', 'run.js')`. */
@@ -64,18 +60,12 @@ export interface CreateEngineOpts<E, S> {
   forward: (frame: Frame<E>) => void;
   /** The engine's own stdout/stderr lines. */
   log?: (stream: 'stdout' | 'stderr' | 'exit', text: string) => void;
-  /** Fork it yourself. The default forks `bin` as an Electron utility process; a test hands in a fake. */
-  fork?: (bin: string, opts: { env: NodeJS.ProcessEnv; cwd?: string }) => EngineProcess;
-}
-
-/** The default: this project's cli boot as a utility process, with the bridge flag set and its output piped. */
-function forkUtilityProcess(bin: string, opts: { env: NodeJS.ProcessEnv; cwd?: string }): EngineProcess {
-  // A missing binary is the one failure worth naming: the window would otherwise open onto an engine that never speaks.
-  if (!existsSync(bin)) throw new Error(`engine not built: ${bin} not found — build the cli target first.`);
-  return utilityProcess.fork(bin, [], {
-    serviceName: 'harness-engine', stdio: 'pipe', env: opts.env,
-    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-  }) as unknown as EngineProcess;
+  /** The Node runtime to run the engine on. A packaged app passes the one it ships; a project run omits it and the
+   *  environment or the runtime beside this process answers (see `findNode`). */
+  nodeExec?: string;
+  /** Open it yourself — a test hands in a fake child. The default opens the engine on a real Node through the channel
+   *  owner's opener, with the same options every other Node host passes. */
+  fork?: EngineOpener;
 }
 
 /** The install snapshot rig last sent, retained verbatim. Structural on purpose: this package names the shape it
@@ -126,11 +116,23 @@ export interface Engine<C, S> {
 }
 
 export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S> {
-  const fork = opts.fork ?? forkUtilityProcess;
+  // The shell's own two decisions, and nothing else: which Node, and that the child's output comes to the shell. The
+  // rest of the options are the caller's, passed straight to the channel owner's opener.
+  const open: EngineOpener =
+    opts.fork ??
+    ((bin, o = {}) => {
+      // A missing binary is the one failure worth naming: the window would otherwise open onto an engine that never speaks.
+      if (!existsSync(bin)) throw new Error(`engine not built: ${bin} not found — build the cli target first.`);
+      return forkEngine(bin, {
+        ...o,
+        execPath: findNode({ nodeExec: opts.nodeExec, env: o.env ?? process.env }),
+        stdio: 'pipe',
+      });
+    });
   let epoch = Date.now();
   let seq = 0;
   let state = opts.initialState;
-  let child: EngineProcess | null = null;
+  let child: ChildProcess | null = null;
   /** Which fork we own. A dead child's listeners stay attached to its own process object. */
   let generation = 0;
   let stopping = false;   // we asked it to go
@@ -160,7 +162,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
   const post = (message: unknown): boolean => {
     if (!child) return false;
     try {
-      child.postMessage(message);
+      child.send?.(message as Sendable);
       return true;
     } catch {
       return false;
@@ -177,9 +179,9 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
     stopping = false;
     replacing = false;
     announce({ phase: 'warming' });
-    let proc: EngineProcess;
+    let proc: ChildProcess;
     try {
-      proc = fork(opts.bin, {
+      proc = open(opts.bin, {
         env: {
           ...process.env, ...opts.env, RR_BRIDGE: '1',
           // Named here and nowhere above: which variable carries the root is the platform's business,
