@@ -13,12 +13,22 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { Bridge, EngineChannel, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 import { CHANNELS } from './preload-channels';
 import { subscribeSeeded } from './seeded-subscription';
-import { pageChannel } from './page-channel';
+import { pageChannels } from './page-channel';
 import type { PagePort } from './page-channel';
 
 export { CHANNELS };
 
 export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): void {
+  // Main hands the engine one end of a port pair and posts the other here. A port cannot cross the context bridge,
+  // so it stays on this side and the page is handed the channel over it.
+  const channelFor = pageChannels({
+    request: (stream) => ipcRenderer.invoke(CHANNELS.live, stream) as Promise<boolean>,
+    onPort(listener) {
+      const posted = (event: { ports: readonly unknown[] }, stream: string): void => listener(stream, event.ports[0] as PagePort);
+      ipcRenderer.on(CHANNELS.live, posted);
+      return () => { ipcRenderer.removeListener(CHANNELS.live, posted); };
+    },
+  });
   const api: Bridge<E, C, S> = {
     onEvent(cb: (frame: Frame<E>) => void): () => void {
       // Told what it missed first: the frames main retained, then each frame as it arrives, in order. A view that
@@ -69,23 +79,7 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     contentOrigin(): string {
       return contentOrigin;
     },
-    live(stream: string): Promise<EngineChannel> {
-      // Main hands the engine one end of a port pair and posts the other here. A port cannot cross the context
-      // bridge, so it stays on this side and the page is handed the channel over it.
-      return new Promise<EngineChannel>((resolve, reject) => {
-        const arrived = (event: { ports: readonly unknown[] }, address: string): void => {
-          if (address !== stream) return;
-          ipcRenderer.removeListener(CHANNELS.live, arrived);
-          resolve(pageChannel(event.ports[0] as PagePort));
-        };
-        ipcRenderer.on(CHANNELS.live, arrived);
-        (ipcRenderer.invoke(CHANNELS.live, stream) as Promise<boolean>).then((handed) => {
-          if (handed) return;
-          ipcRenderer.removeListener(CHANNELS.live, arrived);
-          reject(new Error('the engine has no channel for this stream'));
-        }, reject);
-      });
-    },
+    live: (stream: string): Promise<EngineChannel> => channelFor(stream),
   };
   contextBridge.exposeInMainWorld('harness', api);
 }

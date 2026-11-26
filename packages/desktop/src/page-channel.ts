@@ -43,3 +43,46 @@ export function pageChannel(port: PagePort): EngineChannel {
     close: () => port.close(),
   });
 }
+
+/** The shell, as far as a preload asks it for a stream's channel. */
+export interface PortSource {
+  /** Ask the shell to hand over a stream's channel. Answers whether the engine took its end. */
+  request(stream: string): Promise<boolean>;
+  /** Called with each port the shell posts, and the stream it is for. Returns the detach. */
+  onPort(listener: (stream: string, port: PagePort) => void): () => void;
+}
+
+/**
+ * How a view gets a stream's channel: the shell is asked, and the port it posts for that stream is held here.
+ *
+ * A stream has one channel. While one is being asked for or is open, a second request for the same stream is
+ * refused, so two holders never share a port and no port arrives for nobody. A request the shell refuses, or
+ * could not be asked, leaves nothing listening and the stream free to be asked for again.
+ */
+export function pageChannels(source: PortSource): (stream: string) => Promise<EngineChannel> {
+  const taken = new Set<string>();
+  return (stream) => {
+    if (taken.has(stream)) return Promise.reject(new Error('this stream already has its channel'));
+    taken.add(stream);
+    return new Promise<EngineChannel>((resolve, reject) => {
+      let held = false;
+      const stop = source.onPort((address, port) => {
+        if (address !== stream) return;
+        stop();
+        held = true;
+        const channel = pageChannel(port);
+        channel.onClose(() => taken.delete(stream));
+        resolve(channel);
+      });
+      const refuse = (error: unknown): void => {
+        if (held) return;
+        stop();
+        taken.delete(stream);
+        reject(error);
+      };
+      source.request(stream).then((handed) => {
+        if (!handed) refuse(new Error('the engine has no channel for this stream'));
+      }, refuse);
+    });
+  };
+}
