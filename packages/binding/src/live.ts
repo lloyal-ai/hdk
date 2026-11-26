@@ -1,0 +1,56 @@
+import type { Attachment, Descriptor } from '@lloyal-labs/media';
+
+/**
+ * A live stream: sound that is heard and spoken as it happens, on a channel of its own.
+ *
+ * The command wire only describes, opens and closes a stream. Everything addressed to an open stream, samples and
+ * control alike, travels on that stream's channel, so audio never rides the command wire.
+ *
+ * **Tracks.** A stream carries tracks. Every frame and every fact names its track, and a position is a count of
+ * samples on that track. A track is announced, with whose it is and its rate, before its first frame. The agent is a
+ * participant with a track of its own.
+ */
+
+/** A stream's address: `live://` and an id the engine mints. */
+export const liveAddress = (id: string): string => `live://${id}`;
+
+/** Whether a value is a stream's address. */
+export const isLiveAddress = (value: unknown): value is string =>
+  typeof value === 'string' && /^live:\/\/[A-Za-z0-9_-]{1,128}$/.test(value);
+
+export type LiveCommand =
+  | { type: 'live:describe' }
+  /** `retain` asks for the stream's sound to be kept when it closes. Refused unless capabilities permit it. */
+  | { type: 'live:open'; requestId: string; retain?: boolean }
+  | { type: 'live:close'; stream: string };
+
+export type LiveCapabilities =
+  | { enabled: false }
+  | {
+      enabled: true;
+      /** Whether a view may ask for a stream to be retained. */
+      retain: boolean;
+      /** Present when the harness can speak. `voice` says whether a view may give `speak` a voice of its own. */
+      speech?: { model: string; sampleRate: number; voice: boolean };
+    };
+
+export type LiveEvent =
+  | { type: 'live:capabilities'; capabilities: LiveCapabilities }
+  | { type: 'live:opened'; requestId: string; stream: string }
+  /** `root` is the retained stream, when it was retained. `message` says why a stream closed that nobody closed. */
+  | { type: 'live:closed'; stream: string; root?: Attachment; message?: string }
+  | { type: 'live:error'; requestId: string; message: string };
+
+/** What a view sends on a stream's own channel. */
+export type LiveStreamCommand =
+  /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it. */
+  | { type: 'speak'; requestId: string; text: string; voice?: Descriptor }
+  | { type: 'cancel'; requestId: string };
+
+/** What the engine sends on a stream's own channel. */
+export type LiveStreamEvent =
+  | { type: 'track'; track: string; participant: string; sampleRate: number }
+  | { type: 'audio'; track: string; startSample: number; pcm: Float32Array }
+  | { type: 'spoken'; requestId: string; track: string; startSample: number; endSample: number }
+  | { type: 'cancelled'; requestId: string }
+  | { type: 'error'; requestId: string; message: string };

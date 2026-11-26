@@ -10,9 +10,11 @@
  * @category Desktop
  */
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Bridge, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
+import type { Bridge, EngineChannel, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 import { CHANNELS } from './preload-channels';
 import { subscribeSeeded } from './seeded-subscription';
+import { pageChannel } from './page-channel';
+import type { PagePort } from './page-channel';
 
 export { CHANNELS };
 
@@ -66,6 +68,23 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     },
     contentOrigin(): string {
       return contentOrigin;
+    },
+    live(stream: string): Promise<EngineChannel> {
+      // Main hands the engine one end of a port pair and posts the other here. A port cannot cross the context
+      // bridge, so it stays on this side and the page is handed the channel over it.
+      return new Promise<EngineChannel>((resolve, reject) => {
+        const arrived = (event: { ports: readonly unknown[] }, address: string): void => {
+          if (address !== stream) return;
+          ipcRenderer.removeListener(CHANNELS.live, arrived);
+          resolve(pageChannel(event.ports[0] as PagePort));
+        };
+        ipcRenderer.on(CHANNELS.live, arrived);
+        (ipcRenderer.invoke(CHANNELS.live, stream) as Promise<boolean>).then((handed) => {
+          if (handed) return;
+          ipcRenderer.removeListener(CHANNELS.live, arrived);
+          reject(new Error('the engine has no channel for this stream'));
+        }, reject);
+      });
     },
   };
   contextBridge.exposeInMainWorld('harness', api);

@@ -1,0 +1,136 @@
+/**
+ * A live stream's own channel: how a stream is addressed, how the shell hands the engine one end of its channel,
+ * and what the engine holds once it has it.
+ *
+ * Samples never ride the command wire, so a stream has a channel of its own. On an Electron shell that is a port
+ * pair; this pins both ends of the hand-off to one frame and one rule, on fakes of the two carriers.
+ */
+import { afterEach, describe, it, expect } from 'vitest';
+import { isLiveAddress, liveAddress } from '../src/live';
+import { engineChildOf, tryLiveChannels } from '../src/node';
+import type { EngineChannel, UtilityChild } from '../src/node';
+
+describe('a live stream\'s address', () => {
+  it('is `live://` and an id, and only that', () => {
+    expect(liveAddress('a1b2')).toBe('live://a1b2');
+    expect(isLiveAddress(liveAddress('a1b2'))).toBe(true);
+    for (const other of ['', 'live://', 'attachment://a1b2', 'live://a/b', 'live://../x', `live://${'x'.repeat(129)}`, 7, null]) {
+      expect(isLiveAddress(other), String(other)).toBe(false);
+    }
+  });
+});
+
+/** A port, as either end holds one: it records what is posted and lets the test speak as the other end. */
+function fakePort() {
+  const listeners: Record<string, ((...args: unknown[]) => void)[]> = {};
+  const posted: unknown[] = [];
+  let started = false;
+  let closed = false;
+  return {
+    port: {
+      postMessage(m: unknown) { posted.push(m); },
+      on(event: string, listener: (...args: unknown[]) => void) { (listeners[event] ??= []).push(listener); },
+      off(event: string, listener: (...args: unknown[]) => void) { listeners[event] = (listeners[event] ?? []).filter((l) => l !== listener); },
+      start() { started = true; },
+      close() { closed = true; },
+    },
+    posted,
+    emit: (event: string, ...args: unknown[]) => { for (const l of [...(listeners[event] ?? [])]) l(...args); },
+    get started() { return started; },
+    get closed() { return closed; },
+  };
+}
+
+describe('the engine\'s end: a stream\'s channel arriving', () => {
+  const holder = process as unknown as { parentPort?: unknown };
+  afterEach(() => { delete holder.parentPort; });
+
+  it('is not offered where the shell cannot hand over a port', () => {
+    // A forked child and a terminal run have no parent port, and a fork's channel carries no ports.
+    expect(tryLiveChannels()).toBeUndefined();
+  });
+
+  it('hands over the address and a channel on the port that came with it', () => {
+    const parent = fakePort();
+    holder.parentPort = parent.port;
+    const arrived: { stream: string; channel: EngineChannel }[] = [];
+    tryLiveChannels()!.onChannel((stream, channel) => arrived.push({ stream, channel }));
+
+    const stream = fakePort();
+    parent.emit('message', { data: { t: 'live', stream: 'live://a1' }, ports: [stream.port] });
+
+    expect(arrived.map((a) => a.stream)).toEqual(['live://a1']);
+    // The port holds what the view sends until the stream's channel is listened to, so nothing arrives unheard.
+    expect(stream.started).toBe(false);
+    arrived[0]!.channel.onMessage(() => {});
+    expect(stream.started).toBe(true);
+    // Samples cross as they are: a port carries a typed array itself, so nothing frames it.
+    const pcm = new Float32Array([0.5, -0.5]);
+    arrived[0]!.channel.send({ type: 'audio', pcm });
+    expect(stream.posted).toEqual([{ type: 'audio', pcm }]);
+    expect((stream.posted[0] as { pcm: unknown }).pcm).toBe(pcm);
+  });
+
+  it('delivers what the view sends, says once when the port closes, and closes the port when it is done with', () => {
+    const parent = fakePort();
+    holder.parentPort = parent.port;
+    let channel: EngineChannel | undefined;
+    tryLiveChannels()!.onChannel((_stream, arrived) => { channel = arrived; });
+    const stream = fakePort();
+    parent.emit('message', { data: { t: 'live', stream: 'live://a1' }, ports: [stream.port] });
+
+    const heard: unknown[] = [];
+    let closes = 0;
+    channel!.onMessage((m) => heard.push(m));
+    channel!.onClose(() => { closes += 1; });
+    stream.emit('message', { data: { type: 'speak', requestId: 'r1', text: 'hello' } });
+    expect(heard).toEqual([{ type: 'speak', requestId: 'r1', text: 'hello' }]);
+
+    stream.emit('close');
+    stream.emit('close');
+    expect(closes).toBe(1);
+    // A closed channel drops a send rather than throwing into whoever was still speaking.
+    channel!.send({ type: 'audio' });
+    expect(stream.posted).toEqual([]);
+
+    channel!.close();
+    expect(stream.closed).toBe(true);
+  });
+
+  it('ignores a frame that is not a stream\'s channel: no port, or no address it could be for', () => {
+    const parent = fakePort();
+    holder.parentPort = parent.port;
+    const arrived: string[] = [];
+    tryLiveChannels()!.onChannel((stream) => arrived.push(stream));
+
+    parent.emit('message', { data: { t: 'live', stream: 'live://a1' }, ports: [] });
+    parent.emit('message', { data: { t: 'live', stream: 'attachment://a1' }, ports: [fakePort().port] });
+    parent.emit('message', { data: { t: 'command', payload: {} }, ports: [fakePort().port] });
+
+    expect(arrived).toEqual([]);
+  });
+});
+
+describe('the shell\'s end: handing the engine a stream\'s channel', () => {
+  it('posts the address with the port transferred, on a utility process', () => {
+    const posted: unknown[][] = [];
+    const utility = {
+      postMessage: (...args: unknown[]) => { posted.push(args); },
+      on() { return utility; },
+      off() { return utility; },
+      kill: () => true,
+      stdout: null,
+      stderr: null,
+    } as unknown as UtilityChild;
+    const port = { a: 'port' };
+
+    expect(engineChildOf(utility).live?.('live://a1', port)).toBe(true);
+
+    expect(posted).toEqual([[{ t: 'live', stream: 'live://a1' }, [port]]]);
+  });
+
+  it('has no such verb on a forked child, whose channel carries no ports', () => {
+    const forked = { send: () => true, on() { return forked; }, off() { return forked; }, kill: () => true, connected: true, killed: false };
+    expect(engineChildOf(forked as never).live).toBeUndefined();
+  });
+});

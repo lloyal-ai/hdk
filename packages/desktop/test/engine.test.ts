@@ -339,3 +339,48 @@ describe('the engine retains the platform\'s snapshot-shaped frames for a render
     expect(engine.install()).toBeNull();
   });
 });
+
+describe('a live stream\'s channel', () => {
+  /** A utility process that records the transfer list too, which is where a port travels. */
+  function portTakingProcess() {
+    const posted: unknown[][] = [];
+    const listeners: Record<string, ((m: unknown) => void)[]> = {};
+    const proc = {
+      postMessage: (...args: unknown[]) => { posted.push(args); },
+      on(event: string, listener: (m: unknown) => void) { (listeners[event] ??= []).push(listener); return proc; },
+      off() { return proc; },
+      kill: () => true,
+      stdout: null,
+      stderr: null,
+    } as unknown as UtilityChild;
+    return { child: engineChildOf(proc), posted, say: (m: unknown) => { for (const l of listeners['message'] ?? []) l(m); } };
+  }
+
+  it('hands the running engine one end, addressed to the stream it is the channel of', () => {
+    const proc = portTakingProcess();
+    const engine = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => proc.child, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    const port = { one: 'end' };
+
+    // Not before the engine can take work: a stream is opened by a command, and there is nobody to answer one yet.
+    expect(engine.live('live://a1', port)).toBe(false);
+    proc.say({ t: 'ready' });
+    expect(engine.live('live://a1', port)).toBe(true);
+
+    expect(proc.posted).toEqual([[{ t: 'live', stream: 'live://a1' }, [port]]]);
+  });
+
+  it('has nothing to hand it to once the engine has stopped, or when its carrier takes no port', () => {
+    const proc = portTakingProcess();
+    const engine = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => proc.child, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    proc.say({ t: 'ready' });
+    engine.kill();
+    expect(engine.live('live://a1', {})).toBe(false);
+
+    // A forked child's channel carries no ports, so its handle has no such verb.
+    const forked = fakeProcess();
+    delete (forked as { live?: unknown }).live;
+    const other = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => forked, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    forked.say({ t: 'ready' });
+    expect(other.live('live://a1', {})).toBe(false);
+  });
+});

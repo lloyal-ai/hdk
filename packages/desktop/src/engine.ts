@@ -106,6 +106,9 @@ export interface Engine<C, S> {
    * a second press would otherwise kill an engine still loading its model.
    */
   restart(): Promise<void>;
+  /** Hand the engine one end of a live stream's channel. False when there is no engine able to take work, or its
+   *  carrier cannot be handed a port: either way the caller has a port nobody holds the other end of, and closes it. */
+  live(stream: string, port: unknown): boolean;
   readonly running: boolean;
 }
 
@@ -303,6 +306,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       void done.finally(() => { if (restarting === done) restarting = null; });
       return done;
     },
+    live: (stream, port) => session.phase === 'ready' && (child?.live?.(stream, port) ?? false),
     get running() {
       return child !== null;
     },

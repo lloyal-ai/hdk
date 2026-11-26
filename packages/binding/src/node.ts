@@ -31,6 +31,9 @@ import { channelOver } from "./carrier";
 import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { pack, unpack } from "./wire";
+import { isLiveAddress } from "./live";
+import { portChannel } from "./port";
+import type { ChannelPort } from "./port";
 export type { EngineChannel } from "./channel";
 export { pack, unpack } from "./wire";
 
@@ -66,6 +69,10 @@ export interface EngineChild {
   onEnd(listener: (end: EngineEnd) => void): () => void;
   /** Ask it to stop. Its end still arrives through `onEnd`. */
   kill(): void;
+  /** Hand the engine one end of a live stream's channel: the stream's address, with the port transferred. False
+   *  when the child has gone. Absent on a carrier that cannot transfer a port, which is how a host knows it has
+   *  nothing live to offer. */
+  live?(stream: string, port: unknown): boolean;
 }
 
 /**
@@ -105,7 +112,7 @@ interface ChildOutput {
  * does for the port at the engine's end.
  */
 export interface UtilityChild {
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: readonly unknown[]): void;
   on(event: "message", listener: (message: unknown) => void): unknown;
   on(event: "exit", listener: (code: number) => void): unknown;
   off(event: "message", listener: (message: unknown) => void): unknown;
@@ -185,6 +192,19 @@ export function engineChildOf(proc: ChildProcess | UtilityChild): EngineChild {
         /* already gone; its end still arrives through onEnd */
       }
     },
+    // Only a utility process can be handed a port; the frame names the stream the port is the channel of.
+    ...(utility
+      ? {
+          live(stream: string, port: unknown): boolean {
+            try {
+              utility.postMessage({ t: "live", stream }, [port]);
+              return true;
+            } catch {
+              return false; // the child went away mid-flight
+            }
+          },
+        }
+      : {}),
   };
 }
 
@@ -228,10 +248,39 @@ export function ndjson<E, C = never>(
 
 interface ParentPortLike {
   postMessage(m: unknown): void;
-  on(e: "message", cb: (ev: { data: unknown }) => void): void;
-  off?(e: "message", cb: (ev: { data: unknown }) => void): void;
-  removeListener?(e: "message", cb: (ev: { data: unknown }) => void): void;
+  on(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
+  off?(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
+  removeListener?(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
   start?(): void;
+}
+
+/** Where the engine learns that the shell has handed it a live stream's channel. */
+export interface LiveChannels {
+  /** Called with a stream's address and its channel, each time the shell hands one over. Returns the detach. */
+  onChannel(listener: (stream: string, channel: EngineChannel) => void): () => void;
+}
+
+/**
+ * The live channels this process can be handed, or `undefined` where it cannot be handed any: a port travels only
+ * over an Electron `parentPort`, so a forked child and a terminal run have none, and a harness there offers nothing
+ * live. The mirror of {@link tryChannel}, for the channels that arrive after the first.
+ */
+export function tryLiveChannels(): LiveChannels | undefined {
+  const pp = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+  if (pp === undefined) return undefined;
+  return {
+    onChannel(listener): () => void {
+      const arrived = (ev: { data: unknown; ports?: readonly unknown[] }): void => {
+        const frame = ev.data as { t?: unknown; stream?: unknown } | null;
+        const port = ev.ports?.[0] as ChannelPort | undefined;
+        if (frame?.t !== "live" || !isLiveAddress(frame.stream) || port === undefined) return;
+        listener(frame.stream, portChannel(port));
+      };
+      pp.on("message", arrived);
+      pp.start?.();
+      return () => (pp.off ?? pp.removeListener)?.call(pp, "message", arrived);
+    },
+  };
 }
 
 /**
