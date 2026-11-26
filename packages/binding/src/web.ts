@@ -37,7 +37,7 @@ interface BrowserWebSocket {
  * A channel over a browser socket: the sibling of the server's `socketChannel`. What arrives is handed over as the
  * socket delivered it, and closing the channel leaves the socket to whoever opened it.
  */
-function socketChannel(ws: BrowserWebSocket): EngineChannel {
+function browserSocketChannel(ws: BrowserWebSocket): EngineChannel {
   return channelOver({
     post: (data) => ws.send(data as string),
     listen(listener) {
@@ -96,7 +96,7 @@ export function connectWss<E, C>(
   }
   const ws = new WebSocketCtor(url);
   // Once the socket has gone, a command is dropped: that is the stateless contract.
-  const over = socketChannel(ws);
+  const over = browserSocketChannel(ws);
   // The server addresses every frame with a `sessionId`; capture the last-seen
   // one so the command up-channel echoes it (the MVP has one fixed id).
   let sessionId = "";

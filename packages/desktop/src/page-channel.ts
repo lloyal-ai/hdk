@@ -1,5 +1,6 @@
 /**
- * The page's end of a live stream's channel, over the DOM port the shell handed the preload.
+ * The page's end of a live stream's channel: how the shell is asked for one, and the channel over the DOM port it
+ * hands the preload.
  *
  * A port cannot cross the context bridge, so it stays in the preload and the page is handed this: the four members
  * of an `EngineChannel`, as plain functions. Nothing is framed, because a port carries a typed array as itself.
@@ -7,7 +8,7 @@
  * The engine holds the other end of the same pair over a Node port. The two differ only in how a port is listened
  * to, which is all that is said here.
  *
- * Transport-free: the preload hands in the port, a test hands in a fake.
+ * Transport-free: the preload hands in the shell and its ports, a test hands in fakes.
  *
  * @category Desktop
  */

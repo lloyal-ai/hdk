@@ -18,6 +18,18 @@ export const liveAddress = (id: string): string => `live://${id}`;
 export const isLiveAddress = (value: unknown): value is string =>
   typeof value === 'string' && /^live:\/\/[A-Za-z0-9_-]{1,128}$/.test(value);
 
+/** The frame a shell posts to hand its engine one end of a stream's channel. The port travels with it. */
+export interface LiveHandOff {
+  t: 'live';
+  stream: string;
+}
+
+/** Whether a frame on the shell's channel is that hand-off. */
+export const isLiveHandOff = (frame: unknown): frame is LiveHandOff => {
+  const { t, stream } = (frame ?? {}) as { t?: unknown; stream?: unknown };
+  return t === 'live' && isLiveAddress(stream);
+};
+
 export type LiveCommand =
   | { type: 'live:describe' }
   /** `retain` asks for the stream's sound to be kept when it closes. Refused unless capabilities permit it. */

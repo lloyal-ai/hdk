@@ -31,9 +31,10 @@ import { channelOver } from "./carrier";
 import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { pack, unpack } from "./wire";
-import { isLiveAddress } from "./live";
-import { portChannel } from "./port";
-import type { ChannelPort } from "./port";
+import { isLiveHandOff } from "./live";
+import type { LiveHandOff } from "./live";
+import { portCarrier, portChannel } from "./port";
+import type { ChannelPort, ListenedPort, PortMessage } from "./port";
 export type { EngineChannel } from "./channel";
 export { pack, unpack } from "./wire";
 
@@ -197,7 +198,8 @@ export function engineChildOf(proc: ChildProcess | UtilityChild): EngineChild {
       ? {
           live(stream: string, port: unknown): boolean {
             try {
-              utility.postMessage({ t: "live", stream }, [port]);
+              const handOff: LiveHandOff = { t: "live", stream };
+              utility.postMessage(handOff, [port]);
               return true;
             } catch {
               return false; // the child went away mid-flight
@@ -246,14 +248,6 @@ export function ndjson<E, C = never>(
   };
 }
 
-interface ParentPortLike {
-  postMessage(m: unknown): void;
-  on(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
-  off?(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
-  removeListener?(e: "message", cb: (ev: { data: unknown; ports?: readonly unknown[] }) => void): void;
-  start?(): void;
-}
-
 /** Where the engine learns that the shell has handed it a live stream's channel. */
 export interface LiveChannels {
   /** Called with a stream's address and its channel, each time the shell hands one over. Returns the detach. */
@@ -266,15 +260,14 @@ export interface LiveChannels {
  * live. The mirror of {@link tryChannel}, for the channels that arrive after the first.
  */
 export function tryLiveChannels(): LiveChannels | undefined {
-  const pp = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+  const pp = (process as unknown as { parentPort?: ListenedPort }).parentPort;
   if (pp === undefined) return undefined;
   return {
     onChannel(listener): () => void {
-      const arrived = (ev: { data: unknown; ports?: readonly unknown[] }): void => {
-        const frame = ev.data as { t?: unknown; stream?: unknown } | null;
+      const arrived = (ev: PortMessage): void => {
         const port = ev.ports?.[0] as ChannelPort | undefined;
-        if (frame?.t !== "live" || !isLiveAddress(frame.stream) || port === undefined) return;
-        listener(frame.stream, portChannel(port));
+        if (!isLiveHandOff(ev.data) || port === undefined) return;
+        listener(ev.data.stream, portChannel(port));
       };
       pp.on("message", arrived);
       pp.start?.();
@@ -294,7 +287,7 @@ export function tryChannel(): EngineChannel | undefined {
 /** Whether this process was given a shell channel at all. */
 function hasChannel(): boolean {
   return (
-    (process as unknown as { parentPort?: ParentPortLike }).parentPort !== undefined ||
+    (process as unknown as { parentPort?: ListenedPort }).parentPort !== undefined ||
     typeof process.send === "function"
   );
 }
@@ -312,7 +305,7 @@ function hasChannel(): boolean {
  * Absent both, this throws: a plain Node process has no shell to talk to, and a terminal run means it.
  */
 export function channel(): EngineChannel {
-  const pp = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+  const pp = (process as unknown as { parentPort?: ListenedPort }).parentPort;
   if (!hasChannel()) {
     throw new Error(
       "no engine channel — needs an Electron parentPort or a child_process.fork() child " +
@@ -334,48 +327,39 @@ export function channel(): EngineChannel {
 }
 
 /**
- * The process's link to its shell, as a carrier: the fork's `send`/`on("message")`, or the port's
- * `postMessage`/`on("message")` with its `{ data }` envelope unwrapped. The host is resolved once, so everything
- * above this reads as one carrier.
+ * The process's link to its shell, as a carrier: a fork's own, or the port Electron gives a utility process. The
+ * host is resolved once, so everything above this reads as one carrier.
  */
-function shellCarrier(pp: ParentPortLike | undefined): Carrier {
-  // The peer going away is heard on `disconnect` for a fork child and on the port's own `close` for Electron's; both
-  // are registered, because a handle must stop when either says so and neither host is guaranteed to say both.
-  const port = pp as unknown as { on?(e: string, cb: () => void): void; off?(e: string, cb: () => void): void } | undefined;
-  const onGone = (gone: () => void): (() => void) => {
-    process.on("disconnect", gone);
-    port?.on?.("close", gone);
-    return () => {
-      process.off("disconnect", gone);
-      port?.off?.("close", gone);
-    };
-  };
-  if (!pp) {
-    return {
-      post: (framed) => void process.send!(framed),
-      listen(listener) {
-        // One argument only: a fork hands a listener the message and then a handle this wire never carries.
-        const heard = (message: unknown): void => listener(message);
-        process.on("message", heard);
-        return () => {
-          process.off("message", heard);
-        };
-      },
-      onGone,
-    };
-  }
+function shellCarrier(pp: ListenedPort | undefined): Carrier {
+  const link = pp ? portCarrier(pp) : forkLink;
   return {
-    post: (framed) => pp.postMessage(framed),
-    listen(listener) {
-      // Electron wraps a message in `{ data }`; the fork hands it over as-is.
-      const heard = (ev: { data: unknown }): void => listener(ev.data);
-      pp.on("message", heard);
-      pp.start?.();
-      return () => (pp.off ?? pp.removeListener)?.call(pp, "message", heard);
+    ...link,
+    // The shell going away is heard on `disconnect` for a fork child and on the port's own `close` for Electron's;
+    // both are listened for, because a handle must stop when either says so and neither host is guaranteed to say both.
+    onGone(gone) {
+      const unwatch = link.onGone(gone);
+      process.on("disconnect", gone);
+      return () => {
+        unwatch();
+        process.off("disconnect", gone);
+      };
     },
-    onGone,
   };
 }
+
+/** A forked child's link to its parent: the message as it was sent, and nothing of its own that says the parent has gone. */
+const forkLink: Carrier = {
+  post: (framed) => void process.send!(framed),
+  listen(listener) {
+    // One argument only: a fork hands a listener the message and then a handle this wire never carries.
+    const heard = (message: unknown): void => listener(message);
+    process.on("message", heard);
+    return () => {
+      process.off("message", heard);
+    };
+  },
+  onGone: () => () => {},
+};
 
 /**
  * The `parentPort`-else-`fork` bridge: full-duplex `BindingFrame` over the engine channel.

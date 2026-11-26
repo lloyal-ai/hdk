@@ -9,33 +9,52 @@
  * that the engine has finished with the stream.
  */
 import { channelOver } from './carrier';
+import type { Carrier } from './carrier';
 import type { EngineChannel } from './channel';
 
-/** A message port, as a Node process holds one. Structural, so this package names no host. */
-export interface ChannelPort {
+/** What a port hands a listener: the message, and any ports that were transferred with it. */
+export interface PortMessage {
+  data: unknown;
+  ports?: readonly unknown[];
+}
+
+/** A message port, as a Node process listens to one. Structural, so this package names no host. */
+export interface ListenedPort {
   postMessage(message: unknown): void;
-  on(event: 'message', listener: (ev: { data: unknown }) => void): unknown;
+  on(event: 'message', listener: (ev: PortMessage) => void): unknown;
   on(event: 'close', listener: () => void): unknown;
-  off?(event: 'message', listener: (ev: { data: unknown }) => void): unknown;
+  off?(event: 'message', listener: (ev: PortMessage) => void): unknown;
   off?(event: 'close', listener: () => void): unknown;
+  removeListener?(event: 'message', listener: (ev: PortMessage) => void): unknown;
   start?(): void;
+}
+
+/** A port that is one channel's alone, so it can be closed with it. */
+export interface ChannelPort extends ListenedPort {
   close(): void;
 }
 
-/** The handle the engine holds on a port's channel. */
-export function portChannel(port: ChannelPort): EngineChannel {
-  return channelOver({
+/**
+ * How a Node port carries: a listener is handed `{ data }`, the port holds what arrives until it is started, and its
+ * own `close` says the far end has gone. It does not close the port, which a holder may share.
+ */
+export function portCarrier(port: ListenedPort): Carrier {
+  return {
     post: (message) => port.postMessage(message),
     listen(listener) {
       const heard = (ev: { data: unknown }): void => listener(ev.data);
       port.on('message', heard);
       port.start?.();
-      return () => void port.off?.('message', heard);
+      return () => void (port.off ?? port.removeListener)?.call(port, 'message', heard);
     },
     onGone(gone) {
       port.on('close', gone);
       return () => void port.off?.('close', gone);
     },
-    close: () => port.close(),
-  });
+  };
+}
+
+/** The handle the engine holds on a port's channel. */
+export function portChannel(port: ChannelPort): EngineChannel {
+  return channelOver({ ...portCarrier(port), close: () => port.close() });
 }

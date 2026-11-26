@@ -10,7 +10,7 @@
  * @category Desktop
  */
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Bridge, EngineChannel, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
+import type { Bridge, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 import { CHANNELS } from './preload-channels';
 import { subscribeSeeded } from './seeded-subscription';
 import { pageChannels } from './page-channel';
@@ -79,7 +79,7 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     contentOrigin(): string {
       return contentOrigin;
     },
-    live: (stream: string): Promise<EngineChannel> => channelFor(stream),
+    live: channelFor,
   };
   contextBridge.exposeInMainWorld('harness', api);
 }
