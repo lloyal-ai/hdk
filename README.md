@@ -172,7 +172,7 @@ model, which fit a box exactly once. So the host loads the model once and runs N
 children over that single residency, each with its own context, KV state and agent population; the relay
 forks one harness process per connection with its own residency, for the deployment that wants the kernel
 as its boundary. Capacity is a hard integer because a session's KV cache reserves a physical slice of GPU
-memory, so the host runs a small FIFO with explicit admission — queued, warming, live — and the client can see
+memory, so the host runs a small FIFO with explicit admission — queued, warming, ready — and the client can see
 which. The choice between the two is an operator's line in a config; the harness cannot tell which one it is
 living in.
 
