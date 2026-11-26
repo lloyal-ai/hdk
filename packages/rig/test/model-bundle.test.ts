@@ -147,12 +147,12 @@ describe('a model that is several files', () => {
       ['manifest.json', manifest({ ...model, voice: 'voice.wav', licence: 'LICENSE' }, 'pocket')],
       ...files, ['voice.wav', 'A VOICE'], ['LICENSE', 'CC BY 4.0'],
     ]);
-    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(whole), format: 'bundle' });
+    const dir = await resolveModel({ projectRoot: root, role: 'speech', spec: spec(whole), format: 'bundle' });
     expect(readFileSync(join(dir, 'voice.wav'), 'utf8')).toBe('A VOICE');
     expect(readFileSync(join(dir, 'LICENSE'), 'utf8')).toBe('CC BY 4.0');
 
     const voiceless = bundle(root, 'voiceless', [['manifest.json', manifest(model, 'pocket')], ...files]);
-    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(voiceless), format: 'bundle' }))
+    await expect(resolveModel({ projectRoot: root, role: 'speech', spec: spec(voiceless), format: 'bundle' }))
       .rejects.toThrow(/a pocket bundle is missing: voice, licence/);
   });
 

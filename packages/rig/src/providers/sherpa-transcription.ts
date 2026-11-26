@@ -51,7 +51,7 @@ const HOTWORDS_SCORE = 1.5;
  * table, keyed on the family the manifest declares, so a bundle naming a family this build does not know is refused
  * rather than silently configured as something else.
  */
-const FAMILIES: Record<FamilyServing<'transcription'>, {
+const ENGINE_FAMILIES: Record<FamilyServing<'transcription'>, {
   readonly config: (dir: string, files: Manifest['files']) => Record<string, unknown>;
   readonly bias: BiasMechanism;
 }> = {
@@ -86,7 +86,7 @@ export function createSherpaTranscriber(
   return call(function* () {
     const manifest = readManifest(modelDir, 'transcription');
     if (manifest === null) throw new Error('sherpa: this directory is not a materialised bundle, so there is nothing to load');
-    const family = FAMILIES[manifest.family];
+    const family = ENGINE_FAMILIES[manifest.family];
     const sherpa = sherpaModule(deps);
     const recognizer = new sherpa.OfflineRecognizer({
       featConfig: { sampleRate: SAMPLE_RATE, featureDim: FEATURE_DIM },
