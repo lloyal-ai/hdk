@@ -83,6 +83,16 @@ describe('a `.cact` model plans like any other', () => {
     expect(isModelPresent('/proj', 'transcription', 'whistle', 'cact')).toBe(false);
   });
 
+  it('a speech model named by catalog id plans as one bundle in its own slot, with nothing paired to it', () => {
+    const steps = planInstall({ speech: { id: 'pocket-tts-int8' } } as never, { lenient: true });
+    const step = steps.find(s => s.role === 'speech');
+    expect(step?.refused).toBeUndefined();
+    expect(step?.slot).toBe('models/speech/pocket-tts-int8.tar.gz');
+    expect(slotOf('speech', 'pocket-tts-int8')).toBe(step?.slot);
+    // Its voice and its licence are inside the bundle, so the plan asks for one file.
+    expect(steps.filter(s => s.role?.startsWith('speech'))).toHaveLength(1);
+  });
+
   it('refuses a catalog id of another archive format in the plan, naming both — before anything is fetched', () => {
     // No runner, so llama.cpp: it opens GGUF, and `whistle` is a `.cact` entry.
     const step = planInstall({ transcription: { id: 'whistle' } } as never, { lenient: true })

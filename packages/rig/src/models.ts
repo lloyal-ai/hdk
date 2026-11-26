@@ -177,6 +177,15 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 473_136_265,
   },
   {
+    id: 'pocket-tts-int8', role: 'speech', label: 'Pocket TTS · int8',
+    // Our repack: Kyutai's weights as sherpa-onnx distributes them, with the voice the model speaks in (Alba MacKenna,
+    // "casual") and the licence both are shared under, CC BY 4.0, as one `.tar.gz` whose manifest names every file.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/pocket-tts-int8-fd3891ad.tar.gz'],
+    sha256: 'fd3891ad88a67783103c56c9ba23f7407a099d15f152c97b88b1d9cccb4ff4d3',
+    sizeBytes: 109_094_083,
+  },
+  {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
       'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/Qwen3-ASR-0.6B-Q8_0.gguf',
