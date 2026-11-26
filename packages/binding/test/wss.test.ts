@@ -86,10 +86,10 @@ describe("wss — server transport", () => {
       bootstrap: [],
       sessionId: SID,
     });
-    postSession({ phase: "live" });
+    postSession({ phase: "ready" });
     expect(sent).toContainEqual({
       sessionId: SID,
-      frame: { t: "session", payload: { phase: "live" } },
+      frame: { t: "session", payload: { phase: "ready" } },
     });
   });
 

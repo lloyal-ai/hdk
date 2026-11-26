@@ -222,11 +222,11 @@ function availabilityFor(bridge: Bridge<unknown, unknown, unknown>): Availabilit
   let store = availabilities.get(bridge);
   if (!store) {
     // A bridge with no droppable link is up, and one with no session plane has a single implicit
-    // session that is live: nothing queues it and nothing reaps it, so "waiting" and "ended" are not
+    // session that is `ready`: nothing queues it and nothing reaps it, so "waiting" and "ended" are not
     // states it can be in. This is the ONE place a placement difference is stated; the derivation
     // itself knows no placements.
     let wire: WireStatus = 'connected';
-    let session: SessionState | null = bridge.onSession ? null : { phase: 'live' };
+    let session: SessionState | null = bridge.onSession ? null : { phase: 'ready' };
     let value: Availability;
     const listeners = new Set<() => void>();
     const settle = (): void => {
@@ -328,7 +328,7 @@ export function subscribeInstall(bridge: Pick<Bridge<unknown, unknown, unknown>,
   // Per life: a frame has been taken (an answer never overrides it); the engine answered that it holds no frame;
   // and whether this life is over. A null answer is an engine that has not DECIDED yet — every install ends
   // with a frame, the empty list when it acquires nothing — so the steps stay unknown until one arrives. No
-  // session phase can stand in: a placement announces its binding `live` before the install runs. Only a life
+  // session phase can stand in: a placement announces its binding `ready` before the install runs. Only a life
   // that has ended without deciding has nothing more to say, and shows the app and its own recovery.
   let pushed = false;
   let answeredNothing = false;

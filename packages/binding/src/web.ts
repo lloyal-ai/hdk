@@ -29,7 +29,7 @@ interface BrowserWebSocket {
 export interface WssClientHandlers<E> {
   /** a run-plane event (opaque to the binding) */
   onEvent: (event: E) => void;
-  /** the client-visible Session lifecycle (queued / warming / live / died / …) */
+  /** the client-visible Session lifecycle (queued / warming / ready / died / …) */
   onSession?: (state: SessionState) => void;
   /** the harness finished bootstrap and is ready */
   onReady?: () => void;
@@ -210,7 +210,7 @@ export function createBridge<E, C, S>(url: string, opts: CreateBridgeOpts<E, S>)
     onSession(cb) {
       sessionListeners.add(cb);
       // A view that mounts mid-session is told where things stand, rather than waiting for the
-      // next change that may never come: `live` is emitted once and a session can sit there for hours.
+      // next change that may never come: `ready` is emitted once and a session can sit there for hours.
       if (session) cb(session);
       return () => {
         sessionListeners.delete(cb);

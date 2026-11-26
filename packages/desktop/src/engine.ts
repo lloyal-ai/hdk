@@ -17,7 +17,7 @@
  * shell has a host in every sense that matters to a reader — something that
  * starts the harness, knows when it is usable and knows when it is gone — so it
  * reports {@link SessionState} rather than inventing a second vocabulary for
- * the same facts. `warming` at the fork, `live` at the child's own `ready`
+ * the same facts. `warming` at the fork, `ready` at the child's own `ready` frame
  * (which means the command channel is attached, and is the earliest honest
  * boundary — a child exists while it is still loading a model), `draining`
  * once a stop is asked for, then `reaped` or `died`. The renderer's IPC link
@@ -89,7 +89,7 @@ export interface Engine<C, S> {
    *  decided it acquires nothing (more) — or null while the child has not said yet, and again after a restart.
    *  Null is undecided, never "nothing": every install ends with a frame. */
   install(): InstallFrame | null;
-  /** What a late subscriber must be told before the live stream: the latest retained frame of each
+  /** What a late subscriber must be told before the frames that arrive from now on: the latest retained frame of each
    *  snapshot-shaped platform event, in the order they were numbered. Empty for a fresh engine. */
   bootstrap(): Frame<unknown>[];
   /** Subscribe to it: the current state at once, then every change. Returns the unsubscribe. */
@@ -146,7 +146,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
   const announce = (next: SessionState): void => {
     session = next;
     // A startup is over at its first outcome, either way. `warming` is not one.
-    if (next.phase === 'live' || next.phase === 'died') {
+    if (next.phase === 'ready' || next.phase === 'died') {
       const up = awaitStartup;
       awaitStartup = null;
       up?.();
@@ -196,7 +196,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       if (msg?.t === 'ready') {
         // The command channel is attached. Not a promise that the harness has finished booting —
         // it is simply the first moment anything the reader does can reach it.
-        announce({ phase: 'live' });
+        announce({ phase: 'ready' });
         return;
       }
       if (msg?.t === 'event' && msg.payload !== undefined) {

@@ -30,20 +30,20 @@ import type {
  *  plain `ws.on("connection")` callback; they feed the pump, never block it. */
 export interface ModelRuntimeHost<Ctx = unknown> {
   /** Enqueue a Session for admission (FIFO). Emits `queued`, then the pump takes
-   *  it to `warming`→`live` when a slot is free (or `died` if materialise fails).
-   *  A `sessionId` that is already queued, warming, or live is refused (emits
+   *  it to `warming`→`ready` when a slot is free (or `died` if materialise fails).
+   *  A `sessionId` that is already queued, warming, or ready is refused (emits
    *  `died`) — the one-Session↔one-context invariant, so a duplicate never orphans
    *  a context (including one mid-`warming`, whose materialise is still in flight). */
   admit(req: AdmissionRequest): void;
   /** Release a Session at ANY phase — the transport calls this on disconnect:
-   *  `live` halts its harness scope (context frees on unwind, then re-pump);
+   *  `ready` halts its harness scope (context frees on unwind, then re-pump);
    *  `queued` is dropped from the queue (never materialises); `warming` is flagged
    *  so the pump discards the just-built context rather than spawn a consumer-less
-   *  harness. No-op if unknown. Returns the halt promise for a `live` release (an
+   *  harness. No-op if unknown. Returns the halt promise for a `ready` release (an
    *  awaitable teardown a graceful drain can wait on); resolves immediately for
    *  `queued`/`warming` (whose disposal, if any, the pump completes). */
   release(sessionId: string): Promise<void>;
-  /** Live Sessions. `sessions.size` IS the authoritative occupancy (no counter). */
+  /** The Sessions that are `ready`. `sessions.size` IS the authoritative occupancy (no counter). */
   readonly sessions: ReadonlyMap<string, NativeSessionRecord<Ctx>>;
   readonly occupancy: number;
   readonly queueDepth: number;
@@ -87,7 +87,7 @@ export function createModelRuntimeHost<Ctx = unknown>(
     const queue: AdmissionRequest[] = [];
     const sessions = new Map<string, NativeSessionRecord<Ctx>>();
     // Every id from `admit` until final teardown — the dedup gate spanning
-    // queued ∪ warming ∪ live. It is the ONLY correct dedup source: mid-`warming`
+    // queued ∪ warming ∪ ready. It is the ONLY correct dedup source: mid-`warming`
     // a request sits in neither `queue` (already shifted) nor `sessions` (not set
     // until materialise resolves), so a `queue`/`sessions` check would let a
     // duplicate `admit` slip through that window and orphan the live context.
@@ -210,7 +210,7 @@ export function createModelRuntimeHost<Ctx = unknown>(
               void task.halt().catch(() => {});
             },
           });
-          emit(req, { phase: "live" });
+          emit(req, { phase: "ready" });
         }
         if (dirty) continue; // a kick landed during the drain — re-drain
         yield* action<void>((resolve) => {
@@ -225,7 +225,7 @@ export function createModelRuntimeHost<Ctx = unknown>(
 
     const host: ModelRuntimeHost<Ctx> = {
       admit(req) {
-        // Refuse a duplicate: an id already queued, warming, or live would, once
+        // Refuse a duplicate: an id already queued, warming, or ready would, once
         // the pump ran, overwrite the live record and orphan its context. Gate on
         // `admitted` (NOT `queue`/`sessions`) — it still holds the id during the
         // `warming` window, where the request is in neither structure.
@@ -239,7 +239,7 @@ export function createModelRuntimeHost<Ctx = unknown>(
         kick();
       },
       release(sessionId) {
-        // Live: halt the harness scope (context frees on unwind, pump re-pumps).
+        // Ready: halt the harness scope (context frees on unwind, pump re-pumps).
         const rec = sessions.get(sessionId);
         if (rec) return rec.task.halt();
         // Warming (materialise in flight for this id): flag it so the pump discards

@@ -85,12 +85,12 @@ describe('createBridge', () => {
     ws.serverFrame({ t: 'session', payload: { phase: 'queued', position: 1 } });
     ws.serverFrame({ t: 'ready' });
     ws.serverFrame({ t: 'session', payload: { phase: 'warming' } });
-    ws.serverFrame({ t: 'session', payload: { phase: 'live' } });
-    expect(seen).toEqual(['queued', 'warming', 'live']);
+    ws.serverFrame({ t: 'session', payload: { phase: 'ready' } });
+    expect(seen).toEqual(['queued', 'warming', 'ready']);
     // And a late subscriber is told where things stand, rather than waiting for the next change.
     const late: string[] = [];
     bridge.onSession!((s) => late.push(s.phase));
-    expect(late).toEqual(['live']);
+    expect(late).toEqual(['ready']);
   });
 
   it('the app still gets the session plane when it asked for it directly', () => {

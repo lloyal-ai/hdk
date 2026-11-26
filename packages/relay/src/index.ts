@@ -60,7 +60,7 @@ export interface BridgeConnectionOpts {
  * child out to the socket, and command frames from the socket in to the child.
  *
  * The relay is the box gateway here: it **authors `SessionState`** — `warming`
- * on fork, `live` on the child's `ready`, `died` on exit — and posts it on the
+ * on fork, `ready` on the child's `ready` frame, `died` on exit — and posts it on the
  * `session` plane (never produced by the harness). Stateless: no durable log, no
  * reconnect replay — durability is a deferred, separate concern.
  *
@@ -124,10 +124,10 @@ export function bridgeConnection(
   // carries none of them — the relay forwards the run plane, and the content plane carries the bytes by reference.
   //
   // The forked harness posts **bare** run-plane BindingFrames over
-  // fork IPC. Wrap each in the routed envelope; the child's `ready` flips → live.
+  // fork IPC. Wrap each in the routed envelope; the child's `ready` frame makes the session `ready`.
   child.onMessage((m: unknown) => {
     const frame = m as BindingFrame<unknown, unknown>;
-    if (frame?.t === "ready") postState({ phase: "live" });
+    if (frame?.t === "ready") postState({ phase: "ready" });
     route(frame);
   });
 

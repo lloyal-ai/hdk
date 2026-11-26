@@ -53,7 +53,7 @@ describe('the default opener', () => {
       expect(fork.opts.env).toMatchObject({ RR_BRIDGE: '1', LLOYAL_PROJECT_ROOT: dir });
 
       fork.emit('message', { t: 'ready' });
-      expect(phases.at(-1)).toBe('live');
+      expect(phases.at(-1)).toBe('ready');
 
       expect(engine.send({ type: 'x' })).toBe(true);
       expect(fork.posted.at(-1)).toEqual({ t: 'command', payload: { type: 'x' } });

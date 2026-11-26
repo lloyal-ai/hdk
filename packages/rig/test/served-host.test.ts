@@ -47,13 +47,13 @@ describe('createServedHostDriver', () => {
       driver.serveConnection(socket as never);
       yield* sleep(20);
       expect(driver.occupancy).toBe(1);
-      expect(socket.phases()).toEqual(['queued', 'warming', 'live']);
+      expect(socket.phases()).toEqual(['queued', 'warming', 'ready']);
       expect(socket.sent.some((f) => (f as { frame: { t: string; payload?: { type: string } } }).frame.payload?.type === 'hello')).toBe(true);
       socket.close();
       yield* sleep(20);
       expect(driver.occupancy).toBe(0);
       // The session plane ends with the socket: a client that closed hears nothing further, not even its reap.
-      expect(socket.phases().at(-1)).toBe('live');
+      expect(socket.phases().at(-1)).toBe('ready');
       expect(log).toEqual([]);
     });
     expect(ran).toHaveLength(1);
@@ -102,7 +102,7 @@ describe('createServedHostDriver', () => {
       driver.serveConnection(b as never);
       yield* sleep(30);
       expect(a.phases().at(-1)).toBe('died');
-      expect(b.phases().at(-1)).toBe('live');
+      expect(b.phases().at(-1)).toBe('ready');
       expect(driver.occupancy).toBe(1);
       expect(log).toHaveLength(1);
       expect(log[0]).toMatch(/died: Error: reranker/);

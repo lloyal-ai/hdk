@@ -151,7 +151,7 @@ describe('the engine publishes its session', () => {
     return { engine, seen, forwarded };
   }
 
-  it('warming at the fork, live only when the child says it is ready', () => {
+  it('warming at the fork, ready only when the child says so', () => {
     // A child exists while it is still loading a model. Its `ready` frame is the boundary that
     // means something — the command channel is attached — so "running" is far too early to
     // tell a reader their harness can take work.
@@ -161,11 +161,11 @@ describe('the engine publishes its session', () => {
     f.made[0].say({ t: 'event', payload: { type: 'n', n: 1 } });   // events can precede ready
     expect(engine.session().phase).toBe('warming');
     f.made[0].say({ t: 'ready' });
-    expect(phases(seen)).toEqual(['warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready']);
     // A view that mounts now — a renderer reload over a healthy engine — is told where things stand.
     const late: SessionState[] = [];
     engine.onSession((s) => late.push(s));
-    expect(phases(late)).toEqual(['live']);
+    expect(phases(late)).toEqual(['ready']);
   });
 
   it('a stop we asked for drains and reaps; an exit nobody asked for died', () => {
@@ -175,13 +175,13 @@ describe('the engine publishes its session', () => {
     one.engine.kill();
     expect(one.engine.session().phase).toBe('draining');   // asked to go, still there
     a.made[0].exit(0);
-    expect(phases(one.seen)).toEqual(['warming', 'live', 'draining', 'reaped']);
+    expect(phases(one.seen)).toEqual(['warming', 'ready', 'draining', 'reaped']);
 
     const b = forker();
     const two = start(b);
     b.made[0].say({ t: 'ready' });
     b.made[0].exit(1);   // nobody asked: the engine went on its own
-    expect(phases(two.seen)).toEqual(['warming', 'live', 'died']);
+    expect(phases(two.seen)).toEqual(['warming', 'ready', 'died']);
     expect((two.seen.at(-1) as { phase: 'died'; code?: number }).code).toBe(1);
   });
 
@@ -214,7 +214,7 @@ describe('the engine publishes its session', () => {
     // asked for is a working harness, and between the fork and `ready` there is not one yet.
     f.made[1].say({ t: 'ready' });
     await Promise.all([first, second]);
-    expect(phases(seen)).toEqual(['warming', 'live', 'draining', 'warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready', 'draining', 'warming', 'ready']);
   });
 
   const turn = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -239,7 +239,7 @@ describe('the engine publishes its session', () => {
 
     f.made[1].say({ t: 'ready' });
     await Promise.all([first, second]);
-    expect(phases(seen)).toEqual(['warming', 'live', 'draining', 'warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready', 'draining', 'warming', 'ready']);
   });
 
   it('a replacement that fails to start leaves recovery available again', async () => {
@@ -270,7 +270,7 @@ describe('the engine publishes its session', () => {
     expect(engine.session().phase).toBe('warming');
     made[1].say({ t: 'ready' });
     await again;
-    expect(engine.session().phase).toBe('live');
+    expect(engine.session().phase).toBe('ready');
   });
 
   it('a replacement is a new stream: its own epoch and fold, and the old child is ignored', async () => {

@@ -19,10 +19,10 @@ export { CHANNELS };
 export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): void {
   const api: Bridge<E, C, S> = {
     onEvent(cb: (frame: Frame<E>) => void): () => void {
-      // Told what it missed first: the frames main retained, then the live stream in order. A view that
+      // Told what it missed first: the frames main retained, then each frame as it arrives, in order. A view that
       // mounts once the installer has cleared has missed the harness's opening frames otherwise.
       return subscribeSeeded<Frame<E>>({
-        live: (deliver) => {
+        subscribe: (deliver) => {
           const h = (_e: unknown, frame: Frame<E>): void => deliver(frame);
           ipcRenderer.on(CHANNELS.event, h);
           return () => { ipcRenderer.removeListener(CHANNELS.event, h); };
@@ -38,7 +38,7 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     },
     onSession(cb: (state: SessionState) => void): () => void {
       // A renderer that has just loaded needs where things stand, not only what changes next: a
-      // session can sit at `live` for hours. The push wins a race with the answer, because the
+      // session can sit at `ready` for hours. The push wins a race with the answer, because the
       // answer was true when it was asked and the push is true now.
       let heard = false;
       const h = (_e: unknown, state: SessionState): void => { heard = true; cb(state); };
