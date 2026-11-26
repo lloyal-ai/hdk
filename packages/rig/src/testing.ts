@@ -227,6 +227,10 @@ const STUBS: { [K in Service]: ServiceMap[K] } = {
     bias: 'prompt',
     *transcribe() { throw new Error('provide a transcription test double for this harness'); },
   },
+  speech: {
+    sampleRate: 24_000,
+    speak() { throw new Error('provide a speech test double for this harness'); },
+  },
 };
 
 /** The document folders under a library root, sorted. */

@@ -18,7 +18,7 @@ import { createAudioIngress } from '../../media/src/audio-ingress';
 import { pcmWav } from '../../media/test/fixtures/audio';
 
 /** A bundle on disk, as the resolver would have materialised it. */
-function materialised(family: 'transducer' | 'whisper', files: Record<string, string>, contents: Record<string, string> = {}): string {
+function materialised(family: 'transducer' | 'whisper' | 'pocket', files: Record<string, string>, contents: Record<string, string> = {}): string {
   const dir = mkdtempSync(join(tmpdir(), 'sherpa-bundle-'));
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ version: 1, family, files }));
   for (const [role, name] of Object.entries(files)) writeFileSync(join(dir, name), contents[role] ?? 'bytes');
@@ -123,6 +123,17 @@ describe('the sherpa runtime', () => {
     await expect(run(function* () {
       return yield* createSherpaTranscriber(dir, {}, { load: () => { throw new Error('sherpa: no-addon (install sherpa-onnx-node)'); } });
     })).rejects.toThrow(/no-addon/);
+  });
+
+  it('refuses a bundle whose family serves another service', async () => {
+    const dir = materialised('pocket', {
+      lmFlow: 'lm_flow.onnx', lmMain: 'lm_main.onnx', encoder: 'encoder.onnx', decoder: 'decoder.onnx',
+      textConditioner: 'text_conditioner.onnx', vocabJson: 'vocab.json', tokenScoresJson: 'token_scores.json',
+      voice: 'voice.wav', licence: 'LICENSE',
+    });
+    await expect(run(function* () {
+      return yield* createSherpaTranscriber(dir, {}, { load: () => fakeEngine().module });
+    })).rejects.toThrow(/a pocket bundle serves speech, not transcription/);
   });
 
   it('refuses a directory that is not a materialised bundle', async () => {

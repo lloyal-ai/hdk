@@ -37,6 +37,7 @@ describe('the provider table', () => {
   it('every row names what it acquires, in a reader\'s words — the install\'s step label is made of it', () => {
     expect(Object.fromEntries(Object.entries(providers).map(([k, row]) => [k, row.name]))).toEqual({
       reranker: 'reranker', vision: 'vision projector', embedding: 'embedding model', transcription: 'transcription model',
+      speech: 'speech model',
     });
   });
 
@@ -78,6 +79,19 @@ describe('the provider table', () => {
     expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
       .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
     expect(runtimes.llamacpp?.needs).toBeUndefined();
+  });
+
+  it('the speech row has one runtime, sherpa over a bundle, which says what this machine needs', () => {
+    const runtimes = (providers.speech as unknown as {
+      runtimes: Record<string, { archive?: string; projector?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+    }).runtimes;
+    expect(Object.keys(runtimes)).toEqual(['sherpa']);
+    expect(runtimes.sherpa?.archive).toBe('bundle');
+    expect(runtimes.sherpa?.projector).toBeUndefined();
+    expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
+      .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
+    // One runtime, so no key chooses among them.
+    expect(modelSettings['model.speech.runner' as keyof typeof modelSettings]).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

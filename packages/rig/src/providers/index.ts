@@ -24,7 +24,9 @@ import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
 import { createCactusTranscriber, cactusNeeds } from './cactus-transcription';
-import { createSherpaTranscriber, sherpaNeeds } from './sherpa-transcription';
+import { sherpaNeeds } from './sherpa';
+import { createSherpaTranscriber } from './sherpa-transcription';
+import { createSherpaSpeech } from './sherpa-speech';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
@@ -146,6 +148,17 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         refuse: noProjector,
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
+  },
+  speech: {
+    name: 'speech model',
+    // One engine serves it. Its bundle carries the voice it speaks in, so nothing is paired with it.
+    runtimes: {
+      sherpa: {
+        archive: 'bundle',
+        needs: sherpaNeeds,
+        bind: (artifact, block, _projector, env) => createSherpaSpeech(artifact, block, { env }),
+      },
+    },
   },
   reranker: {
     name: 'reranker',

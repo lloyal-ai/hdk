@@ -51,6 +51,20 @@ describe('a runtime that needs something this machine does not have', () => {
     expect(resolveModel).not.toHaveBeenCalled();
   });
 
+  it('says which key chooses another runtime only where there is another to choose', async () => {
+    const env = { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' };
+    const failure = (model: unknown): Promise<string> =>
+      run(() => install({ projectRoot: '/proj', model: model as never, totalBytes: 16 * GB, env, report: () => {} }))
+        .then(() => 'installed', (err: Error) => err.message);
+    // Transcription has three runtimes, so the remedy names the key that picks another.
+    expect(await failure({ transcription: { runner: 'sherpa', path: '/parakeet.tar.gz' } }))
+      .toMatch(/no-addon.*or set model\.transcription\.runner to another runtime/);
+    // Speech has one, so there is no such key to offer.
+    const speech = await failure({ speech: { path: '/pocket.tar.gz' } });
+    expect(speech).toMatch(/no-addon/);
+    expect(speech).not.toMatch(/runner/);
+  });
+
   it('asks nothing of a runtime the project ships', async () => {
     const model = { llm: { id: 'qwen3.5-4b' }, transcription: { path: '/asr.gguf', projector: { path: '/p.gguf' } } } as never;
     await run(() => install({ projectRoot: '/proj', model, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) }));

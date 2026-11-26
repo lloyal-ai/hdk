@@ -97,11 +97,16 @@ export function specOf(name: Service, model: ModelFamily): ModelSpec {
 }
 
 /** What the configured services need from this machine that it may not have — a runtime nobody supplied. One
- *  answer per service, from the runtime its block chooses; the machine step is the only place that asks. */
+ *  answer per service, from the runtime its block chooses; the machine step is the only place that asks. A service
+ *  another runtime could serve is told which key chooses one: a runtime says what it needs and never knows what
+ *  else is in its row. */
 export function machineNeeds(model: ModelFamily, env: NodeJS.ProcessEnv): string[] {
-  return configuredServices(model)
-    .map(name => runtimeOf(name, selectedBlock(name, model)).needs?.({ env }))
-    .filter((why): why is string => why !== undefined);
+  return configuredServices(model).flatMap((name) => {
+    const why = runtimeOf(name, selectedBlock(name, model)).needs?.({ env });
+    if (why === undefined) return [];
+    const alternatives = Object.keys(providers[name].runtimes).length > 1;
+    return [alternatives ? `${why}; or set model.${name}.runner to another runtime` : why];
+  });
 }
 
 /** Which archive a role opens: what the runtime its service's block chooses declares, and GGUF for a companion
