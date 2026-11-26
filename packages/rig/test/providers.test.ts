@@ -45,6 +45,11 @@ describe('the provider table', () => {
     expect(Object.keys(table)).toEqual([...TRANSCRIPTION_RUNNERS]);
   });
 
+  it('the runner key\'s description names every runtime a block may choose, so a reader is never offered fewer than exist', () => {
+    const described = ((modelSettings['model.transcription.runner'] as ConfigKey).describe ?? '').toLowerCase().replace(/[^a-z]/g, '');
+    for (const runner of TRANSCRIPTION_RUNNERS) expect(described, runner).toContain(runner);
+  });
+
   it('the transcription row names its runtimes; Cactus refuses tuning it would ignore, and llama.cpp requires a projector', () => {
     const runtimes = (providers.transcription as unknown as {
       runtimes: Record<string, {
