@@ -12,6 +12,8 @@
  * whether to reconnect.
  */
 
+import { channelOver } from "./carrier";
+import type { EngineChannel } from "./channel";
 import type { RoutedBindingFrame, SessionState } from "./index";
 import type { Bridge, Frame, Snapshot, WireStatus } from "./projection";
 
@@ -24,6 +26,30 @@ interface BrowserWebSocket {
     listener: (ev: { data: unknown }) => void,
   ): void;
   addEventListener(type: "close", listener: () => void): void;
+  removeEventListener?(
+    type: "message",
+    listener: (ev: { data: unknown }) => void,
+  ): void;
+  removeEventListener?(type: "close", listener: () => void): void;
+}
+
+/**
+ * A channel over a browser socket: the sibling of the server's `socketChannel`. What arrives is handed over as the
+ * socket delivered it, and closing the channel leaves the socket to whoever opened it.
+ */
+function socketChannel(ws: BrowserWebSocket): EngineChannel {
+  return channelOver({
+    post: (data) => ws.send(data as string),
+    listen(listener) {
+      const heard = (ev: { data: unknown }): void => listener(ev.data);
+      ws.addEventListener("message", heard);
+      return () => ws.removeEventListener?.("message", heard);
+    },
+    onGone(gone) {
+      ws.addEventListener("close", gone);
+      return () => ws.removeEventListener?.("close", gone);
+    },
+  });
 }
 
 export interface WssClientHandlers<E> {
@@ -69,15 +95,16 @@ export function connectWss<E, C>(
     );
   }
   const ws = new WebSocketCtor(url);
+  // Once the socket has gone, a command is dropped: that is the stateless contract.
+  const over = socketChannel(ws);
   // The server addresses every frame with a `sessionId`; capture the last-seen
   // one so the command up-channel echoes it (the MVP has one fixed id).
   let sessionId = "";
-  let closed = false; // stop send()ing once the socket is gone
 
-  ws.addEventListener("message", (ev) => {
+  over.onMessage((data) => {
     let m: RoutedBindingFrame<E, C>;
     try {
-      m = JSON.parse(String(ev.data));
+      m = JSON.parse(String(data));
     } catch {
       return; // ignore non-JSON frames
     }
@@ -90,14 +117,10 @@ export function connectWss<E, C>(
     else if (frame.t === "session") handlers.onSession?.(frame.payload);
     else if (frame.t === "ready") handlers.onReady?.();
   });
-  ws.addEventListener("close", () => {
-    closed = true;
-    handlers.onClose?.();
-  });
+  over.onClose(() => handlers.onClose?.());
 
   return {
     send(command: C): void {
-      if (closed) return; // socket gone — dropping is the stateless contract
       // In the MVP `sessionId` may still be "" if send() precedes the first
       // inbound frame — harmless, the server ignores inbound sessionId (one
       // Session per connection). TODO(multi-session): fail-fast on "" once the
@@ -106,11 +129,7 @@ export function connectWss<E, C>(
         sessionId,
         frame: { t: "command", payload: command },
       };
-      try {
-        ws.send(JSON.stringify(routed));
-      } catch {
-        closed = true; // socket closing mid-send
-      }
+      over.send(JSON.stringify(routed));
     },
     close(): void {
       ws.close();

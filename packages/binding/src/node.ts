@@ -27,6 +27,8 @@ import type {
 } from "./index";
 
 import { fork, type ChildProcess } from "node:child_process";
+import { channelOver } from "./carrier";
+import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { pack, unpack } from "./wire";
 export type { EngineChannel } from "./channel";
@@ -212,25 +214,15 @@ export function ndjson<E, C = never>(
 ): Binding<E, C> {
   const out = opts.out ?? ((line: string) => process.stdout.write(line + "\n"));
   return (bus, _dispatch, bootstrap) => {
-    // Stop writing once the sink fails (e.g. stdout EPIPE — piped to a closed
-    // reader) so a write error can't crash the process.
-    let closed = false;
-    let unsub: (() => void) | undefined;
-    unsub = bus.subscribe((ev) => {
-      if (closed) return;
-      try {
-        out(JSON.stringify(ev));
-      } catch {
-        closed = true;
-        unsub?.(); // detach the dead subscriber so the bus stops invoking it
-      }
-    });
-    // If the sink threw during subscribe()'s synchronous buffer drain, `unsub`
-    // was still undefined then (the drain runs before subscribe returns), so the
-    // detach above no-op'd and left the dead handler attached — detach it now.
-    if (closed) unsub();
+    // One-way: a sink posts and never delivers, and only a write that fails says it has gone (stdout EPIPE, piped
+    // to a closed reader). From then on nothing is written, so a write error cannot crash the process.
+    const sink = channelOver({ post: (line) => out(line as string), listen: () => () => {}, onGone: () => () => {} });
+    const unsub = bus.subscribe((ev) => sink.send(JSON.stringify(ev)));
+    // A write that failed while the bus drained its buffer into this subscriber has closed the sink already, and a
+    // closed channel runs the detach at once, so the bus never keeps a dead sink's handler.
+    sink.onClose(unsub);
     for (const ev of bootstrap) bus.send(ev);
-    return () => unsub?.();
+    return unsub;
   };
 }
 
@@ -263,8 +255,8 @@ function hasChannel(): boolean {
  *
  * Electron's `parentPort` and a `child_process.fork()` child's `process.send` differ in two things — the wrapper a
  * listener is handed (`{ data }` versus the message) and the call that posts — and in nothing else. This owns both,
- * and the channel's lifetime with them: once it closes, `send` drops and every `onClose` listener runs, so a consumer
- * cannot outlive the wire it is answering on.
+ * and what a frame on that wire is made of. Its lifetime is every channel's (`./carrier.ts`): once it closes, `send`
+ * drops and every `onClose` listener runs, so a consumer cannot outlive the wire it is answering on.
  *
  * Everything above this belongs to the contracts and the host: message shapes, the reducer, ingest, epochs.
  *
@@ -279,77 +271,60 @@ export function channel(): EngineChannel {
     );
   }
   // A *handle*, not the wire: each consumer gets its own listeners and its own lifetime, so disposing one (the ingest
-  // responder) cannot deafen another (the command/event binding) on the same channel.
-  let closed = false;
-  const closers = new Set<() => void>();
-  const detachers: (() => void)[] = [];
-
-  // The host, resolved once: the fork's `send`/`on("message")`, or the port's `postMessage`/`on("message")` with its
-  // `{ data }` envelope unwrapped. Everything below this reads as one carrier.
-  // The carrier posts what `send` framed; framing here as well would walk into the key the first walk made.
-  const post = pp ? (m: unknown): void => pp.postMessage(m) : (m: unknown): void => void process.send!(m);
-  const listen = (listener: (message: unknown) => void): (() => void) => {
-    if (!pp) {
-      const raw = (m: unknown): void => {
-        if (!closed) listener(unpack(m));
-      };
-      process.on("message", raw);
-      const off = (): void => {
-        process.off("message", raw);
-      };
-      detachers.push(off);
-      return off;
-    }
-    // Electron wraps a message in `{ data }`; the fork hands it over as-is.
-    const wrapped = (ev: { data: unknown }): void => {
-      if (!closed) listener(unpack(ev.data));
-    };
-    pp.on("message", wrapped);
-    pp.start?.();
-    const off = (): void => (pp.off ?? pp.removeListener)?.call(pp, "message", wrapped);
-    detachers.push(off);
-    return off;
+  // responder) cannot deafen another (the command/event binding) on the same channel. The wire is the process's, so
+  // no handle lets go of it.
+  const over = channelOver(shellCarrier(pp));
+  return {
+    ...over,
+    // Framed before the channel's own guard: a frame that uses the reserved key is the sender's bug, and it must not
+    // be mistaken for the channel dying. The carrier posts what was framed here; framing there as well would walk
+    // into the key the first walk made.
+    send: (message: unknown): void => over.send(pack(message)),
+    onMessage: (listener) => over.onMessage((framed) => listener(unpack(framed))),
   };
+}
 
+/**
+ * The process's link to its shell, as a carrier: the fork's `send`/`on("message")`, or the port's
+ * `postMessage`/`on("message")` with its `{ data }` envelope unwrapped. The host is resolved once, so everything
+ * above this reads as one carrier.
+ */
+function shellCarrier(pp: ParentPortLike | undefined): Carrier {
   // The peer going away is heard on `disconnect` for a fork child and on the port's own `close` for Electron's; both
   // are registered, because a handle must stop when either says so and neither host is guaranteed to say both.
-  const onGone = (): void => close();
-  process.on("disconnect", onGone);
   const port = pp as unknown as { on?(e: string, cb: () => void): void; off?(e: string, cb: () => void): void } | undefined;
-  port?.on?.("close", onGone);
-
-  function close(): void {
-    if (closed) return;
-    closed = true;
-    for (const detach of detachers.splice(0)) detach();
-    process.off("disconnect", onGone);
-    port?.off?.("close", onGone);
-    for (const listener of [...closers]) listener();
-    closers.clear();
+  const onGone = (gone: () => void): (() => void) => {
+    process.on("disconnect", gone);
+    port?.on?.("close", gone);
+    return () => {
+      process.off("disconnect", gone);
+      port?.off?.("close", gone);
+    };
+  };
+  if (!pp) {
+    return {
+      post: (framed) => void process.send!(framed),
+      listen(listener) {
+        // One argument only: a fork hands a listener the message and then a handle this wire never carries.
+        const heard = (message: unknown): void => listener(message);
+        process.on("message", heard);
+        return () => {
+          process.off("message", heard);
+        };
+      },
+      onGone,
+    };
   }
-
   return {
-    send(message: unknown): void {
-      if (closed) return;
-      // Framing happens outside the guard: a frame that uses the reserved key is the sender's bug, and it must not be
-      // mistaken for the channel dying.
-      const framed = pack(message);
-      try {
-        post(framed);
-      } catch {
-        close(); // the channel closed mid-flight
-      }
+    post: (framed) => pp.postMessage(framed),
+    listen(listener) {
+      // Electron wraps a message in `{ data }`; the fork hands it over as-is.
+      const heard = (ev: { data: unknown }): void => listener(ev.data);
+      pp.on("message", heard);
+      pp.start?.();
+      return () => (pp.off ?? pp.removeListener)?.call(pp, "message", heard);
     },
-    onMessage: listen,
-    onClose(listener: () => void): () => void {
-      if (closed) {
-        listener();
-        return () => {};
-      }
-      closers.add(listener);
-      return () => closers.delete(listener);
-    },
-    close,
+    onGone,
   };
 }
 
@@ -397,6 +372,31 @@ export interface WsServerSocket {
   send(data: string): void;
   on(event: "message", listener: (data: unknown) => void): void;
   on(event: "close", listener: () => void): void;
+  off?(event: "message", listener: (data: unknown) => void): void;
+  off?(event: "close", listener: () => void): void;
+}
+
+/**
+ * A channel over a server-side socket: what arrives is handed over as the socket delivered it, and what is sent is
+ * posted as it is, so what a frame is made of stays with whoever holds the channel.
+ *
+ * A handle, never the owner: several bindings may share one socket, so closing this leaves the socket open. Whoever
+ * opened the socket closes it, and can do so when this channel says it has closed.
+ */
+export function socketChannel(socket: WsServerSocket): EngineChannel {
+  return channelOver({
+    post: (data) => socket.send(data as string),
+    listen(listener) {
+      // One argument only: a socket hands a listener the data and then whether it was binary.
+      const heard = (data: unknown): void => listener(data);
+      socket.on("message", heard);
+      return () => void socket.off?.("message", heard);
+    },
+    onGone(gone) {
+      socket.on("close", gone);
+      return () => void socket.off?.("close", gone);
+    },
+  });
 }
 
 export interface WssOpts<E, C> {
@@ -431,29 +431,14 @@ export function wss<E, C>(
   opts: WssOpts<E, C>,
 ): (state: SessionState) => void {
   const { uiChannel, dispatch, bootstrap, sessionId } = opts;
-  // Terminal teardown: mark closed + detach the bus. Reached from the socket
-  // "close" event OR a send failure (the socket died without a clean close, so
-  // the "close" handler never fires — unsubscribe here or the bus leaks this
-  // connection's `route` closure and keeps invoking it on every event).
-  let closed = false;
-  let unsubscribe: (() => void) | undefined;
-  const teardown = (): void => {
-    if (closed) return;
-    closed = true;
-    unsubscribe?.();
-  };
+  // Once the socket closes or a send fails, nothing more is routed or dispatched: no half-open connection.
+  const over = socketChannel(socket);
   const route = (frame: BindingFrame<E, C> | SessionFrame): void => {
-    if (closed) return;
     const routed: RoutedBindingFrame<E, C> = { sessionId, frame };
-    try {
-      socket.send(JSON.stringify(routed));
-    } catch {
-      teardown(); // socket died mid-flight — stop routing + unsubscribe the bus
-    }
+    over.send(JSON.stringify(routed));
   };
 
-  socket.on("message", (data) => {
-    if (closed) return; // teardown stops inbound too — no half-open dispatch
+  over.onMessage((data) => {
     let m: RoutedBindingFrame<E, C>;
     try {
       m = JSON.parse(typeof data === "string" ? data : String(data));
@@ -466,14 +451,10 @@ export function wss<E, C>(
     if (m?.frame?.t === "command") dispatch(m.frame.payload as C);
   });
 
-  unsubscribe = uiChannel.subscribe((ev) =>
-    route({ t: "event", payload: ev }),
-  );
-  // If socket.send threw during subscribe()'s synchronous buffer drain, teardown()
-  // ran while `unsubscribe` was still undefined and couldn't detach the bus —
-  // detach now (idempotent if teardown already unsubscribed on a later failure).
-  if (closed) unsubscribe();
-  socket.on("close", teardown);
+  // The bus is let go when the channel closes. A send that failed while the bus drained its buffer into this
+  // subscriber has closed the channel already, and a closed channel runs the detach at once, so the bus never keeps
+  // a dead connection's route.
+  over.onClose(uiChannel.subscribe((ev) => route({ t: "event", payload: ev })));
 
   // Seed bootstrap through the (already-subscribed) bus, then signal ready.
   for (const ev of bootstrap) uiChannel.send(ev);

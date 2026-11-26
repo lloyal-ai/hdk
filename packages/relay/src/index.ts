@@ -14,7 +14,7 @@
  * against per-Session buses instead; that is the compute-strand's host.)
  */
 
-import { forkEngine, type EngineChild, type EngineOpener } from "@lloyal-labs/binding/node";
+import { forkEngine, socketChannel, type EngineChild, type EngineOpener } from "@lloyal-labs/binding/node";
 import { randomUUID } from "node:crypto";
 import type {
   BindingFrame,
@@ -76,27 +76,23 @@ export function bridgeConnection(
   // One fixed Session per connection (MVP); carried on every wss frame so the
   // protocol never bakes in connection ≡ Session.
   const sessionId = randomUUID();
-  // Terminal teardown: kill the child (if forked) + close the socket. Idempotent;
-  // reached from the socket "close" event, child exit, OR a send failure (the
-  // socket died without a clean close, so nothing else would tear the child down).
+  // The connection ends once, however it ends: the socket's "close", the child's exit, a send that fails (the socket
+  // died without a clean close, so nothing else would tear the child down), or the host disposing it. The relay
+  // opened the child and owns the socket, so the end of the connection is the end of both.
+  const over = socketChannel(socket);
   let closed = false;
   let child: EngineChild | undefined;
-  const dispose = (): void => {
-    if (closed) return;
+  over.onClose(() => {
     closed = true;
     child?.kill();
     socket.close();
-  };
+  });
+  const dispose = over.close;
   const route = (
     frame: BindingFrame<unknown, unknown> | SessionFrame,
   ): void => {
-    if (closed) return;
     const routed: RoutedBindingFrame<unknown, unknown> = { sessionId, frame };
-    try {
-      socket.send(JSON.stringify(routed));
-    } catch {
-      dispose(); // socket died mid-flight — tear the child + socket down
-    }
+    over.send(JSON.stringify(routed));
   };
 
   const postState = (state: SessionState): void => {
@@ -133,8 +129,8 @@ export function bridgeConnection(
 
   // socket → child: unwrap the routed frame; only `command` crosses down to the
   // child, which speaks the bare run-plane BindingFrame over fork IPC.
-  socket.on("message", (data: unknown) => {
-    if (closed) return; // dispose stops inbound too — no late command to a dying child
+  // The channel hears nothing once the connection has ended, so no late command reaches a dying child.
+  over.onMessage((data: unknown) => {
     let m: RoutedBindingFrame<unknown, unknown>;
     try {
       m = JSON.parse(typeof data === "string" ? data : String(data));
@@ -162,8 +158,6 @@ export function bridgeConnection(
     });
     dispose();
   });
-
-  socket.on("close", dispose);
 
   return dispose;
 }

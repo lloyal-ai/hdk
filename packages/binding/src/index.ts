@@ -18,6 +18,9 @@ export { isRequestId } from './request';
 export { normalizeBiasTerms } from './voice';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias, VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from './voice';
 export type { UntranscribedWindow, VideoAudioRef, VideoCapabilities, VideoCommand, VideoEvent, VideoFrameRef } from './video';
+export type { EngineChannel } from './channel';
+export { channelOver } from './carrier';
+export type { Carrier } from './carrier';
 import type { SessionFrame } from "./session";
 
 export interface EventBus<T> {

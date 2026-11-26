@@ -1,9 +1,9 @@
 /**
- * The shape of the engine's channel to its shell.
+ * The shape of a channel: the engine's to its shell, and every other that a carrier bears.
  *
- * This module imports nothing, because it is the contract rather than an implementation: `@lloyal-labs/binding/node`
- * implements the channel next to the transports. What a frame is made of belongs to `wire.ts`; a consumer only ever
- * sees the message it sent, bytes and all.
+ * This module imports nothing, because it is the contract rather than an implementation: `carrier.ts` gives every
+ * channel its lifetime, and `@lloyal-labs/binding/node` holds the engine's own next to the transports. What a frame
+ * is made of belongs to `wire.ts`; a consumer only ever sees the message it sent, bytes and all.
  */
 
 /** One consumer's handle on the channel. */
