@@ -8,6 +8,7 @@
  *
  * @category UI
  */
+import { sentenceOf } from './sentence.js';
 
 /** A microphone that is open: sound is reaching its processor. */
 export interface Microphone {
@@ -27,7 +28,7 @@ export function explainDenial(error: unknown): string {
   if (name === 'NotAllowedError' || name === 'SecurityError') return 'Microphone access was refused. Allow it for this app, then try again.';
   if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone was found.';
   if (name === 'NotReadableError') return 'The microphone is in use by another app.';
-  return error instanceof Error && error.message ? error.message : 'Recording failed.';
+  return sentenceOf(error, 'Recording failed.');
 }
 
 /** Open the microphone into a processor. Rejects, with nothing left open, when it is refused, when the caller's

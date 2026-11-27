@@ -2,8 +2,9 @@
  * What a page keeps one of for each bridge.
  *
  * A bridge is told something once, and everything on the page that reads it shares the one answer: the fold, the
- * wire's status, the page's live stream. `perBridge` is that keeping, and `cell` is a value such a keeper holds
- * and tells its readers about.
+ * wire's status, what the harness offers live. `perBridge` is that keeping, `cell` is a value such a keeper holds
+ * and tells its readers about, and `whileUsed` is the lifetime such a keeper runs on: begun for its first user and
+ * ended with its last.
  *
  * Framework-free.
  *

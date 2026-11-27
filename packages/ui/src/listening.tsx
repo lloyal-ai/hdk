@@ -14,6 +14,7 @@ import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
+import { sentenceOf } from './sentence.js';
 
 export type ListeningPhase = 'idle' | 'starting' | 'listening' | 'error';
 
@@ -56,8 +57,6 @@ const IDLE: State = { phase: 'idle', captions: [], level: 0 };
 
 /** The page's own track on its stream: the person at the microphone. */
 const MICROPHONE = { track: 'mic', participant: 'you' } as const;
-
-const sentence = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'The microphone could not be opened.');
 
 /** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
 interface Listener extends LiveFeature<State> {
@@ -120,7 +119,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
         onLost: whileMine((error) => end('error', error.message)),
       }).then(
         whileMine(() => state.set({ ...state.get(), phase: 'listening' })),
-        whileMine((error: unknown) => end('error', sentence(error))),
+        whileMine((error: unknown) => end('error', sentenceOf(error, 'The microphone could not be opened.'))),
       );
     },
     stop() {

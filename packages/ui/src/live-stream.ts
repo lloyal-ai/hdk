@@ -13,6 +13,7 @@ import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, L
 import { useAvailability, useHarness } from './provider.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { onCapabilities, onReply } from './reply.js';
+import { sentenceOf } from './sentence.js';
 
 export type LiveBridge = Bridge<LiveEvent, LiveCommand, object>;
 
@@ -41,8 +42,6 @@ interface Stream {
   address: string;
   channel: EngineChannel;
 }
-
-const sentence = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'The live stream could not be opened.');
 
 /** A stream of the view's own over a bridge. `retain` asks for it to be kept when it closes, which a harness that
  *  keeps none refuses. */
@@ -96,9 +95,16 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
       if (reply.type === 'live:error') return ended(reply.message);
       if (reply.type !== 'live:opened') return;
       if (!bridge.live) return ended('Nothing live can be carried here.');
-      bridge.live(reply.stream).then((channel) => held({ address: reply.stream, channel }), (error: unknown) => ended(sentence(error)));
+      bridge.live(reply.stream).then((channel) => held({ address: reply.stream, channel }), (error: unknown) => ended(sentenceOf(error, 'The live stream could not be opened.')));
     });
     bridge.send({ type: 'live:open', requestId, ...(retain ? { retain } : {}) });
+  };
+
+  const send = (command: LiveStreamCommand): void => {
+    if (users.size === 0) return;
+    if (open) return open.channel.send(command);
+    if (waiting === undefined) begin();
+    waiting?.push(command);
   };
 
   const present = whileUsed(() => () => {
@@ -117,17 +123,12 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
         leave();
       };
     },
-    send(command) {
-      if (users.size === 0) return;
-      if (open) return open.channel.send(command);
-      if (waiting === undefined) begin();
-      waiting?.push(command);
-    },
+    send,
     sound(track, pcm) {
       if (users.size === 0) return;
       const startSample = sounded.get(track.track);
-      if (startSample === undefined) this.send({ type: 'track', ...track });
-      this.send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
+      if (startSample === undefined) send({ type: 'track', ...track });
+      send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
       sounded.set(track.track, (startSample ?? 0) + pcm.length);
     },
   };
