@@ -11,8 +11,7 @@
  */
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveHandlers, LiveStreamHandle } from './live-stream.js';
-import { livePlayback } from './live-playback.js';
-import type { LivePlayback } from './live-playback.js';
+import { liveSound } from './live-sound.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import type { SpokenPassage } from './prose.js';
 
@@ -55,22 +54,25 @@ function readerOver(live: LiveStreamHandle): Reader {
   const state = cell<State>(IDLE);
   const set = state.set;
 
-  let playback: LivePlayback | undefined;
-  /** The sample rate each track announced. */
-  const rates = new Map<string, number>();
   /** What has been asked for and has not ended, in the order the engine speaks it, each with the turn it was
    *  asked in. */
   let asked: { requestId: string; turn: number }[] = [];
   /** The reading in hand. Moving on disowns everything asked before it. */
   let turn = 0;
-  let sounding = false;
+
+  /** The stream's sound. Utterances are spoken one at a time in the order asked, so the samples arriving are the
+   *  oldest's that has not ended, and they are heard only while that one belongs to the reading in hand. */
+  const sound = liveSound({
+    wanted: () => asked[0]?.turn === turn,
+    onSound: () => { if (state.get().phase === 'starting') set({ ...state.get(), phase: 'reading' }); },
+    onIdle: () => settle(),
+  });
 
   /** The reading in hand is over, whatever ended it: its sound stops here at once, and what the engine still
    *  sends of it is not played. */
   const endTurn = (): void => {
     turn += 1;
-    playback?.stop();
-    sounding = false;
+    sound.stop();
   };
 
   /** Stop what is being read, and tell the engine. */
@@ -83,7 +85,7 @@ function readerOver(live: LiveStreamHandle): Reader {
   const settle = (): void => {
     const { phase } = state.get();
     if (phase !== 'starting' && phase !== 'reading') return;
-    if (sounding || asked.some((utterance) => utterance.turn === turn)) return;
+    if (sound.sounding() || asked.some((utterance) => utterance.turn === turn)) return;
     set(IDLE);
   };
 
@@ -99,17 +101,8 @@ function readerOver(live: LiveStreamHandle): Reader {
     set({ ...state.get(), phase: 'error', error: why });
   };
 
-  /** Of everything a stream may say, a reader acts on the agent's track and the endings of what it asked for. */
+  /** Of everything a stream may say, a reader acts on the endings of what it asked for. */
   const heard: LiveHandlers = {
-    track: ({ track, sampleRate }) => { rates.set(track, sampleRate); },
-    audio({ track, startSample, pcm }) {
-      // Utterances are spoken one at a time in the order asked, so these samples are the oldest's that has not ended.
-      const rate = rates.get(track);
-      if (asked[0]?.turn !== turn || rate === undefined || !playback) return;
-      playback.play({ startSample, pcm }, rate);
-      sounding = true;
-      if (state.get().phase === 'starting') set({ ...state.get(), phase: 'reading' });
-    },
     spoken: ({ requestId }) => ended(requestId),
     cancelled: ({ requestId }) => ended(requestId),
     error: ({ requestId, message }) => ended(requestId, message),
@@ -118,7 +111,6 @@ function readerOver(live: LiveStreamHandle): Reader {
   /** The stream has gone from under the reading, or never opened: nothing asked on it will be answered. */
   const streamEnded = (why?: string): void => {
     asked = [];
-    rates.clear();
     endTurn();
     if (state.get().reading === null || state.get().phase === 'error') return;
     set(why === undefined ? IDLE : { ...state.get(), phase: 'error', error: why });
@@ -128,28 +120,22 @@ function readerOver(live: LiveStreamHandle): Reader {
     subscribe: state.subscribe,
     state: state.get,
     attach: whileUsed(() => {
+      const leaveSound = live.use(sound.heard);
       const leaveStream = live.use({ ...heard, ended: streamEnded });
       return () => {
-        // The engine is told before the stream is let go, which is what closes it when this was its last user.
+        // The engine is told before the stream is let go, which is what closes it once its last user has left.
         hush();
         leaveStream();
-        playback?.close();
-        playback = undefined;
+        leaveSound();
+        sound.close();
         asked = [];
-        rates.clear();
         set(IDLE);
       };
     }),
     read(id, passages) {
       hush();
-      // Made in the gesture that asked for sound, which is where a browser lets an audio device start.
-      if (!playback) {
-        playback = livePlayback();
-        playback.onIdle(() => {
-          sounding = false;
-          settle();
-        });
-      }
+      // Taken in the gesture that asked for sound, which is where a browser lets an audio device start.
+      sound.open();
       set({ phase: 'starting', reading: id });
       for (const { text, pauseAfterMs } of passages.filter((passage) => passage.text.trim() !== '')) {
         const requestId = crypto.randomUUID();

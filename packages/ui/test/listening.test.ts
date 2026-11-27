@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Listening on a page, as a call's controls see it: off until the harness says it hears, the microphone captured at
- * the rate the harness hears at and sent on the page's stream, and what is being said shown as it is said.
+ * the rate the harness hears at and sent on the page's stream, what is being said shown as it is said, and what
+ * the harness says on that stream heard.
  */
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -11,9 +12,12 @@ import type { LiveCapabilities, LiveStreamEvent } from '@lloyal-labs/binding';
 import { HarnessProvider } from '../src/provider';
 import { useListening } from '../src/listening';
 import { liveCapture } from '../src/live-capture';
+import { livePlayback } from '../src/live-playback';
+import type { TrackSamples } from '../src/live-playback';
 import { liveHarness } from './live-harness';
 
 vi.mock('../src/live-capture', () => ({ liveCapture: vi.fn() }));
+vi.mock('../src/live-playback', () => ({ livePlayback: vi.fn() }));
 
 const HEARS: LiveCapabilities = { enabled: true, retain: false, transcription: { model: 'Transcription', sampleRate: 16_000, bias: 'decode' } };
 
@@ -42,6 +46,26 @@ function microphone() {
   return captures;
 }
 
+/** The audio device the test watches: each one taken, what it was given to play, and when it was let go. */
+function speaker() {
+  const devices: { played: { samples: TrackSamples; rate: number }[]; closed: boolean }[] = [];
+  vi.mocked(livePlayback).mockImplementation(() => {
+    const device = { played: [] as { samples: TrackSamples; rate: number }[], closed: false };
+    devices.push(device);
+    return {
+      play: (samples, rate) => { device.played.push({ samples, rate }); },
+      played: () => 0,
+      onIdle: () => () => {},
+      stop: () => {},
+      close: () => { device.closed = true; },
+    };
+  });
+  return devices;
+}
+
+const AGENT: LiveStreamEvent = { type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 };
+const spoken = (startSample: number): LiveStreamEvent => ({ type: 'audio', track: 'agent', startSample, pcm: new Float32Array(480) });
+
 const said = (id: string, text: string, type: 'hearing' | 'heard' = 'hearing'): LiveStreamEvent =>
   ({ type, id, track: 'user', startSample: 0, endSample: 1600, text });
 
@@ -54,10 +78,11 @@ describe('listening on a page', () => {
   async function setup(answer: LiveCapabilities | null = HEARS) {
     const harness = liveHarness({ answer });
     const captures = microphone();
+    const devices = speaker();
     container = document.createElement('div'); document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => root.render(createElement(HarnessProvider, { bridge: harness.bridge, initialState: {}, reduce: (s: object) => s, children: createElement(Call) })));
-    return { ...harness, captures };
+    return { ...harness, captures, devices };
   }
   const control = (): HTMLButtonElement => container.querySelector('button')!;
   const press = (): Promise<void> => act(async () => control().click());
@@ -134,6 +159,37 @@ describe('listening on a page', () => {
     expect(captions()).toEqual([]);
     await act(async () => { captures[1]!.opens(); captures[1]!.opts.onSound(new Float32Array(800), 0.1); });
     expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'audio 1600+800']);
+  });
+
+  it('plays what the harness says on the call\'s stream, on an audio device taken by the press that started the call', async () => {
+    const { captures, streams, devices } = await setup();
+    expect(devices).toHaveLength(0);
+    await press();
+    expect(devices).toHaveLength(1);
+    await act(async () => { captures[0]!.opens(); captures[0]!.opts.onSound(new Float32Array(1600), 0.1); });
+    await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); streams[0]!.say(spoken(480)); });
+    expect(devices[0]!.played.map(({ samples, rate }) => [samples.startSample, samples.pcm.length, rate])).toEqual([[0, 480, 24_000], [480, 480, 24_000]]);
+  });
+
+  it('on End: lets the audio device go with the microphone, and plays nothing the harness says after it', async () => {
+    const { streams, captures, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); });
+    await press();
+    expect(devices[0]!.closed).toBe(true);
+    await act(async () => streams[0]!.say(spoken(480)));
+    expect(devices[0]!.played).toHaveLength(1);
+    await press();
+    expect(devices).toHaveLength(2);
+    await act(async () => streams[0]!.say(spoken(960)));
+    expect(devices[1]!.played.map(({ samples }) => samples.startSample)).toEqual([960]);
+  });
+
+  it('lets the audio device go when the stream ends under the call', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => streams[0]!.end());
+    expect(devices[0]!.closed).toBe(true);
   });
 
   it('says why in a sentence when the microphone is refused, and when it goes away under the call', async () => {

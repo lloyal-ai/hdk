@@ -3,7 +3,8 @@
  *
  * A harness that hears offers it on a live stream. This captures the microphone at the rate the harness hears at,
  * sends it on a stream of its own as the view's track, and keeps what the harness says is being said. Every control
- * in a view shares one listening: one microphone, one stream, one track, one set of captions.
+ * in a view shares one listening: one microphone, one stream, one track, one set of captions. What the harness
+ * says on that stream is heard for as long as the microphone is open.
  *
  * The hook gives a control its state and its actions and says nothing about layout: a view draws its own call.
  *
@@ -13,6 +14,7 @@ import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
+import { liveSound } from './live-sound.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { sentenceOf } from './sentence.js';
 
@@ -68,11 +70,14 @@ function listenerOver(live: LiveStreamHandle): Listener {
   const state = cell<State>(IDLE);
   /** The capture in hand, by what ends it. */
   let capturing: AbortController | undefined;
+  /** The harness's voice on the stream. */
+  const sound = liveSound();
 
-  /** Let the microphone go and say where that leaves the listening. What was said stays. */
+  /** Let the microphone and the audio device go, and say where that leaves the listening. What was said stays. */
   const end = (phase: 'idle' | 'error', error?: string): void => {
     capturing?.abort();
     capturing = undefined;
+    sound.close();
     state.set({ captions: state.get().captions, level: 0, phase, ...(error !== undefined ? { error } : {}) });
   };
 
@@ -89,6 +94,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     subscribe: state.subscribe,
     state: state.get,
     attach: whileUsed(() => {
+      const leaveSound = live.use(sound.heard);
       const leaveStream = live.use({
         hearing: (event) => captioned(event, false),
         heard: (event) => captioned(event, true),
@@ -98,6 +104,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
       return () => {
         end('idle');
         leaveStream();
+        leaveSound();
         state.set(IDLE);
       };
     }),
@@ -105,6 +112,8 @@ function listenerOver(live: LiveStreamHandle): Listener {
       if (capturing) return;
       const mine = new AbortController();
       capturing = mine;
+      // Taken in the gesture that started the call, which is where a browser lets an audio device start.
+      sound.open();
       state.set({ phase: 'starting', captions: [], level: 0 });
       /** Only the capture in hand says anything: one that was ended has nothing more to tell. */
       const whileMine = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (capturing === mine) act(...args); };
