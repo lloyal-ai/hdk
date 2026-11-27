@@ -1,9 +1,10 @@
 /**
  * Listening to a track of a live stream.
  *
- * A track's sound goes to every listener bound to it, and what a listener finds is a fact about that track: which
- * track, where on it as a count of its samples, and what was found. A transcriber is one listener, and the first;
- * anything else that hears, a detector of sounds, say, is another beside it and changes nothing here.
+ * A track's sound is a stream, and every listener bound to the track has a subscription to it of its own. What a
+ * listener finds is a fact about that track: which track, where on it as a count of its samples, and what was
+ * found. A transcriber is one listener, and the first; anything else that hears, a detector of sounds, say, is
+ * another beside it and changes nothing here.
  *
  * **The transcription listener decides when to read.** A transcriber says where speech starts and stops and reads
  * any stretch it is asked to. How often what is being said is read again, and how long a quiet ends it, are policy,
@@ -11,8 +12,8 @@
  *
  * @category Live
  */
-import { resource, spawn, withResolvers } from 'effection';
-import type { Operation } from 'effection';
+import { createChannel, each, spawn } from 'effection';
+import type { Operation, Subscription } from 'effection';
 import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { SpeechEdge, Transcriber, TranscriptionPolicy } from '@lloyal-labs/rig';
 
@@ -24,11 +25,13 @@ export interface Listener {
   /** The rate it hears at. A track is handed to the listeners that hear at its rate. */
   readonly sampleRate: number;
   /**
-   * Listen to one track for as long as the caller's scope lives. Answers what to hand the track's sound to, which
-   * it is handed in order with none missing. Whatever it finds it says through `found`, one thing at a time: it
-   * finds nothing more until that has returned, so what was found never waits in a line.
+   * Listen to one track, for as long as its sound comes and the caller's scope lives.
+   *
+   * `sound` is the track from its first sample, in order with none missing, held for this listener until it takes
+   * it: one that takes its time holds up nobody else. The samples are every listener's, so none writes to them.
+   * Whatever it finds it says through `found`, one thing at a time: what was found never waits in a line.
    */
-  listen(track: string, found: (fact: LiveFact) => Operation<void>): Operation<(samples: Float32Array) => void>;
+  listen(track: string, sound: Subscription<Float32Array, void>, found: (fact: LiveFact) => Operation<void>): Operation<void>;
 }
 
 /** When what is being said is read and when it is over, in seconds of its track. */
@@ -91,16 +94,18 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
   const timing: Timing = { readEvery: POLICY.readEverySeconds * sampleRate, overAfter: POLICY.overAfterSeconds * sampleRate, lead };
   return {
     sampleRate,
-    listen: (track, found) => resource(function* (provide) {
+    *listen(track, sound, found) {
       const live = yield* transcriber.listen(bias?.());
       /** How much of the track has been heard, and where speech has started and stopped since the reader last looked. */
       let heard = 0;
       const edges: SpeechEdge[] = [];
-      /** Settled whenever there is more sound, however much. */
-      let more = withResolvers<void>();
+      /** Says that there is more for the reader to weigh. Subscribed to before the reader starts. */
+      const more = createChannel<void>();
+      const told = yield* more;
 
-      // One reader, which alone says what is being said: a reading covers the latest sound, and none waits behind
-      // another.
+      // The reader, which alone says what is being said. Sound is heard as it comes whatever the reader is doing,
+      // so each time it looks, it weighs everything heard so far: a reading covers the latest sound, and none
+      // waits behind another.
       yield* spawn(function* () {
         let piece: Piece | undefined;
         let pieces = 0;
@@ -115,19 +120,19 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
           const { text, language } = transcript ? yield* transcript(reading) : reading;
           if (text.trim() !== '') yield* found({ type, id, track, startSample, endSample, text: text.trim(), ...(language ? { language } : {}) });
         }
-        for (;;) {
-          yield* more.operation;
-          more = withResolvers<void>();
+        for (const _ of yield* each(told)) {
           for (const edge of edges.splice(0)) yield* take(afterEdge(piece, edge, timing, fresh));
           yield* take(afterSound(piece, heard, timing));
+          yield* each.next();
         }
       });
 
-      yield* provide((samples) => {
+      for (const samples of yield* each(sound)) {
         edges.push(...live.hear(samples));
         heard += samples.length;
-        more.resolve();
-      });
-    }),
+        yield* more.send();
+        yield* each.next();
+      }
+    },
   };
 }

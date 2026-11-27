@@ -4,7 +4,7 @@
  * what was being said are this package's to decide, counted in the track's own samples.
  */
 import { describe, expect, it } from 'vitest';
-import { resource, sleep, spawn, withResolvers } from 'effection';
+import { each, sleep, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Listener, LiveFact } from '../src/listening';
 import { has, listeningTranscriber, quiet, session, spoken } from './harness';
@@ -149,17 +149,13 @@ describe('hearing what is said on a stream', () => {
     const got: number[] = [];
     const counting: Listener = {
       sampleRate: 16_000,
-      listen: (track, found) => resource(function* (provide) {
-        const third = withResolvers<void>();
-        yield* spawn(function* () {
-          yield* third.operation;
-          yield* found({ type: 'heard', id: 'count-1', track, startSample: 0, endSample: 4800, text: 'three pieces of sound' });
-        });
-        yield* provide((samples) => {
+      *listen(track, sound, found) {
+        for (const samples of yield* each(sound)) {
           got.push(samples.length);
-          if (got.length === 3) third.resolve();
-        });
-      }),
+          if (got.length === 3) yield* found({ type: 'heard', id: 'count-1', track, startSample: 0, endSample: 4800, text: 'three pieces of sound' });
+          yield* each.next();
+        }
+      },
     };
     const facts: LiveFact[] = [];
     const lines = await session({
@@ -175,6 +171,33 @@ describe('hearing what is said on a stream', () => {
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(lines).toContain('{"type":"heard","id":"count-1","track":"mic","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
     expect(facts.map((found) => `${found.type} ${found.id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
+  });
+
+  it('lets a listener take its time: it holds up neither the stream nor another listener, and misses none of the track', async () => {
+    const got: number[] = [];
+    const ready = withResolvers<void>();
+    const slow: Listener = {
+      sampleRate: 16_000,
+      *listen(_track, sound) {
+        for (const samples of yield* each(sound)) {
+          yield* ready.operation;
+          got.push(samples.length);
+          yield* each.next();
+        }
+      },
+    };
+    const lines = await session({ transcription: listeningTranscriber([]), options: { listeners: [slow] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(MIC);
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
+      // The other listener has said what was said, and the slow one has yet to take its first piece of sound.
+      yield* s.until(has('"heard"'));
+      expect(got).toEqual([]);
+      ready.resolve();
+      yield* s.until(() => got.length === 14);
+    });
+    expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
+    expect(listened(lines).at(-1)).toBe(fact('heard', 'mic-1', 11200, 'words 3200..11200'));
   });
 
   it('reads nothing more of a track until the harness has taken what was found, then reads up to the latest sound', async () => {

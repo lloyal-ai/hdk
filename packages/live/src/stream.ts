@@ -9,13 +9,14 @@
  * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
  *
- * The view is a participant too. A track it announces is handed to every listener that hears at its rate, its
- * sound in order with none missing, and what a listener finds is said to the view and handed to the harness.
+ * The view is a participant too. A track it announces is a stream of its sound, in order with none missing, which
+ * every listener that hears at its rate is subscribed to. What a listener finds is said to the view and handed to
+ * the harness.
  *
  * @category Live
  */
-import { createQueue, each, race, withResolvers } from 'effection';
-import type { Operation, Queue } from 'effection';
+import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
+import type { Channel, Operation, Queue } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
 import type { Speech } from '@lloyal-labs/rig';
@@ -40,10 +41,10 @@ export interface StreamServing {
   found: ((fact: LiveFact) => Operation<void>) | undefined;
 }
 
-/** One of the view's tracks: how many of its samples have arrived, and what its sound is handed to. */
+/** One of the view's tracks: how many of its samples have arrived, and its sound, which its listeners hear. */
 interface ViewTrack {
   samples: number;
-  readonly hears: readonly ((samples: Float32Array) => void)[];
+  readonly sound: Channel<Float32Array, void>;
 }
 
 type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
@@ -166,18 +167,22 @@ export function* serveStream({ channel, inbox }: StreamChannel, { speaking, list
       if (tracks.has(track)) return;
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
-      const hears: ((samples: Float32Array) => void)[] = [];
-      for (const listener of hearing) hears.push(yield* listener.listen(track, report));
-      tracks.set(track, { samples: 0, hears });
+      const sound = createChannel<Float32Array, void>();
+      // Each listener is subscribed before it starts, so it hears the track from its first sample.
+      for (const listener of hearing) {
+        const heard = yield* sound;
+        yield* spawn(() => listener.listen(track, heard, report));
+      }
+      tracks.set(track, { samples: 0, sound });
     },
     *audio({ track, startSample, pcm }) {
       const heard = tracks.get(track);
       if (!heard) return;
-      // A listener counts a track's samples as they arrive, so its positions are the view's only while the
-      // track's sound arrives in order with none missing.
+      // A listener counts a track's samples as it takes them, so its positions are the view's only while the
+      // track's sound is sent on in order with none missing.
       if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);
       heard.samples += pcm.length;
-      for (const hear of heard.hears) hear(pcm);
+      yield* heard.sound.send(pcm);
     },
   };
   /** Act on what the view sends, until its end of the channel goes. */
