@@ -1,5 +1,6 @@
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
+import type { BiasMechanism } from './voice';
 
 /**
  * A live stream: sound that is heard and spoken as it happens, on a channel of its own.
@@ -73,6 +74,9 @@ export type LiveCapabilities =
       retain: boolean;
       /** Present when the harness can speak. `voice` says whether a view may give `speak` a voice of its own. */
       speech?: { model: string; sampleRate: number; voice: boolean };
+      /** Present when the harness can hear a view's track and say what is being said on it. `sampleRate` is the
+       *  rate it hears at, which a view's track is sent at; `bias` is how the reader's dictionary reaches it. */
+      transcription?: { model: string; sampleRate: number; bias: BiasMechanism };
     };
 
 export type LiveEvent =
@@ -82,12 +86,32 @@ export type LiveEvent =
   | { type: 'live:closed'; stream: string; root?: Attachment; message?: string }
   | { type: 'live:error'; requestId: string; message: string };
 
+/** A track announced on a stream, by whichever end it belongs to: whose it is and its rate, said before its first
+ *  samples. */
+export interface LiveTrack {
+  type: 'track';
+  track: string;
+  participant: string;
+  sampleRate: number;
+}
+
+/** Samples of a track, by whichever end it belongs to: where they sit on it, as a count of samples. */
+export interface LiveAudio {
+  type: 'audio';
+  track: string;
+  startSample: number;
+  pcm: Float32Array;
+}
+
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
   /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it.
    *  `pauseAfterMs` is silence left on the track after the words, which is part of the utterance's place on it. */
   | { type: 'speak'; requestId: string; text: string; voice?: Descriptor; pauseAfterMs?: number }
-  | { type: 'cancel'; requestId: string };
+  | { type: 'cancel'; requestId: string }
+  /** The view's own sound: a microphone's track, to be heard. */
+  | LiveTrack
+  | LiveAudio;
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
@@ -95,10 +119,17 @@ const LONGEST_PAUSE_MS = 60_000;
 const isPause = (value: unknown): boolean =>
   value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
 
+/** A track's or a participant's name. */
+const isName = (value: unknown): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+/** A count of samples: a rate, or a position on a track. */
+const isCount = (value: unknown, least: number): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value >= least;
+
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
-  speak: (message) => typeof message.text === 'string' && message.text.trim() !== '' && isPause(message.pauseAfterMs),
-  cancel: () => true,
+  speak: (message) => isRequestId(message.requestId) && typeof message.text === 'string' && message.text.trim() !== '' && isPause(message.pauseAfterMs),
+  cancel: (message) => isRequestId(message.requestId),
+  track: (message) => isName(message.track) && isName(message.participant) && isCount(message.sampleRate, 1),
+  audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */
@@ -106,13 +137,32 @@ export const isLiveStreamCommand = (message: unknown): message is LiveStreamComm
   if (typeof message !== 'object' || message === null) return false;
   const fields = message as Record<string, unknown>;
   const verb = typeof fields.type === 'string' && Object.hasOwn(VERBS, fields.type) ? VERBS[fields.type as LiveStreamCommand['type']] : undefined;
-  return verb !== undefined && isRequestId(fields.requestId) && verb(fields);
+  return verb !== undefined && verb(fields);
 };
+
+/** What is being said on a track, as far as it has been heard. Each one under an id replaces the last, since what
+ *  was heard a moment ago is read again as more follows it, until `heard` says the same stretch for good. */
+export interface LiveHearing {
+  type: 'hearing';
+  id: string;
+  track: string;
+  startSample: number;
+  endSample: number;
+  text: string;
+  language?: string;
+}
+
+/** What was said on a track, once it has stopped: the last word on the stretch its `hearing`s were about. */
+export interface LiveHeard extends Omit<LiveHearing, 'type'> {
+  type: 'heard';
+}
 
 /** What the engine sends on a stream's own channel. */
 export type LiveStreamEvent =
-  | { type: 'track'; track: string; participant: string; sampleRate: number }
-  | { type: 'audio'; track: string; startSample: number; pcm: Float32Array }
+  | LiveTrack
+  | LiveAudio
   | { type: 'spoken'; requestId: string; track: string; startSample: number; endSample: number }
   | { type: 'cancelled'; requestId: string }
-  | { type: 'error'; requestId: string; message: string };
+  | { type: 'error'; requestId: string; message: string }
+  | LiveHearing
+  | LiveHeard;

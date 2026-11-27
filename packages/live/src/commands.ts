@@ -18,14 +18,33 @@ import { isRequestId, liveAddress } from '@lloyal-labs/binding';
 import type { LiveCapabilities, LiveCommand, LiveEvent } from '@lloyal-labs/binding';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup } from '@lloyal-labs/rig';
+import type { TranscriptionPolicy } from '@lloyal-labs/rig';
 import { reason } from './reason';
+import { transcriptionListener } from './listening';
+import type { Listener, LiveFact } from './listening';
 import { heardFrom, serveStream } from './stream';
-import type { StreamChannel, StreamSpeech } from './stream';
+import type { StreamChannel, StreamServing, StreamSpeech } from './stream';
 
-export interface LiveCommandsOptions {
+/** What is heard on a stream is transcribed under the harness's transcription policy. */
+export interface LiveCommandsOptions extends TranscriptionPolicy {
   wire: { send(event: LiveEvent): Operation<void> };
-  /** What the speech model is called where a view names it. */
-  model?: string;
+  /** What each bound model is called where a view names it. */
+  models?: { speech?: string; transcription?: string };
+  /** Listeners of the harness's own, beside the transcriber: each hears every track a view sends at its rate. */
+  listeners?: readonly Listener[];
+  /** What the harness does with each thing a listener finds on a track, of whatever kind: what is being said,
+   *  what was said. The listener that found it finds nothing more until this returns. */
+  found?: (fact: LiveFact) => Operation<void>;
+}
+
+/** What a view is told of the services a stream carries. */
+type Offered = Omit<Extract<LiveCapabilities, { enabled: true }>, 'enabled' | 'retain'>;
+
+/** What one bound thing brings to a stream: how the stream is served with it, and what a view is told of it. */
+interface Carried {
+  speaking?: StreamSpeech;
+  listeners?: readonly Listener[];
+  offered?: Offered;
 }
 
 /** What a view may ask for beyond what the harness does by itself: a stream kept when it closes, an utterance
@@ -40,16 +59,31 @@ interface Opened {
 }
 
 /** The commands that describe, open and close a live stream. */
-export function useLiveCommands({ wire, model = 'Speech' }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
+export function useLiveCommands({ wire, models = {}, listeners = [], found, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
-    const speech = (yield* Services.get())?.speech;
-    // A stream is offered where this session's placement can hand over its channel and something is bound that it
-    // would carry.
+    const { speech, transcription } = (yield* Services.get()) ?? {};
     const arriving = yield* LiveChannelsCtx.get();
-    const speaking: StreamSpeech | undefined = arriving && speech ? { speech, voice: ADMITS.voice } : undefined;
-    const capabilities: LiveCapabilities = speaking
-      ? { enabled: true, retain: ADMITS.retain, speech: { model, sampleRate: speaking.speech.sampleRate, voice: speaking.voice } }
+    // Everything a stream would carry, each said once: a bound service brings how it is served and what is told
+    // of it, and the harness's own listeners bring themselves.
+    const carried: Carried[] = [
+      speech ? {
+        speaking: { speech, voice: ADMITS.voice },
+        offered: { speech: { model: models.speech ?? 'Speech', sampleRate: speech.sampleRate, voice: ADMITS.voice } },
+      } : {},
+      transcription?.live ? {
+        listeners: [transcriptionListener(transcription.live, { bias, transcript })],
+        offered: { transcription: { model: models.transcription ?? 'Transcription', sampleRate: transcription.live.sampleRate, bias: transcription.bias } },
+      } : {},
+      { listeners },
+    ];
+    const speaking = carried.find((part) => part.speaking)?.speaking;
+    const hearing = carried.flatMap((part) => part.listeners ?? []);
+    // A stream is offered where this session's placement can hand over its channel and something would be
+    // carried on it.
+    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0) ? { speaking, listeners: hearing, found } : undefined;
+    const capabilities: LiveCapabilities = serving
+      ? Object.assign({ enabled: true as const, retain: ADMITS.retain }, ...carried.map((part) => part.offered))
       : { enabled: false };
     const streams = new Map<string, Opened>();
 
@@ -64,10 +98,10 @@ export function useLiveCommands({ wire, model = 'Speech' }: LiveCommandsOptions)
     yield* ensure(() => { stopArriving?.(); });
 
     /** What a stream opened by this command is served with, or the sentence that refuses it. */
-    function admitted(command: Extract<LiveCommand, { type: 'live:open' }>): { speaking: StreamSpeech } | { refused: string } {
-      if (!speaking) return { refused: 'Nothing live is available here.' };
+    function admitted(command: Extract<LiveCommand, { type: 'live:open' }>): { serving: StreamServing } | { refused: string } {
+      if (!serving) return { refused: 'Nothing live is available here.' };
       if (command.retain === true && !ADMITS.retain) return { refused: 'This app does not keep live streams.' };
-      return { speaking };
+      return { serving };
     }
 
     yield* provide({
@@ -83,7 +117,7 @@ export function useLiveCommands({ wire, model = 'Speech' }: LiveCommandsOptions)
             yield* wire.send({ type: 'live:error', requestId, message: admission.refused });
             return;
           }
-          const serving = admission.speaking;
+          const serving = admission.serving;
           const stream = liveAddress(randomUUID());
           const arrived = withResolvers<StreamChannel>();
           const closing = withResolvers<void>();

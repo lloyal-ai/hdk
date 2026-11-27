@@ -19,6 +19,20 @@ export interface Transcriber {
   };
 }
 
+/**
+ * How a harness shapes what is transcribed for it, whatever is being transcribed: a clip's soundtrack, or live
+ * sound. Stated once, so the reader's dictionary reaches every transcription the same way.
+ */
+export interface TranscriptionPolicy {
+  /** The words that matter, read when a transcription starts. It reads the app's own lexicon, so dictionary words
+   *  never cross the wire. Absent, the sound is transcribed unbiased. */
+  bias?: () => TranscriptBias | undefined;
+  /** The app's own correction of what was heard, applied before it is recorded or said. It runs on the
+   *  transcriber's word and returns what is kept, so a dictionary's replacement never has to be replayed on read.
+   *  Absent, the transcriber's word is what is kept. */
+  transcript?: <Heard extends LiveReading>(heard: Heard) => Operation<Heard>;
+}
+
 /** Where speech starts or stops on a track of live sound. A position is a count of samples from the first heard. */
 export type SpeechEdge =
   | { readonly speaking: true; readonly startSample: number }

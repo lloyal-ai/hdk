@@ -120,7 +120,8 @@ describe('reading an answer aloud', () => {
     expect(button(label), label).toBeDefined();
     await act(async () => button(label)!.click());
   }
-  const said = (stream: { said: LiveStreamCommand[] }, type: LiveStreamCommand['type']) => stream.said.filter((c) => c.type === type);
+  const said = <T extends 'speak' | 'cancel'>(stream: { said: LiveStreamCommand[] }, type: T) =>
+    stream.said.filter((c): c is Extract<LiveStreamCommand, { type: T }> => c.type === type);
 
   it('keeps the control in place but off until the harness answers, then switches it on or leaves it off', async () => {
     const { push } = await setup(null);

@@ -160,7 +160,7 @@ export type { AbilityDescriptor } from './ability-descriptors';
 export type { HostResourcesEvent } from './host-resources';
 export { bufferedCommandSignal } from './buffered-command-signal';
 export { HarnessExit } from './harness-exit';
-export type { AppliedBias, BiasMechanism, LiveReading, LiveTranscript, SpeechEdge, Transcriber, Transcription, TranscriptBias } from './transcription';
+export type { AppliedBias, BiasMechanism, LiveReading, LiveTranscript, SpeechEdge, Transcriber, Transcription, TranscriptBias, TranscriptionPolicy } from './transcription';
 export type { Speech } from './speech';
 export { useVoiceCommands } from './voice';
 export { useVideoCommands } from './video';

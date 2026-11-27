@@ -9,6 +9,9 @@
  * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
  *
+ * The view is a participant too. A track it announces is handed to every listener that hears at its rate, its
+ * sound in order with none missing, and what a listener finds is said to the view and handed to the harness.
+ *
  * @category Live
  */
 import { createQueue, each, race, withResolvers } from 'effection';
@@ -16,6 +19,7 @@ import type { Operation, Queue } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
 import type { Speech } from '@lloyal-labs/rig';
+import type { Listener, LiveFact } from './listening';
 import { reason } from './reason';
 
 /** The participant a harness speaks as, and the track it speaks on. */
@@ -26,6 +30,20 @@ export interface StreamSpeech {
   speech: Speech;
   /** Whether a view may give an utterance a voice of its own. */
   voice: boolean;
+}
+
+/** What a stream is served with: a voice, if the harness has one, and whatever listens to a view's tracks. */
+export interface StreamServing {
+  speaking: StreamSpeech | undefined;
+  listeners: readonly Listener[];
+  /** What the harness does with each thing a listener finds. */
+  found: ((fact: LiveFact) => Operation<void>) | undefined;
+}
+
+/** One of the view's tracks: how many of its samples have arrived, and what its sound is handed to. */
+interface ViewTrack {
+  samples: number;
+  readonly hears: readonly ((samples: Float32Array) => void)[];
 }
 
 type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
@@ -111,36 +129,66 @@ export function heardFrom(channel: EngineChannel): StreamChannel {
 }
 
 /** Serve a stream on its channel. Returns when the view's end of the channel has gone. */
-export function* serveStream({ channel, inbox }: StreamChannel, { speech, voice }: StreamSpeech): Operation<void> {
+export function* serveStream({ channel, inbox }: StreamChannel, { speaking, listeners, found }: StreamServing): Operation<void> {
   const say = (event: LiveStreamEvent): void => channel.send(event);
   const asked = createQueue<Utterance, never>();
   /** Every utterance asked for whose ending has not been said. */
   const unended = new Map<string, Utterance>();
+  /** The tracks the view has announced. */
+  const tracks = new Map<string, ViewTrack>();
+  /** Every rate something here hears at. */
+  const rates = [...new Set(listeners.map((listener) => listener.sampleRate))];
+
+  /** What a listener finds is said to the view, then handed to the harness. */
+  function* report(fact: LiveFact): Operation<void> {
+    say(fact);
+    if (found) yield* found(fact);
+  }
 
   const refusals: readonly [applies: (command: Speak) => boolean, message: string][] = [
-    [(command) => command.voice !== undefined && !voice, 'This app speaks in its own voice.'],
+    [() => !speaking, 'This app does not speak.'],
+    [(command) => command.voice !== undefined && !speaking?.voice, 'This app speaks in its own voice.'],
     [(command) => unended.has(command.requestId), 'That request is already being spoken.'],
   ];
-  const heard: { [K in LiveStreamCommand['type']]: (command: Extract<LiveStreamCommand, { type: K }>) => void } = {
-    speak(command) {
+  /** What the stream does with each thing a view may send. One that throws ends the stream with its sentence. */
+  const commands: { [K in LiveStreamCommand['type']]: (command: Extract<LiveStreamCommand, { type: K }>) => Operation<void> } = {
+    *speak(command) {
       const refused = refusals.find(([applies]) => applies(command))?.[1];
       if (refused !== undefined) return say({ type: 'error', requestId: command.requestId, message: refused });
       const utterance = utteranceOf(command);
       unended.set(command.requestId, utterance);
       asked.add(utterance);
     },
-    cancel({ requestId }) {
+    *cancel({ requestId }) {
       unended.get(requestId)?.cancel();
+    },
+    *track({ track, sampleRate }) {
+      if (tracks.has(track)) return;
+      const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
+      if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
+      const hears: ((samples: Float32Array) => void)[] = [];
+      for (const listener of hearing) hears.push(yield* listener.listen(track, report));
+      tracks.set(track, { samples: 0, hears });
+    },
+    *audio({ track, startSample, pcm }) {
+      const heard = tracks.get(track);
+      if (!heard) return;
+      // A listener counts a track's samples as they arrive, so its positions are the view's only while the
+      // track's sound arrives in order with none missing.
+      if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);
+      heard.samples += pcm.length;
+      for (const hear of heard.hears) hear(pcm);
     },
   };
   /** Act on what the view sends, until its end of the channel goes. */
-  function* hearing(): Operation<void> {
+  function* fromView(): Operation<void> {
     for (const message of yield* each(inbox)) {
-      if (isLiveStreamCommand(message)) (heard[message.type] as (command: LiveStreamCommand) => void)(message);
+      if (isLiveStreamCommand(message)) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
       yield* each.next();
     }
   }
 
-  say({ type: 'track', track: AGENT, participant: AGENT, sampleRate: speech.sampleRate });
-  yield* race([hearing(), speakInTurn(speech, asked, say, (utterance) => unended.delete(utterance.requestId))]);
+  if (!speaking) return yield* fromView();
+  say({ type: 'track', track: AGENT, participant: AGENT, sampleRate: speaking.speech.sampleRate });
+  yield* race([fromView(), speakInTurn(speaking.speech, asked, say, (utterance) => unended.delete(utterance.requestId))]);
 }

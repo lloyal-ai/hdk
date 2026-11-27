@@ -6,3 +6,4 @@
  */
 export { useLiveCommands } from './commands';
 export type { LiveCommandsOptions } from './commands';
+export type { Listener, LiveFact } from './listening';

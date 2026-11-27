@@ -1,0 +1,201 @@
+/**
+ * A harness with the live group in it, on fakes: a speech service, a transcriber that listens, and a shell that
+ * hands the engine a channel for an address. The tests of the live package speak as the view.
+ *
+ * Everything the view could observe, on the command wire or on a stream's channel, and everything the engine
+ * does, lands on one timeline, so a test can say what happened before what.
+ */
+import { createQueue, ensure, resource, run, sleep } from 'effection';
+import type { Operation, Subscription } from 'effection';
+import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
+import type { LiveChannels } from '@lloyal-labs/binding/node';
+import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
+import type { CommandGroup, LiveTranscript, Speech, SpeechEdge, Transcriber } from '@lloyal-labs/rig';
+import { useLiveCommands } from '../src/commands';
+import type { LiveCommandsOptions } from '../src/commands';
+
+export type Plan = readonly number[] | 'endless' | Error;
+
+/** A speech service that makes the chunks a text is scripted to, one per turn of the event loop, and records when
+ *  it is handed an utterance and when it has let go of it. Letting go takes a turn, as a native call does. */
+export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {}): Speech {
+  return {
+    sampleRate: 24_000,
+    speak: (text) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
+      timeline.push(`engine starts "${text}"`);
+      yield* ensure(function* () {
+        yield* sleep(0);
+        timeline.push(`engine lets go of "${text}"`);
+      });
+      const plan = script[text] ?? [2];
+      let made = 0;
+      let samples = 0;
+      yield* provide({
+        *next() {
+          yield* sleep(0);
+          if (plan instanceof Error) throw plan;
+          if (plan !== 'endless' && made === plan.length) return { done: true, value: { samples } };
+          const size = plan === 'endless' ? 1 : plan[made]!;
+          made += 1;
+          samples += size;
+          return { done: false, value: new Float32Array(size).fill(made) };
+        },
+      });
+    }),
+  };
+}
+
+/** The engine's end of one stream's channel, as the shell hands it over; the test speaks as the view. */
+export function channelToView(timeline: unknown[]) {
+  const listeners = new Set<(message: unknown) => void>();
+  const closers = new Set<() => void>();
+  let closed = false;
+  const gone = (): void => {
+    if (closed) return;
+    closed = true;
+    for (const closer of [...closers]) closer();
+  };
+  const channel: EngineChannel = {
+    send(message) { if (!closed) timeline.push(message); },
+    onMessage(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    onClose(listener) {
+      if (closed) { listener(); return () => {}; }
+      closers.add(listener);
+      return () => closers.delete(listener);
+    },
+    close() { timeline.push('the engine closes the channel'); gone(); },
+  };
+  return {
+    channel,
+    say: (message: unknown): void => { for (const listener of [...listeners]) listener(message); },
+    leave: gone,
+    get closed() { return closed; },
+  };
+}
+
+export interface Session {
+  timeline: unknown[];
+  group: CommandGroup<LiveCommand>;
+  /** The shell handing the engine a channel for an address. */
+  hand(stream: string): ReturnType<typeof channelToView>;
+  /** Open a stream and answer its address. */
+  open(requestId?: string): Operation<string>;
+  /** Wait until the timeline shows something. */
+  until(seen: (shown: string[]) => boolean): Operation<void>;
+}
+
+/** The timeline as lines a test can read: samples as where they sit on their track and how many there are. */
+export function shown(timeline: unknown[]): string[] {
+  return timeline.map((entry) => {
+    if (typeof entry === 'string') return entry;
+    const event = entry as { type: string; startSample?: number; pcm?: Float32Array };
+    return event.type === 'audio' ? `audio ${event.startSample}+${event.pcm!.length}` : JSON.stringify(entry);
+  });
+}
+
+/** One session of a harness with the live group in it, answering what had happened when its body returned: the
+ *  session ending is a further event, read off `timeline` by the test that is about it. `shell: false` is a
+ *  process no shell can hand a port. */
+export async function session(
+  setup: {
+    speech?: Plan | Record<string, Plan> | false;
+    shell?: boolean;
+    /** A transcriber bound beside the speech, or none. */
+    transcription?: Transcriber;
+    /** What the harness passes the live group beyond its wire. */
+    options?: Omit<LiveCommandsOptions, 'wire'>;
+  },
+  body: (s: Session) => Operation<void>,
+): Promise<string[]> {
+  const timeline: unknown[] = [];
+  let lines: string[] = [];
+  let listener: ((stream: string, channel: EngineChannel) => void) | undefined;
+  const channels: LiveChannels = { onChannel(l) { listener = l; return () => { listener = undefined; }; } };
+  await run(function* () {
+    yield* Services.set({
+      ...(setup.speech !== false ? { speech: fakeSpeech(timeline, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
+      ...(setup.transcription ? { transcription: setup.transcription } : {}),
+    });
+    // The boot says where this session's stream channels arrive; a placement that can carry none says nothing.
+    if (setup.shell !== false) yield* LiveChannelsCtx.set(channels);
+    const group = yield* useLiveCommands({
+      wire: { *send(event) { timeline.push(event); } },
+      ...setup.options,
+    });
+    yield* body({
+      timeline,
+      group,
+      hand(stream) {
+        const view = channelToView(timeline);
+        listener?.(stream, view.channel);
+        return view;
+      },
+      *open(requestId = 'open-1') {
+        yield* group.handlers['live:open']!({ type: 'live:open', requestId });
+        const opened = timeline.find((e): e is { type: 'live:opened'; requestId: string; stream: string } =>
+          typeof e === 'object' && e !== null && (e as { type?: unknown }).type === 'live:opened' && (e as { requestId?: unknown }).requestId === requestId);
+        if (!opened) throw new Error(`no live:opened for ${requestId}`);
+        return opened.stream;
+      },
+      *until(seen) {
+        for (let turns = 0; turns < 500; turns += 1) {
+          if (seen(shown(timeline))) return;
+          yield* sleep(1);
+        }
+        throw new Error(`never seen; the timeline was:\n${shown(timeline).join('\n')}`);
+      },
+    });
+    lines = shown(timeline);
+  });
+  return lines;
+}
+
+export const has = (needle: string) => (lines: string[]): boolean => lines.some((line) => line.includes(needle));
+export const TRACK = '{"type":"track","track":"agent","participant":"agent","sampleRate":24000}';
+
+
+/** How a fake transcriber reads a stretch of a track. */
+export type Reads = (startSample: number, endSample: number) => string;
+
+/**
+ * A transcriber that listens. It calls a piece of sound speech when its first sample is not zero and places each
+ * edge where that piece began, so a test says where speech is by what it hands over. A reading takes a turn of the
+ * event loop, as a native call does, and is recorded on the timeline.
+ */
+export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`): Transcriber {
+  return {
+    limits: { maxBytes: 1, maxDurationSeconds: 1, maxChannels: 1, maxSampleRate: 16_000 },
+    bias: 'decode',
+    transcribe: () => { throw new Error('not a recording'); },
+    live: {
+     sampleRate: 16_000,
+     listen: (bias) => resource<LiveTranscript>(function* (provide) {
+      timeline.push(`listening${bias?.terms?.length ? ` for ${bias.terms.join(', ')}` : ''}`);
+      const edges = createQueue<SpeechEdge, void>();
+      let heard = 0;
+      let speaking = false;
+      yield* ensure(() => { edges.close(); });
+      yield* provide({
+        hear(samples) {
+          const now = samples[0] !== 0;
+          if (now !== speaking) {
+            speaking = now;
+            edges.add(now ? { speaking: true, startSample: heard } : { speaking: false, endSample: heard });
+          }
+          heard += samples.length;
+        },
+        edges,
+        *read(startSample, endSample) {
+          timeline.push(`reads ${startSample}..${endSample}`);
+          yield* sleep(0);
+          return { text: reads(startSample, endSample), language: 'en' };
+        },
+      });
+     }),
+    },
+  };
+}
+
+/** A tenth of a second of sound at 16 kHz that the fake transcriber calls speech, and one it calls quiet. */
+export const spoken = (): Float32Array => new Float32Array(1600).fill(1);
+export const quiet = (): Float32Array => new Float32Array(1600);

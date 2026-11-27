@@ -27,22 +27,17 @@ import type { attachmentSettings, ConfigOf } from './config';
 import { Services } from './services';
 import type { ServiceMap } from './services';
 import type { CommandGroup } from './serve-commands';
-import type { Transcription, TranscriptBias } from './transcription';
+import type { Transcription, TranscriptionPolicy } from './transcription';
 
 /** The harness's video block, as its config hands it over: absent keys, or no block, take rig's defaults. */
 export type VideoSettings = { attachments?: { video?: Partial<NonNullable<ConfigOf<typeof attachmentSettings>['attachments']['video']>> } };
 
-export interface VideoCommandsOptions {
+/** A clip's soundtrack is transcribed under the harness's transcription policy: its bias is read once when a clip
+ *  is composed, and its correction is applied to each transcribed window before the transcript is written. */
+export interface VideoCommandsOptions extends TranscriptionPolicy {
   wire: { send(event: VideoEvent): Operation<void> };
   /** The harness's config, read each time a video is described or composed. */
   config?: () => VideoSettings;
-  /** The words that matter for this clip's soundtrack, read once when a clip is composed. It reads the app's own
-   *  lexicon, so dictionary words never cross the wire. Absent, the soundtrack is transcribed unbiased. */
-  bias?: () => TranscriptBias | undefined;
-  /** The app's own correction of each transcribed window, applied before the transcript is written. It runs on the
-   *  ASR's word and returns what the clip records, so a dictionary's replacement never has to be replayed on read.
-   *  Absent, the ASR's word is what lands. */
-  transcript?: (segment: Transcription) => Operation<Transcription>;
 }
 
 /** The policy a video is sampled and composed under now: the harness's video block over rig's defaults, and

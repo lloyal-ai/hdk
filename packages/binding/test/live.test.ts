@@ -213,6 +213,26 @@ describe('what a view may send on a stream', () => {
     expect(isLiveStreamCommand({ type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: 0 })).toBe(true);
   });
 
+  it('is also the sound of the view\'s own track: announced with whose it is and its rate, then its samples by position', () => {
+    expect(isLiveStreamCommand({ type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'audio', track: 'mic', startSample: 0, pcm: new Float32Array(4) })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'audio', track: 'mic', startSample: 6400, pcm: new Float32Array(0) })).toBe(true);
+    for (const other of [
+      { type: 'track', track: 'mic', participant: 'you' },
+      { type: 'track', track: 'mic', participant: 'you', sampleRate: 0 },
+      { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000.5 },
+      { type: 'track', track: '', participant: 'you', sampleRate: 16_000 },
+      { type: 'track', track: 'a track', participant: 'you', sampleRate: 16_000 },
+      { type: 'track', track: 'mic', sampleRate: 16_000 },
+      { type: 'audio', track: 'mic', startSample: -1, pcm: new Float32Array(4) },
+      { type: 'audio', track: 'mic', startSample: 1.5, pcm: new Float32Array(4) },
+      { type: 'audio', track: 'mic', startSample: 0, pcm: [0, 0, 0, 0] },
+      { type: 'audio', startSample: 0, pcm: new Float32Array(4) },
+    ]) {
+      expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
+    }
+  });
+
   it('is nothing else: no request, nothing to say, no such verb, not a message', () => {
     for (const other of [
       { type: 'speak', text: 'hello' },

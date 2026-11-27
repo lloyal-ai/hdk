@@ -57,7 +57,8 @@ interface Reader {
   stop(): void;
 }
 
-type Heard = { [K in LiveStreamEvent['type']]: (event: Extract<LiveStreamEvent, { type: K }>) => void };
+/** What a reader acts on, of everything a stream may say: the agent's track and the endings of what it asked for. */
+type Heard = { [K in LiveStreamEvent['type']]?: (event: Extract<LiveStreamEvent, { type: K }>) => void };
 
 function readerOver(live: LiveStore): Reader {
   const state = cell<State>(IDLE);
@@ -140,7 +141,7 @@ function readerOver(live: LiveStore): Reader {
       attached += 1;
       if (attached === 1) {
         const leaveStream = live.attach();
-        const deaf = live.onMessage((event) => (heard[event.type] as (event: LiveStreamEvent) => void)(event));
+        const deaf = live.onMessage((event) => (heard[event.type] as ((event: LiveStreamEvent) => void) | undefined)?.(event));
         const unended = live.onEnded(streamEnded);
         leave = () => {
           // The engine is told before the stream is let go, which is what closes it when this was its last user.
