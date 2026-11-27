@@ -186,6 +186,15 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 109_094_083,
   },
   {
+    id: 'pocket-tts-2026-10-int8', role: 'speech', label: 'Pocket TTS · October 2026 · int8',
+    // Our own export of Kyutai's later English weights, which read years and sentence-final numbers the earlier ones
+    // misread. Packed as the entry above is: Alba MacKenna's voice and the CC BY 4.0 licence inside one `.tar.gz`.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/pocket-tts-2026-10-int8-b4046093.tar.gz'],
+    sha256: 'b40460933030cff6da31ac19a8843f3d937d85c682c34cdcf395edb6776cd261',
+    sizeBytes: 99_967_058,
+  },
+  {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
       'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/Qwen3-ASR-0.6B-Q8_0.gguf',
