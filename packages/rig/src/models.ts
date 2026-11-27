@@ -177,6 +177,14 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 473_136_265,
   },
   {
+    id: 'silero-vad', role: 'transcription.detector', label: 'Silero VAD · v4',
+    // Our repack: the detector as sherpa-onnx distributes it (16 kHz), with the MIT licence it is shared under.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/silero-vad-fda1d14d.tar.gz'],
+    sha256: 'fda1d14dcf77c945e746a0a24abc2be4f9d8ee459fa0b6f6fe0b00107551de17',
+    sizeBytes: 510_061,
+  },
+  {
     id: 'pocket-tts-int8', role: 'speech', label: 'Pocket TTS · int8',
     // Our repack: Kyutai's weights as sherpa-onnx distributes them, with the voice the model speaks in (Alba MacKenna,
     // "casual") and the licence both are shared under, CC BY 4.0, as one `.tar.gz` whose manifest names every file.

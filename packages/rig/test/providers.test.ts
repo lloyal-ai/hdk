@@ -68,10 +68,15 @@ describe('the provider table', () => {
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 8192, maxTokens: 1024 })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { id: 'pair' } })).toMatch(/model\.transcription\.projector\.id/);
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { path: './p.gguf' } })).toMatch(/model\.transcription\.projector\.path/);
+    // The same for a detector of speech: only a runtime that listens live reads one.
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', detector: { id: 'silero-vad' } })).toMatch(/does not listen live.*model\.transcription\.detector\.id.*runner: sherpa/);
+    expect(runtimes.llamacpp?.refuse?.({ id: 'd', detector: { path: './d.tar.gz' } })).toMatch(/does not listen live.*model\.transcription\.detector\.path/);
+    expect(runtimes.sherpa?.refuse?.({ id: 'p', detector: { id: 'silero-vad' } })).toBeUndefined();
     // A catalog id is read: it resolves a `.cact` into its own slot (models.ts), so it is not refused.
     expect(runtimes.cactus?.refuse?.({ id: 'whistle' })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
-    expect(runtimes.llamacpp?.refuse).toBeUndefined();
+    // llama.cpp reads a projector, so it refuses nothing about one.
+    expect(runtimes.llamacpp?.refuse?.({ id: 'd', projector: { id: 'pair' } })).toBeUndefined();
     // A runtime the project does not ship says what this machine needs; one that ships says nothing.
     expect(runtimes.cactus?.needs?.({ env: {} })).toMatch(/LLOYAL_CACTUS_BIN/);
     // The sherpa addon is a peer too, and its override names what a gate could not find.

@@ -1,4 +1,4 @@
-import type { Operation } from 'effection';
+import type { Operation, Subscription } from 'effection';
 import type { Attachment, AudioAdmission } from '@lloyal-labs/media';
 import type { BiasMechanism, Transcription, TranscriptBias } from '@lloyal-labs/binding';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias } from '@lloyal-labs/binding';
@@ -9,6 +9,38 @@ export interface Transcriber {
    *  will and will not affect. */
   readonly bias: BiasMechanism;
   transcribe(audio: Attachment, bias?: TranscriptBias): Operation<Transcription>;
+  /** Listen to one track of live sound, for as long as the caller's scope lives. Present only on a transcriber
+   *  that can: one whose runtime has a detector of speech bound beside its model. */
+  live?(bias?: TranscriptBias): Operation<LiveTranscript>;
+}
+
+/** Where speech starts or stops on a track of live sound. A position is a count of samples from the first heard. */
+export type SpeechEdge =
+  | { readonly speaking: true; readonly startSample: number }
+  | { readonly speaking: false; readonly endSample: number };
+
+/** The words read from a stretch of live sound: what any transcription says was heard, without a recording's
+ *  record. */
+export type LiveReading = Pick<Transcription, 'text' | 'language'>;
+
+/**
+ * A transcriber listening to one track of live sound.
+ *
+ * It says where speech is and reads any stretch it is asked to; it decides nothing about when to read. How often
+ * what is being said is read again, and how long a silence ends it, are the listener's to choose, so a stretch may
+ * be read many times as it grows. Readings are made one at a time, in the order asked, on the recogniser every
+ * other transcription uses.
+ */
+export interface LiveTranscript {
+  /** The rate its sound is heard at. A caller hands it sound at this rate. */
+  readonly sampleRate: number;
+  /** Hear more of the track. */
+  hear(samples: Float32Array): void;
+  /** Where speech starts and stops, as it is found. */
+  readonly edges: Subscription<SpeechEdge, void>;
+  /** The words between two positions on the track. Only the recent past is held; a stretch that began before it is
+   *  read from where the held sound starts. */
+  read(startSample: number, endSample: number): Operation<LiveReading>;
 }
 
 /** Parse only complete output; callers must separately establish that generation reached a stop token. */

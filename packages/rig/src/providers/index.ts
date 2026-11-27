@@ -55,6 +55,8 @@ export interface Runtime<K extends Service> {
   companion?: {
     role: Exclude<ModelRole, 'llm' | Service>;
     name: string;
+    /** The archive the companion is; `gguf` when it does not say. */
+    archive?: ArchiveFormat;
     select(block: ModelBlock<K>): ModelSpec | undefined;
   };
   /** Bind the artifact — the model file in the service's slot — as the instance `service(name)` answers. A
@@ -79,25 +81,31 @@ export interface Runtime<K extends Service> {
   needs?(of: { env: NodeJS.ProcessEnv }): string | undefined;
 }
 
+/** The files a transcription block may name beside its model, and what a runtime that never reads one says. */
+const COMPANIONS = {
+  projector: { unread: 'this engine pairs no projector', runner: 'llamacpp' },
+  detector: { unread: 'this engine does not listen live', runner: 'sherpa' },
+} as const;
+
 /**
- * Why a block cannot bind a runtime that decodes its own model and pairs no companion file: a projector key would fetch
- * a second file nothing reads. Refusal is about acquisition, so tuning keys are left alone — the schema fills them into
- * every block, and the engine reports what it used in `provenance`.
+ * Why a block cannot bind a runtime that never reads a companion the block names: the key would fetch a second file
+ * nothing reads. Refusal is about acquisition, so tuning keys are left alone — the schema fills them into every
+ * block, and the engine reports what it used in `provenance`.
  */
-const noProjector = (block: ModelBlock<'transcription'>): string | undefined => {
-  const ignored = ([
-    ['projector.id', block.projector?.id],
-    ['projector.path', block.projector?.path],
-  ] as const)
-    .filter(([, value]) => value !== undefined)
-    .map(([key]) => `model.transcription.${key}`);
-  return ignored.length === 0
-    ? undefined
-    : `this engine pairs no projector, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} nothing reads; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: llamacpp`;
+const unread = (...kinds: readonly (keyof typeof COMPANIONS)[]) => (block: ModelBlock<'transcription'>): string | undefined => {
+  for (const kind of kinds) {
+    const ignored = (['id', 'path'] as const).filter(key => block[kind]?.[key] !== undefined).map(key => `model.transcription.${kind}.${key}`);
+    if (ignored.length === 0) continue;
+    return `${COMPANIONS[kind].unread}, so ${ignored.join(', ')} would fetch ${ignored.length > 1 ? 'files' : 'a file'} nothing reads; remove ${ignored.length > 1 ? 'them' : 'it'}, or set model.transcription.runner: ${COMPANIONS[kind].runner}`;
+  }
+  return undefined;
 };
 
-/** How a block is bound: a runtime with every field answered. */
-export type EffectiveRuntime<K extends Service> = Runtime<K> & { archive: ArchiveFormat };
+/** How a block is bound: a runtime with every field answered, its companion's archive included. */
+export type EffectiveRuntime<K extends Service> = Omit<Runtime<K>, 'companion'> & {
+  archive: ArchiveFormat;
+  companion?: NonNullable<Runtime<K>['companion']> & { archive: ArchiveFormat };
+};
 
 /** How a block is bound, in one value. A row holds a table; a block names an entry with
  *  `model.<name>.runner`, and a row with a single entry needs no such key. Every walk reads a binding through
@@ -111,7 +119,8 @@ export function runtimeOf<K extends Service>(name: K, block: ModelBlock<K>): Eff
   if (runtime === undefined) {
     throw new Error(`unknown runner "${String(key)}" for model.${name}; one of ${Object.keys(table).join(', ')}`);
   }
-  return { ...runtime, archive: runtime.archive ?? 'gguf' };
+  const { companion, ...rest } = runtime;
+  return { ...rest, archive: runtime.archive ?? 'gguf', ...(companion ? { companion: { ...companion, archive: companion.archive ?? 'gguf' } } : {}) };
 }
 
 export const providers: { [K in Service]: ProviderRow<K> } = {
@@ -126,6 +135,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
           select: block => pairedProjector('transcription', block)
             ?? fail('set model.transcription.projector.id or model.transcription.projector.path; no audio projector follows from this decoder'),
         },
+        refuse: unread('detector'),
         bind: (artifact, block, projector) => {
           if (!projector) throw new Error('transcription requires its audio projector');
           return createTranscriber(artifact, projector, block);
@@ -137,8 +147,14 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
       sherpa: {
         archive: 'bundle',
         needs: sherpaNeeds,
-        refuse: noProjector,
-        bind: (artifact, block, _companion, env) => createSherpaTranscriber(artifact, block, { env }),
+        refuse: unread('projector'),
+        // Listening live means knowing where speech is, whichever model transcribes it. The detector is the
+        // runtime's, so a block that names none still gets the catalog's.
+        companion: {
+          role: 'transcription.detector', name: 'speech detector', archive: 'bundle',
+          select: block => (block.detector?.path ? { path: block.detector.path } : { id: block.detector?.id ?? 'silero-vad' }),
+        },
+        bind: (artifact, block, detector, env) => createSherpaTranscriber(artifact, block, { env }, detector),
       },
       // The engine opens its own archive and decodes with its own ladder: no projector to pair, and the tuning
       // that would speak to one is refused rather than dropped.
@@ -146,7 +162,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         archive: 'cact',
         needs: cactusNeeds,
         bind: (artifact, block, _companion, env) => createCactusTranscriber(artifact, block, env),
-        refuse: noProjector,
+        refuse: unread('projector', 'detector'),
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
   },

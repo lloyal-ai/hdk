@@ -64,8 +64,7 @@ export function serviceRequirements<K extends Service>(name: K, model: ModelFami
   const companion = runtimeOf(name, selectedBlock(name, model)).companion;
   return companion ? [primary, {
     role: companion.role, name: companion.name,
-    // The companion's archive is asked the same way, so the rule that a companion is GGUF lives only in `archiveFor`.
-    format: archiveFor(model, companion.role),
+    format: companion.archive,
     select: family => companion.select(selectedBlock(name, family)),
   }] : [primary];
 }
@@ -109,9 +108,10 @@ export function machineNeeds(model: ModelFamily, env: NodeJS.ProcessEnv): string
   });
 }
 
-/** Which archive a role opens: what the runtime its service's block chooses declares, and GGUF for a companion
- *  file, which no runtime has ever varied. The walk asks this, so it never names an engine. */
-export function archiveFor(model: ModelFamily, role: ModelRole): ArchiveFormat {
+/** Which archive a service's model is: what the runtime its block chooses declares. The reasoning model is GGUF. A
+ *  companion's archive is its runtime's to say, and {@link runtimeOf} answers it. The walk asks this, so it never
+ *  names an engine. */
+export function archiveFor(model: ModelFamily, role: Service | 'llm'): ArchiveFormat {
   const named = SERVICES.find(service => service === role);
   return named === undefined ? 'gguf' : runtimeOf(named, selectedBlock(named, model)).archive;
 }

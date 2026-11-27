@@ -228,6 +228,8 @@ export const modelSettings = defineConfig({
   'model.transcription.path': { yml: 'model.transcription.path', path: true, applies: 'reload', describe: 'A local transcription decoder; outranks the catalog id.' },
   'model.transcription.projector.id': { yml: 'model.transcription.projector.id', applies: 'reload', describe: 'The audio projector; otherwise paired from the transcription decoder in the catalog.' },
   'model.transcription.projector.path': { yml: 'model.transcription.projector.path', path: true, applies: 'reload', describe: 'A local audio projector; outranks its catalog id.' },
+  'model.transcription.detector.id': { yml: 'model.transcription.detector.id', applies: 'reload', describe: 'The catalog id of the detector that finds speech in live sound; unset, the one a runtime that listens live pairs by itself.' },
+  'model.transcription.detector.path': { yml: 'model.transcription.detector.path', path: true, applies: 'reload', describe: 'A local bundle of a speech detector; outranks its catalog id.' },
   'model.transcription.context': { yml: 'model.transcription.context', integer: true, default: 4096, applies: 'boot', describe: 'The context budget shared by one transcription and its generated text.' },
   'model.transcription.maxTokens': { yml: 'model.transcription.maxTokens', integer: true, default: 512, applies: 'boot', describe: 'The output token ceiling; an unfinished transcript is refused.' },
   'model.transcription.maxBytes': { yml: 'model.transcription.maxBytes', integer: true, default: DEFAULT_AUDIO_ADMISSION.maxBytes, applies: 'boot', describe: 'The largest encoded recording admitted for transcription.' },

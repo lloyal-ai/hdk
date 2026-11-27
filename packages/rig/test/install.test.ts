@@ -104,6 +104,27 @@ describe('a bundle model plans like any other', () => {
   });
 });
 
+describe('a runtime that listens live pairs the detector of speech with its model', () => {
+  const stepsOf = (transcription: Record<string, unknown>) =>
+    planInstall({ transcription } as never, { lenient: true }).filter(s => s.role?.startsWith('transcription')).map(s => [s.role, s.spec, s.slot]);
+
+  it('the sherpa runtime fetches the catalog\'s detector as a bundle in a slot of its own, whatever model transcribes', () => {
+    expect(stepsOf({ runner: 'sherpa', id: 'parakeet-tdt-0.6b-v2-int8' })).toEqual([
+      ['transcription', { id: 'parakeet-tdt-0.6b-v2-int8' }, 'models/transcription/parakeet-tdt-0.6b-v2-int8.tar.gz'],
+      ['transcription.detector', { id: 'silero-vad' }, 'models/transcription.detector/silero-vad.tar.gz'],
+    ]);
+  });
+
+  it('a block may name its own detector, by id or by a file of its own', () => {
+    expect(stepsOf({ runner: 'sherpa', id: 'parakeet-tdt-0.6b-v2-int8', detector: { path: './my-detector.tar.gz' } })[1])
+      .toEqual(['transcription.detector', { path: './my-detector.tar.gz' }, './my-detector.tar.gz']);
+  });
+
+  it('a runtime that does not listen live fetches none', () => {
+    expect(stepsOf({ runner: 'cactus', path: '/w.cact' }).map(([role]) => role)).toEqual(['transcription']);
+  });
+});
+
 describe('planInstall: the steps, from the model family alone', () => {
   it('the machine, the model, then every configured service in the table\'s order — each with its spec, derived where the block names none', () => {
     const steps = planInstall({ llm: { id: 'qwen3.5-4b' }, vision: {}, reranker: { id: 'r', context: 16384 } });

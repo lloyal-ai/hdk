@@ -31,25 +31,29 @@ import { z } from 'zod';
 import { extract as untar } from 'tar-stream';
 import { isStop, stopped } from './stops';
 import { stage } from './partials';
-import type { Service } from './services';
+import type { ModelRole } from './models';
+
+/** What a bundle may serve: a service, or the file a service's runtime pairs with its model. */
+type Served = Exclude<ModelRole, 'llm'>;
 
 /**
  * What each family is: the service it serves and the files it is made of. The reader of `family`, and the reason a
  * bundle must say which it is. A transducer without a joiner and a whisper with one are both wrong, and saying so
  * here is better than an engine failing to load a directory that looked complete. A speech bundle carries the voice
  * it speaks in and the licence that voice and its weights are shared under, so neither is fetched or lost apart
- * from the model.
+ * from the model. What a family serves is a service, or the file a service's runtime pairs with its model.
  */
 const FAMILIES = {
   transducer: { serves: 'transcription', files: ['encoder', 'decoder', 'joiner', 'tokens', 'bpeVocab'] },
   whisper: { serves: 'transcription', files: ['encoder', 'decoder', 'tokens'] },
   pocket: { serves: 'speech', files: ['lmFlow', 'lmMain', 'encoder', 'decoder', 'textConditioner', 'vocabJson', 'tokenScoresJson', 'voice', 'licence'] },
-} as const satisfies Record<string, { serves: Service; files: readonly string[] }>;
+  silero: { serves: 'transcription.detector', files: ['model', 'licence'] },
+} as const satisfies Record<string, { serves: Served; files: readonly string[] }>;
 
 /** A family a bundle may say it is. */
 export type Family = keyof typeof FAMILIES;
-/** The families that serve one service: what its provider states a configuration for. */
-export type FamilyServing<S extends Service> = { [F in Family]: (typeof FAMILIES)[F]['serves'] extends S ? F : never }[Family];
+/** The families that serve one thing: what its reader states a configuration for. */
+export type FamilyServing<S extends Served> = { [F in Family]: (typeof FAMILIES)[F]['serves'] extends S ? F : never }[Family];
 
 /** What an archive says about itself. */
 const ManifestSchema = z.object({
@@ -144,9 +148,9 @@ function seenMarker(dir: string): string | null {
   }
 }
 
-/** What a materialised directory claims to be, or nothing when it is not one. A provider asks this, naming the
- *  service it binds, to learn which flags its engine takes and which files it must hand over. */
-export function readManifest<S extends Service>(dir: string, service: S): (Manifest & { family: FamilyServing<S> }) | null {
+/** What a materialised directory claims to be, or nothing when it is not one. A provider asks this, naming what
+ *  the bundle must serve, to learn which flags its engine takes and which files it must hand over. */
+export function readManifest<S extends Served>(dir: string, service: S): (Manifest & { family: FamilyServing<S> }) | null {
   let text: string;
   try {
     text = readFileSync(resolve(dir, MANIFEST_FILE), 'utf8');
@@ -158,7 +162,7 @@ export function readManifest<S extends Service>(dir: string, service: S): (Manif
   const manifest = ManifestSchema.parse(JSON.parse(text));
   checkFamily(manifest);
   // A bundle of another service's family is whole and still not this provider's to load.
-  const serves: Service = FAMILIES[manifest.family].serves;
+  const serves: Served = FAMILIES[manifest.family].serves;
   if (serves !== service) throw new Error(`a ${manifest.family} bundle serves ${serves}, not ${service}`);
   return manifest as Manifest & { family: FamilyServing<S> };
 }
