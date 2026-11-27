@@ -49,9 +49,10 @@ export interface ProviderRow<K extends Service> {
 /** One way to bind a service, as a row declares it: what it pairs, how it reaches the run, what it refuses, which
  *  archive it opens, and which model it takes when the block names none. */
 export interface Runtime<K extends Service> {
-  /** The companion file this runtime pairs, if any. `select` answers nothing when the model chosen has no
-   *  projector, and refuses when it needs one that nothing names. */
-  projector?: {
+  /** The companion file this runtime pairs, if any: a second file, fetched and verified in its own slot, that the
+   *  runtime needs beside its model (a decoder's projector, say). `select` answers nothing when the model chosen
+   *  has none, and refuses when it needs one that nothing names. */
+  companion?: {
     role: Exclude<ModelRole, 'llm' | Service>;
     name: string;
     select(block: ModelBlock<K>): ModelSpec | undefined;
@@ -60,7 +61,7 @@ export interface Runtime<K extends Service> {
    *  `resource()`: the instance lives as long as the scope that bound it. The environment arrives here for the
    *  same reason {@link needs} takes it: an engine that is not shipped is located from the machine the boot is
    *  running on, and the gate that judged it must be judging the same one. */
-  bind?(artifact: string, block: ModelBlock<K>, projector?: string, env?: NodeJS.ProcessEnv): Operation<ServiceMap[K]>;
+  bind?(artifact: string, block: ModelBlock<K>, companion?: string, env?: NodeJS.ProcessEnv): Operation<ServiceMap[K]>;
   /** Why a block cannot be bound, said at plan time, before a byte is fetched or the trunk loads: a tuning the row
    *  needs that neither the block nor the catalog says. Nothing to say: `undefined`. */
   refuse?(block: ModelBlock<K>): string | undefined;
@@ -120,7 +121,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
     runtimes: {
       // A decoder needs its projector, and a file answers that, so the step refuses rather than the row.
       llamacpp: {
-        projector: {
+        companion: {
           role: 'transcription.projector', name: 'audio projector',
           select: block => pairedProjector('transcription', block)
             ?? fail('set model.transcription.projector.id or model.transcription.projector.path; no audio projector follows from this decoder'),
@@ -137,14 +138,14 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         archive: 'bundle',
         needs: sherpaNeeds,
         refuse: noProjector,
-        bind: (artifact, block, _projector, env) => createSherpaTranscriber(artifact, block, { env }),
+        bind: (artifact, block, _companion, env) => createSherpaTranscriber(artifact, block, { env }),
       },
       // The engine opens its own archive and decodes with its own ladder: no projector to pair, and the tuning
       // that would speak to one is refused rather than dropped.
       cactus: {
         archive: 'cact',
         needs: cactusNeeds,
-        bind: (artifact, block, _projector, env) => createCactusTranscriber(artifact, block, env),
+        bind: (artifact, block, _companion, env) => createCactusTranscriber(artifact, block, env),
         refuse: noProjector,
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
@@ -156,7 +157,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
       sherpa: {
         archive: 'bundle',
         needs: sherpaNeeds,
-        bind: (artifact, block, _projector, env) => createSherpaSpeech(artifact, block, { env }),
+        bind: (artifact, block, _companion, env) => createSherpaSpeech(artifact, block, { env }),
       },
     },
   },
@@ -190,7 +191,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
       llamacpp: {
         // One space for text, images, video and sound, so what a harness saw and what it heard are searched alike.
         derive: () => ({ id: 'embeddinggemma-2-q8' }),
-        projector: { role: 'embedding.projector', name: 'embedding projector', select: block => pairedProjector('embedding', block) },
+        companion: { role: 'embedding.projector', name: 'embedding projector', select: block => pairedProjector('embedding', block) },
         refuse: (block) => {
           const binding = embeddingBinding(block);
           return 'refused' in binding ? binding.refused : undefined;
@@ -224,7 +225,7 @@ function pairedProjector(service: 'transcription' | 'embedding', block: { id?: s
   const paired = cataloged?.projector;
   if (explicit?.id) {
     if (!catalogEntry(`${service}.projector`, explicit.id) || (cataloged && paired !== explicit.id)) {
-      fail(`model.${service}.projector.id does not name a compatible ${runtimeOf(service, block).projector?.name ?? `${service} projector`}; use a matching catalog pair or explicit local paths`);
+      fail(`model.${service}.projector.id does not name a compatible ${runtimeOf(service, block).companion?.name ?? `${service} projector`}; use a matching catalog pair or explicit local paths`);
     }
     return { id: explicit.id };
   }

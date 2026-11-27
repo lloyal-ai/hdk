@@ -56,12 +56,12 @@ describe('the provider table', () => {
       runtimes: Record<string, {
         refuse?: (block: Record<string, unknown>) => string | undefined;
         needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined;
-        archive?: string; projector?: unknown;
+        archive?: string; companion?: unknown;
       }>;
     }).runtimes;
     expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp', 'sherpa']);
     expect(runtimes.cactus?.archive).toBe('cact');
-    expect(runtimes.llamacpp?.projector).toBeDefined();
+    expect(runtimes.llamacpp?.companion).toBeDefined();
     // Refusal is about acquisition: a projector or a catalog id would fetch a file the engine never reads. Every
     // block carries the schema's tuning defaults, so those are not a signal of intent and are not refused.
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 4096, maxTokens: 512 })).toBeUndefined();
@@ -83,11 +83,11 @@ describe('the provider table', () => {
 
   it('the speech row has one runtime, sherpa over a bundle, which says what this machine needs', () => {
     const runtimes = (providers.speech as unknown as {
-      runtimes: Record<string, { archive?: string; projector?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+      runtimes: Record<string, { archive?: string; companion?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
     }).runtimes;
     expect(Object.keys(runtimes)).toEqual(['sherpa']);
     expect(runtimes.sherpa?.archive).toBe('bundle');
-    expect(runtimes.sherpa?.projector).toBeUndefined();
+    expect(runtimes.sherpa?.companion).toBeUndefined();
     expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
       .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
     // One runtime, so no key chooses among them.

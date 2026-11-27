@@ -45,8 +45,8 @@ export interface ProvisionOpts {
 /** The artifact each resolved service binds from: the model file in its slot. */
 export type ServiceArtifacts = Partial<Record<Exclude<ModelRole, 'llm'>, string>>;
 
-/** Each independently verified file a service needs, including a companion projector when declared. `select`
- *  answers nothing for a projector the model chosen does not have. */
+/** Each independently verified file a service needs, including its runtime's companion when one is declared.
+ *  `select` answers nothing for a companion the model chosen does not have. */
 export interface ServiceRequirement {
   role: Exclude<ModelRole, 'llm'>;
   name: string;
@@ -61,12 +61,12 @@ export function serviceRequirements<K extends Service>(name: K, model: ModelFami
   const primary: ServiceRequirement = { role: name, name: row.name, format, select: family => specOf(name, family) };
   // The runtime a block chooses decides whether a companion file exists at all: the Cactus engine decodes its
   // own archive, so a block naming it asks for one file, not two.
-  const projector = runtimeOf(name, selectedBlock(name, model)).projector;
-  return projector ? [primary, {
-    role: projector.role, name: projector.name,
+  const companion = runtimeOf(name, selectedBlock(name, model)).companion;
+  return companion ? [primary, {
+    role: companion.role, name: companion.name,
     // The companion's archive is asked the same way, so the rule that a companion is GGUF lives only in `archiveFor`.
-    format: archiveFor(model, projector.role),
-    select: family => projector.select(selectedBlock(name, family)),
+    format: archiveFor(model, companion.role),
+    select: family => companion.select(selectedBlock(name, family)),
   }] : [primary];
 }
 
@@ -176,7 +176,7 @@ function* bindRow<K extends Service>(bound: Partial<ServiceMap>, name: K, artifa
   const block = selectedBlock(name, model);
   const runtime = runtimeOf(name, block);
   bound[name] = runtime.bind
-    ? yield* runtime.bind(artifact, block, runtime.projector ? artifacts[runtime.projector.role] : undefined, env)
+    ? yield* runtime.bind(artifact, block, runtime.companion ? artifacts[runtime.companion.role] : undefined, env)
     : ({ artifact } as ServiceMap[K]);
 }
 
