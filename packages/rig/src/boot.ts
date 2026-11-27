@@ -30,14 +30,15 @@ import { WebSocketServer } from 'ws';
 import type { SessionContext } from '@lloyal-labs/sdk';
 import { Ingress, NSeqMax } from '@lloyal-labs/lloyal-agents';
 import type { AbilityFactory } from './ability-types';
-import { createBus } from '@lloyal-labs/binding';
+import { createBus, readLiveSocketPath } from '@lloyal-labs/binding';
 import type { EventBus } from '@lloyal-labs/binding';
-import { ipc, ndjson } from '@lloyal-labs/binding/node';
+import { ipc, ndjson, tryLiveChannels } from '@lloyal-labs/binding/node';
 import type { Binding } from '@lloyal-labs/binding/node';
 import { createContentIngress, MAX_DOCUMENT_BYTES, DOCUMENT_UPLOAD_TIMEOUT_MS } from '@lloyal-labs/media/node';
 import type { ConfigTable, ConfigOf, ModelFamily, OriginOf } from './config';
 import { loadYml, runnerConfig } from './config-layering';
 import { bindServices, trunkOptions } from './provision';
+import { LiveChannelsCtx } from './live-channels';
 import { install } from './install';
 import { acquire } from './acquire';
 import type { Installed } from './install';
@@ -202,6 +203,9 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
       initialQuery,
     });
     yield* Ingress.set(ingress);
+    // One session in this process, so its stream channels are the process's own: the ports a desktop shell hands over,
+    // and none in a terminal or under a shell that cannot pass one.
+    yield* LiveChannelsCtx.set(tryLiveChannels());
     if (dev) yield* ensure(startHostResources((ev) => events.send(ev as unknown as E)));
 
     try {
@@ -301,6 +305,9 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
           table: loaded.table, origin: loaded.origin, sessionOriginMap: loaded.sessionOriginMap, frozen: loaded.frozen,
         }));
         yield* Ingress.set(ingress);
+        // Several sessions share this process, so each is told where its own streams' channels arrive: the sockets
+        // its view opens for them.
+        yield* LiveChannelsCtx.set(m.live);
         yield* app.harness(m.context, m.uiChannel, m.commands);
       },
     });
@@ -331,7 +338,12 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
     });
     http.on('clientError', (_err, socket) => socket.destroy());
     http.listen(port, bindHost);
-    server.on('connection', (socket) => driver.serveConnection(socket as unknown as OwnedConnection));
+    // A connection is a session, unless its path names a live stream a session opened: then it is that stream's.
+    server.on('connection', (socket, request) => {
+      const live = readLiveSocketPath(request.url);
+      if (live) driver.serveStream(socket as unknown as OwnedConnection, live.session, live.stream);
+      else driver.serveConnection(socket as unknown as OwnedConnection);
+    });
     console.log(
       `\n${opts.name ?? 'harness'} serving on ws://${bindHost}:${port}` +
       ` — up to ${maxNativeSessions} resident browser session(s), ${resident.branches ?? DEFAULT_N_SEQ_MAX} branches each` +
