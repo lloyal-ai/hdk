@@ -10,7 +10,6 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { action, call, run, sleep, suspend } from 'effection';
 import type { Operation } from 'effection';
-import { readLiveSocketPath } from '@lloyal-labs/binding';
 import type { EngineChannel } from '@lloyal-labs/binding';
 import { createBridge } from '@lloyal-labs/binding/web';
 import type { SessionContext } from '@lloyal-labs/sdk';
@@ -58,11 +57,7 @@ describe('a live stream on the served host, over real sockets', () => {
       });
       const http = createServer();
       const server = new WebSocketServer({ server: http });
-      server.on('connection', (socket, request) => {
-        const live = readLiveSocketPath(request.url);
-        if (live) driver.serveStream(socket as unknown as OwnedConnection, live.session, live.stream);
-        else driver.serveConnection(socket as unknown as OwnedConnection);
-      });
+      server.on('connection', (socket, request) => driver.serveConnection(socket as unknown as OwnedConnection, request.url));
       yield* listening(http);
       const { port } = http.address() as AddressInfo;
 
@@ -107,11 +102,7 @@ describe('a live stream on the served host, over real sockets', () => {
       });
       const http = createServer();
       const server = new WebSocketServer({ server: http });
-      server.on('connection', (socket, request) => {
-        const live = readLiveSocketPath(request.url);
-        if (live) driver.serveStream(socket as unknown as OwnedConnection, live.session, live.stream);
-        else driver.serveConnection(socket as unknown as OwnedConnection);
-      });
+      server.on('connection', (socket, request) => driver.serveConnection(socket as unknown as OwnedConnection, request.url));
       yield* listening(http);
       const { port } = http.address() as AddressInfo;
 

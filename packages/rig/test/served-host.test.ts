@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { run, sleep, suspend } from 'effection';
 import type { Operation } from 'effection';
+import { liveSocketPath } from '@lloyal-labs/binding';
 import { createServedHostDriver } from '../src/served-host';
 import type { SessionContext } from '@lloyal-labs/sdk';
 
@@ -161,8 +162,9 @@ describe('createServedHostDriver', () => {
         const { driver, sessions, got } = yield* hosted(true);
         const stream = fakeSocket();
 
-        driver.serveStream(stream as never, sessions[0]!, 'live://a1');
+        driver.serveConnection(stream as never, `/app${liveSocketPath(sessions[0]!, 'live://a1')}?key=k`);
 
+        expect(driver.occupancy).toBe(1);
         expect(got.map((g) => g.stream)).toEqual(['live://a1']);
         got[0]!.channel.send({ type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 });
         expect(stream.sent).toEqual([{ type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 }]);
@@ -178,8 +180,8 @@ describe('createServedHostDriver', () => {
         const stray = fakeSocket();
         const unheard = fakeSocket();
 
-        nobody.driver.serveStream(stray as never, 'no-such-session', 'live://a1');
-        nobody.driver.serveStream(unheard as never, nobody.sessions[0]!, 'live://a1');
+        nobody.driver.serveConnection(stray as never, liveSocketPath('no-such-session', 'live://a1'));
+        nobody.driver.serveConnection(unheard as never, liveSocketPath(nobody.sessions[0]!, 'live://a1'));
 
         expect(stray.closeCalls).toBe(1);
         expect(unheard.closeCalls).toBe(1);
@@ -193,10 +195,24 @@ describe('createServedHostDriver', () => {
         yield* sleep(20);
         const late = fakeSocket();
 
-        driver.serveStream(late as never, sessions[0]!, 'live://a1');
+        driver.serveConnection(late as never, liveSocketPath(sessions[0]!, 'live://a1'));
 
         expect(got).toEqual([]);
         expect(late.closeCalls).toBe(1);
+      });
+    });
+
+    it('goes with its session: a session that ends closes the sockets of the streams it was handed', async () => {
+      await run(function* () {
+        const { driver, session, sessions } = yield* hosted(true);
+        const stream = fakeSocket();
+        driver.serveConnection(stream as never, liveSocketPath(sessions[0]!, 'live://a1'));
+        expect(stream.closeCalls).toBe(0);
+
+        session.close();
+        yield* sleep(20);
+
+        expect(stream.closeCalls).toBe(1);
       });
     });
   });

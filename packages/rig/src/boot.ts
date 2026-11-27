@@ -30,7 +30,7 @@ import { WebSocketServer } from 'ws';
 import type { SessionContext } from '@lloyal-labs/sdk';
 import { Ingress, NSeqMax } from '@lloyal-labs/lloyal-agents';
 import type { AbilityFactory } from './ability-types';
-import { createBus, readLiveSocketPath } from '@lloyal-labs/binding';
+import { createBus } from '@lloyal-labs/binding';
 import type { EventBus } from '@lloyal-labs/binding';
 import { ipc, ndjson, tryLiveChannels } from '@lloyal-labs/binding/node';
 import type { Binding } from '@lloyal-labs/binding/node';
@@ -338,12 +338,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
     });
     http.on('clientError', (_err, socket) => socket.destroy());
     http.listen(port, bindHost);
-    // A connection is a session, unless its path names a live stream a session opened: then it is that stream's.
-    server.on('connection', (socket, request) => {
-      const live = readLiveSocketPath(request.url);
-      if (live) driver.serveStream(socket as unknown as OwnedConnection, live.session, live.stream);
-      else driver.serveConnection(socket as unknown as OwnedConnection);
-    });
+    server.on('connection', (socket, request) => driver.serveConnection(socket as unknown as OwnedConnection, request.url));
     console.log(
       `\n${opts.name ?? 'harness'} serving on ws://${bindHost}:${port}` +
       ` — up to ${maxNativeSessions} resident browser session(s), ${resident.branches ?? DEFAULT_N_SEQ_MAX} branches each` +
