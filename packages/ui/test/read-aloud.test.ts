@@ -135,7 +135,7 @@ describe('reading an answer aloud', () => {
     await act(async () => {
       streams[0]!.say(AGENT);
       streams[0]!.say(audio(0));
-      streams[0]!.say({ type: 'spoken', requestId: first!.requestId, track: 'agent', startSample: 0, endSample: 4 });
+      streams[0]!.say({ type: 'spoken', requestId: first!.requestId, track: 'agent', startSample: 0, endSample: 4, text: 'said' });
     });
     // The sound ran out between passages: the second is still to come.
     await act(async () => sound.runsOut());
@@ -143,7 +143,7 @@ describe('reading an answer aloud', () => {
 
     await act(async () => {
       streams[0]!.say(audio(4));
-      streams[0]!.say({ type: 'spoken', requestId: second!.requestId, track: 'agent', startSample: 4, endSample: 8 });
+      streams[0]!.say({ type: 'spoken', requestId: second!.requestId, track: 'agent', startSample: 4, endSample: 8, text: 'said' });
     });
     // Every passage is spoken, and the last of it is still sounding.
     expect(button('Stop reading one')).toBeDefined();
@@ -187,7 +187,7 @@ describe('reading an answer aloud', () => {
       streams[0]!.say(audio(8));
     });
     expect(sound.playedChunks.map((c) => c.samples.startSample)).toEqual([0, 8]);
-    await act(async () => { streams[0]!.say({ type: 'spoken', requestId: second.requestId, track: 'agent', startSample: 8, endSample: 12 }); sound.runsOut(); });
+    await act(async () => { streams[0]!.say({ type: 'spoken', requestId: second.requestId, track: 'agent', startSample: 8, endSample: 12, text: 'said' }); sound.runsOut(); });
     expect(button('Read two aloud')).toBeDefined();
   });
 

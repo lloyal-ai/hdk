@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { each, sleep, withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { Finding, Listener } from '../src/listening';
+import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
+import type { Listener } from '../src/listening';
 import type { LiveFact } from '../src/stream';
 import { has, listeningTranscriber, quiet, session, spoken } from './harness';
 import type { Session } from './harness';
@@ -173,11 +174,11 @@ describe('hearing what is said on a stream', () => {
       view.say(MIC);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
       yield* s.until(has('"mic-1"'));
-      yield* s.until(() => facts.some((found) => found.type === 'heard' && (found as Finding).id === 'mic-1'));
+      yield* s.until(() => facts.some((found) => found.type === 'heard' && (found as LiveHeard).id === 'mic-1'));
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(lines).toContain('{"type":"heard","id":"count-1","track":"mic","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
-    expect(facts.map((found) => `${found.type} ${(found as Finding).id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
+    expect(facts.map((found) => `${found.type} ${(found as LiveHeard).id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
   });
 
   it('lets a listener take its time: it holds up neither the stream nor another listener, and misses none of the track', async () => {

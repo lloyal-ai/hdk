@@ -69,7 +69,7 @@ describe('the agent speaking on a stream', () => {
       'audio 0+3',
       'audio 3+2',
       'engine lets go of "hello"',
-      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":5}',
+      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":5,"text":"hello"}',
     ]);
   });
 
@@ -86,11 +86,11 @@ describe('the agent speaking on a stream', () => {
       'audio 0+2',
       'engine lets go of "one"',
       'audio 2+12000',
-      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":12002}',
+      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":12002,"text":"one"}',
       'engine starts "two"',
       'audio 12002+4',
       'engine lets go of "two"',
-      '{"type":"spoken","requestId":"say-2","track":"agent","startSample":12002,"endSample":12006}',
+      '{"type":"spoken","requestId":"say-2","track":"agent","startSample":12002,"endSample":12006,"text":"two"}',
     ]);
   });
 
@@ -116,11 +116,11 @@ describe('the agent speaking on a stream', () => {
       'engine starts "one"',
       'audio 0+2',
       'engine lets go of "one"',
-      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":2}',
+      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":2,"text":"one"}',
       'engine starts "two"',
       'audio 2+4',
       'engine lets go of "two"',
-      '{"type":"spoken","requestId":"say-2","track":"agent","startSample":2,"endSample":6}',
+      '{"type":"spoken","requestId":"say-2","track":"agent","startSample":2,"endSample":6,"text":"two"}',
     ]);
   });
 
@@ -144,7 +144,7 @@ describe('the agent speaking on a stream', () => {
       'engine starts "next"',
       `audio ${sent}+1`,
       'engine lets go of "next"',
-      `{"type":"spoken","requestId":"say-2","track":"agent","startSample":${sent},"endSample":${sent + 1}}`,
+      `{"type":"spoken","requestId":"say-2","track":"agent","startSample":${sent},"endSample":${sent + 1},"text":"next"}`,
     ]);
   });
 
@@ -158,7 +158,7 @@ describe('the agent speaking on a stream', () => {
     });
     expect(lines.some((line) => line.includes('"waiting"'))).toBe(false);
     expect(lines.slice(-2)).toEqual([
-      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":3}',
+      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":3,"text":"first"}',
       '{"type":"cancelled","requestId":"say-2"}',
     ]);
   });
@@ -171,7 +171,7 @@ describe('the agent speaking on a stream', () => {
       yield* s.until(has('"spoken"'));
     });
     expect(lines).toContain('{"type":"error","requestId":"say-1","message":"the engine refused"}');
-    expect(lines.at(-1)).toBe('{"type":"spoken","requestId":"say-2","track":"agent","startSample":0,"endSample":2}');
+    expect(lines.at(-1)).toBe('{"type":"spoken","requestId":"say-2","track":"agent","startSample":0,"endSample":2,"text":"fine"}');
   });
 
   it('refuses a voice from a view while capabilities say it takes none, and a second utterance under one request', async () => {

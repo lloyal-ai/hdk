@@ -164,8 +164,8 @@ describe('a stream, as the harness holds it', () => {
       yield* s.until(() => held?.tracks.has('mic') === true);
     });
     expect([...held!.tracks.values()].map(({ startedAt, ...track }) => track)).toEqual([
-      { track: 'agent', participant: 'agent', sampleRate: 24_000 },
-      { track: 'mic', participant: 'you', sampleRate: 16_000 },
+      { type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 },
+      { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 },
     ]);
     for (const { startedAt } of held!.tracks.values()) {
       expect(startedAt).toBeGreaterThanOrEqual(before);

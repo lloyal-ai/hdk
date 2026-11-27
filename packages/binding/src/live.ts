@@ -161,7 +161,8 @@ export interface LiveHeard extends Omit<LiveHearing, 'type'> {
 export type LiveStreamEvent =
   | LiveTrack
   | LiveAudio
-  | { type: 'spoken'; requestId: string; track: string; startSample: number; endSample: number }
+  /** What the agent said and where on its track it sat, as `heard` is for what was said to it. */
+  | { type: 'spoken'; requestId: string; track: string; startSample: number; endSample: number; text: string }
   | { type: 'cancelled'; requestId: string }
   | { type: 'error'; requestId: string; message: string }
   | LiveHearing

@@ -6,5 +6,5 @@
  */
 export { useLiveCommands } from './commands';
 export type { LiveCommandsOptions } from './commands';
-export type { Finding, Listener } from './listening';
-export type { LiveFact, LiveSpoken, LiveStream, StreamTrack } from './stream';
+export type { Listener } from './listening';
+export type { LiveFact, LiveStream } from './stream';

@@ -46,11 +46,11 @@ describe('a live stream\'s messages on a socket', () => {
 
     s.view.send({ type: 'speak', requestId: 'r1', text: 'hello' });
     s.engine.send(AGENT);
-    s.engine.send({ type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 4800 });
+    s.engine.send({ type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 4800, text: 'Hello.' });
 
     expect(s.frames.every((frame) => typeof frame === 'string')).toBe(true);
     expect(s.atEngine).toEqual([{ type: 'speak', requestId: 'r1', text: 'hello' }]);
-    expect(s.atView).toEqual([AGENT, { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 4800 }]);
+    expect(s.atView).toEqual([AGENT, { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 4800, text: 'Hello.' }]);
   });
 
   it('carries samples as one binary frame: sixteen bytes that say whose and where, then the samples', () => {
