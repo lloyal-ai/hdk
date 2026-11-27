@@ -12,7 +12,7 @@
  *
  * @category Rig
  */
-import { call, createQueue, resource } from 'effection';
+import { call } from 'effection';
 import type { Operation } from 'effection';
 import { audioAdmission, resolveAudio } from '@lloyal-labs/media';
 import type { AdmittedAudio, AudioAdmission } from '@lloyal-labs/media';
@@ -81,52 +81,54 @@ function heldTrack(capacity: number): { add(samples: Float32Array): void; betwee
 
 /** Listening to one track, built from a frame. `line` is the engine's one line of work, which every reading holds. */
 function liveOf(frame: LiveFrame, line: Permits): NonNullable<Transcriber['live']> {
-  return { sampleRate: frame.sampleRate, listen: (bias) => listeningWith(frame, line, bias) };
+  return {
+    sampleRate: frame.sampleRate,
+    // A start is placed up to the lead before the sound it was noticed at, and sound is judged a window at a time.
+    lead: LEAD_SECONDS * frame.sampleRate + frame.window,
+    listen: (bias) => listeningWith(frame, line, bias),
+  };
 }
 
-function listeningWith(frame: LiveFrame, line: Permits, bias: TranscriptBias | undefined): Operation<LiveTranscript> {
-  return resource<LiveTranscript>(function* (provide) {
-    const speaksAfter = frame.detect();
-    const track = heldTrack(HELD_SECONDS * frame.sampleRate);
-    const edges = createQueue<SpeechEdge, void>();
-    /** Sound heard that does not yet fill a window, and how far the detector has judged. */
-    let unjudged = new Float32Array(0);
-    let judged = 0;
-    let speaking = false;
-    let lastStart = 0;
-    let lastEnd = 0;
-    const judge = (window: Float32Array): void => {
-      const now = speaksAfter(window);
-      judged += window.length;
-      if (now === speaking) return;
-      speaking = now;
-      if (speaking) {
-        lastStart = Math.max(lastEnd, judged - LEAD_SECONDS * frame.sampleRate, 0);
-        edges.add({ speaking: true, startSample: lastStart });
-      } else {
-        lastEnd = Math.max(lastStart, judged - frame.quietSeconds * frame.sampleRate);
-        edges.add({ speaking: false, endSample: lastEnd });
-      }
-    };
-    try {
-      yield* provide({
-        hear(samples) {
-          track.add(samples);
-          const sound = new Float32Array(unjudged.length + samples.length);
-          sound.set(unjudged);
-          sound.set(samples, unjudged.length);
-          let at = 0;
-          // A copy of each window: an engine is handed memory nothing else will write to.
-          for (; at + frame.window <= sound.length; at += frame.window) judge(sound.slice(at, at + frame.window));
-          unjudged = sound.slice(at);
-        },
-        edges,
-        read: (startSample, endSample) => line.hold(() => frame.read(track.between(startSample, endSample), bias)),
-      });
-    } finally {
-      edges.close();
+function* listeningWith(frame: LiveFrame, line: Permits, bias: TranscriptBias | undefined): Operation<LiveTranscript> {
+  const speaksAfter = frame.detect();
+  const track = heldTrack(HELD_SECONDS * frame.sampleRate);
+  /** Sound heard that does not yet fill a window, and how far the detector has judged. */
+  let unjudged = new Float32Array(0);
+  let judged = 0;
+  let speaking = false;
+  let lastStart = 0;
+  let lastEnd = 0;
+  /** The edge a window brings, when the detector's verdict changes with it. */
+  const judge = (window: Float32Array): SpeechEdge | undefined => {
+    const now = speaksAfter(window);
+    judged += window.length;
+    if (now === speaking) return undefined;
+    speaking = now;
+    if (speaking) {
+      lastStart = Math.max(lastEnd, judged - LEAD_SECONDS * frame.sampleRate, 0);
+      return { speaking: true, startSample: lastStart };
     }
-  });
+    lastEnd = Math.max(lastStart, judged - frame.quietSeconds * frame.sampleRate);
+    return { speaking: false, endSample: lastEnd };
+  };
+  return {
+    hear(samples) {
+      track.add(samples);
+      const sound = new Float32Array(unjudged.length + samples.length);
+      sound.set(unjudged);
+      sound.set(samples, unjudged.length);
+      const found: SpeechEdge[] = [];
+      let at = 0;
+      // A copy of each window: an engine is handed memory nothing else will write to.
+      for (; at + frame.window <= sound.length; at += frame.window) {
+        const edge = judge(sound.slice(at, at + frame.window));
+        if (edge) found.push(edge);
+      }
+      unjudged = sound.slice(at);
+      return found;
+    },
+    read: (startSample, endSample) => line.hold(() => frame.read(track.between(startSample, endSample), bias)),
+  };
 }
 
 /** A transcriber built from a frame: every runtime differs only in `decode`. */

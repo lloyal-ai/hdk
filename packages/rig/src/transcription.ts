@@ -1,4 +1,4 @@
-import type { Operation, Subscription } from 'effection';
+import type { Operation } from 'effection';
 import type { Attachment, AudioAdmission } from '@lloyal-labs/media';
 import type { BiasMechanism, Transcription, TranscriptBias } from '@lloyal-labs/binding';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias } from '@lloyal-labs/binding';
@@ -14,6 +14,10 @@ export interface Transcriber {
   readonly live?: {
     /** The rate it hears at, known before it listens so that whoever sends it sound can send it at this rate. */
     readonly sampleRate: number;
+    /** How late a start is said, in samples. Speech is noticed a little after it begins and its start is placed
+     *  before that, so every start placed before a position has been said once this much more has been heard.
+     *  Whoever waits for quiet waits this much longer to know that speech has not started again. */
+    readonly lead: number;
     /** Listen to one track, for as long as the caller's scope lives. */
     listen(bias?: TranscriptBias): Operation<LiveTranscript>;
   };
@@ -51,10 +55,8 @@ export type LiveReading = Pick<Transcription, 'text' | 'language'>;
  * other transcription uses.
  */
 export interface LiveTranscript {
-  /** Hear more of the track. */
-  hear(samples: Float32Array): void;
-  /** Where speech starts and stops, as it is found. */
-  readonly edges: Subscription<SpeechEdge, void>;
+  /** Hear more of the track. Answers where speech started and stopped in what has now been heard, in order. */
+  hear(samples: Float32Array): readonly SpeechEdge[];
   /** The words between two positions on the track. Only the recent past is held; a stretch that began before it is
    *  read from where the held sound starts. */
   read(startSample: number, endSample: number): Operation<LiveReading>;

@@ -11,7 +11,7 @@
  *
  * @category Live
  */
-import { each, resource, spawn, withResolvers } from 'effection';
+import { resource, spawn, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { SpeechEdge, Transcriber, TranscriptionPolicy } from '@lloyal-labs/rig';
@@ -31,14 +31,21 @@ export interface Listener {
   listen(track: string, found: (fact: LiveFact) => Operation<void>): Operation<(samples: Float32Array) => void>;
 }
 
-/** When what is being said is read, in samples of its track. */
-interface Cadence {
+/** When what is being said is read and when it is over, in seconds of its track. */
+const POLICY = {
   /** How much speech passes between two readings of what is being said. */
+  readEverySeconds: 0.4,
+  /** How long the quiet after it must be before what was being said is over. Speech that starts again within a
+   *  shorter pause is part of it. */
+  overAfterSeconds: 0.6,
+} as const;
+
+/** That policy in samples of one track, with how late its transcriber says a start. */
+interface Timing {
   readonly readEvery: number;
-  /** How long it must have been quiet before what was being said is over. A shorter pause is part of it. */
   readonly overAfter: number;
+  readonly lead: number;
 }
-const CADENCE_SECONDS: Cadence = { readEvery: 0.4, overAfter: 0.6 };
 
 /** What is being said: where it started, how far it has been read, and where it stopped if it has. */
 interface Piece {
@@ -48,19 +55,29 @@ interface Piece {
   readonly stoppedAt: number | undefined;
 }
 
-/** What is being said once speech has started or stopped. Speech that starts again before a piece is over goes on
- *  with that piece. */
-function afterEdge(piece: Piece | undefined, edge: SpeechEdge, fresh: () => string): Piece | undefined {
-  if (!edge.speaking) return piece && { ...piece, stoppedAt: edge.endSample };
-  return piece ? { ...piece, stoppedAt: undefined } : { id: fresh(), startSample: edge.startSample, readTo: edge.startSample, stoppedAt: undefined };
+/** What is being said after something happened on its track, and what is to be read because of it. */
+interface Step {
+  readonly piece: Piece | undefined;
+  readonly read?: { readonly type: LiveFact['type']; readonly piece: Piece; readonly endSample: number };
 }
 
-/** What to read of a piece now that this much of its track has been heard, if anything. Once it has been quiet
- *  long enough the piece is over and is read for good; until it stops, it is read again each time enough more has
- *  been said. */
-function due(piece: Piece, heard: number, { readEvery, overAfter }: Cadence): { type: LiveFact['type']; endSample: number } | undefined {
-  if (piece.stoppedAt !== undefined) return heard - piece.stoppedAt >= overAfter ? { type: 'heard', endSample: piece.stoppedAt } : undefined;
-  return heard - piece.readTo >= readEvery ? { type: 'hearing', endSample: heard } : undefined;
+/** After speech has started or stopped. Speech that starts again within a short pause goes on with the piece that
+ *  stopped; later than that, the piece was over where it stopped and another begins. */
+function afterEdge(piece: Piece | undefined, edge: SpeechEdge, { overAfter }: Timing, fresh: () => string): Step {
+  if (!edge.speaking) return { piece: piece && { ...piece, stoppedAt: edge.endSample } };
+  const begun = (): Piece => ({ id: fresh(), startSample: edge.startSample, readTo: edge.startSample, stoppedAt: undefined });
+  if (!piece) return { piece: begun() };
+  if (piece.stoppedAt === undefined || edge.startSample - piece.stoppedAt < overAfter) return { piece: { ...piece, stoppedAt: undefined } };
+  return { piece: begun(), read: { type: 'heard', piece, endSample: piece.stoppedAt } };
+}
+
+/** After more of the track has been heard. While speech goes on, what is being said is read again each time
+ *  enough more of it has been heard. Once it has stopped it is over when the quiet has lasted and no start placed
+ *  inside that quiet can still be said, which is the transcriber's lead later. */
+function afterSound(piece: Piece | undefined, heard: number, { readEvery, overAfter, lead }: Timing): Step {
+  if (!piece) return { piece };
+  if (piece.stoppedAt === undefined) return heard - piece.readTo >= readEvery ? { piece: { ...piece, readTo: heard }, read: { type: 'hearing', piece, endSample: heard } } : { piece };
+  return heard - lead - piece.stoppedAt >= overAfter ? { piece: undefined, read: { type: 'heard', piece, endSample: piece.stoppedAt } } : { piece };
 }
 
 /**
@@ -70,8 +87,8 @@ function due(piece: Piece, heard: number, { readEvery, overAfter }: Cadence): { 
  * applied to what is being said and to what was said alike. A stretch with no words in it is not said at all.
  */
 export function transcriptionListener(transcriber: NonNullable<Transcriber['live']>, { bias, transcript }: TranscriptionPolicy = {}): Listener {
-  const { sampleRate } = transcriber;
-  const cadence: Cadence = { readEvery: CADENCE_SECONDS.readEvery * sampleRate, overAfter: CADENCE_SECONDS.overAfter * sampleRate };
+  const { sampleRate, lead } = transcriber;
+  const timing: Timing = { readEvery: POLICY.readEverySeconds * sampleRate, overAfter: POLICY.overAfterSeconds * sampleRate, lead };
   return {
     sampleRate,
     listen: (track, found) => resource(function* (provide) {
@@ -79,39 +96,35 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
       /** How much of the track has been heard, and where speech has started and stopped since the reader last looked. */
       let heard = 0;
       const edges: SpeechEdge[] = [];
-      /** Settled whenever there is more sound or another edge, however many of either. */
+      /** Settled whenever there is more sound, however much. */
       let more = withResolvers<void>();
-
-      yield* spawn(function* () {
-        for (const edge of yield* each(live.edges)) {
-          edges.push(edge);
-          more.resolve();
-          yield* each.next();
-        }
-      });
 
       // One reader, which alone says what is being said: a reading covers the latest sound, and none waits behind
       // another.
       yield* spawn(function* () {
         let piece: Piece | undefined;
         let pieces = 0;
+        const fresh = (): string => `${track}-${pieces += 1}`;
+        /** Take a step: what is being said moves on, and what the step asks to be read is read and said, unless
+         *  there are no words in it. */
+        function* take({ piece: next, read }: Step): Operation<void> {
+          piece = next;
+          if (!read) return;
+          const { type, endSample, piece: { id, startSample } } = read;
+          const reading = yield* live.read(startSample, endSample);
+          const { text, language } = transcript ? yield* transcript(reading) : reading;
+          if (text.trim() !== '') yield* found({ type, id, track, startSample, endSample, text: text.trim(), ...(language ? { language } : {}) });
+        }
         for (;;) {
           yield* more.operation;
           more = withResolvers<void>();
-          for (const edge of edges.splice(0)) piece = afterEdge(piece, edge, () => `${track}-${pieces += 1}`);
-          const reading = piece && due(piece, heard, cadence);
-          if (!piece || !reading) continue;
-          const { id, startSample } = piece;
-          const { type, endSample } = reading;
-          piece = type === 'heard' ? undefined : { ...piece, readTo: endSample };
-          const read = yield* live.read(startSample, endSample);
-          const { text, language } = transcript ? yield* transcript(read) : read;
-          if (text.trim() !== '') yield* found({ type, id, track, startSample, endSample, text: text.trim(), ...(language ? { language } : {}) });
+          for (const edge of edges.splice(0)) yield* take(afterEdge(piece, edge, timing, fresh));
+          yield* take(afterSound(piece, heard, timing));
         }
       });
 
       yield* provide((samples) => {
-        live.hear(samples);
+        edges.push(...live.hear(samples));
         heard += samples.length;
         more.resolve();
       });

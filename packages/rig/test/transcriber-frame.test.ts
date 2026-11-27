@@ -55,8 +55,9 @@ describe('listening live, from the frame', () => {
       const live = yield* transcriber.live!.listen();
       // Ten quiet windows, three of speech, four quiet; handed over in pieces that fit no window.
       const track = sound(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0);
-      for (let at = 0; at < track.length; at += 70) live.hear(track.subarray(at, at + 70));
-      return [(yield* live.edges.next()).value, (yield* live.edges.next()).value];
+      const found = [];
+      for (let at = 0; at < track.length; at += 70) found.push(...live.hear(track.subarray(at, at + 70)));
+      return found;
     });
     expect(edges).toEqual([
       // Noticed at 1,100 samples; placed 0.4 s before that.
@@ -64,6 +65,25 @@ describe('listening live, from the frame', () => {
       // Quiet was noticed at 1,400; the stop is placed 0.2 s before that.
       { speaking: false, endSample: 1200 },
     ]);
+  });
+
+  it('says how late a start can be: every start placed before a position has been said once that much more is heard', async () => {
+    const { transcriber } = engine();
+    // A start is placed up to 0.4 s before the sound it was noticed at, and noticed in whole windows.
+    expect(transcriber.live!.lead).toBe(400 + 100);
+    await run(function* () {
+      const live = yield* transcriber.live!.listen();
+      const track = sound(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1);
+      let heard = 0;
+      const saidAt: number[] = [];
+      for (let at = 0; at < track.length; at += 70) {
+        const found = live.hear(track.subarray(at, at + 70));
+        heard = Math.min(track.length, at + 70);
+        for (const edge of found) if (edge.speaking) saidAt.push(heard - edge.startSample);
+      }
+      expect(saidAt).toHaveLength(1);
+      expect(saidAt[0]).toBeLessThanOrEqual(transcriber.live!.lead);
+    });
   });
 
   it('reads what is held between two positions, with the bias it was opened with, one reading at a time', async () => {

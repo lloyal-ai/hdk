@@ -80,6 +80,38 @@ describe('hearing what is said on a stream', () => {
     ]);
   });
 
+  it('keeps one piece across a short pause however late the speech after it is said to have started', async () => {
+    // An engine that says a start 0.4 s after where it places it, as one that notices speech a little late does.
+    const lines = await session({ transcription: listeningTranscriber([], undefined, 6400) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(MIC);
+      // Speech, half a second of quiet, speech again: the second start is said 0.9 s after the first stop.
+      yield* say(view, [...times(2, quiet), ...times(3, spoken), ...times(5, quiet), ...times(3, spoken), ...times(20, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([fact('heard', 'mic-1', 20800, 'words 3200..20800')]);
+  });
+
+  it('starts another piece when speech starts again long after one stopped, even when both are learned of at once', async () => {
+    const taken = withResolvers<void>();
+    const lines = await session({
+      transcription: listeningTranscriber([]),
+      options: { *found(found) { if (found.endSample === 9600) yield* taken.operation; } },
+    }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(MIC);
+      // While the harness holds the first thing found: the speech stops, a second of quiet, and speech again.
+      const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(10, quiet), ...times(5, spoken)]);
+      taken.resolve();
+      yield* say(view, times(8, quiet), at);
+      yield* s.until((shown) => shown.filter((line) => line.includes('"heard"')).length === 2);
+    });
+    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([
+      fact('heard', 'mic-1', 11200, 'words 3200..11200'),
+      fact('heard', 'mic-2', 35200, 'words 27200..35200', 27200),
+    ]);
+  });
+
   it('reads under the harness\'s transcription policy: its bias, and its own spelling of what is being said and what was said', async () => {
     const reads: unknown[] = [];
     const lines = await session({

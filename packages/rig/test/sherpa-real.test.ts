@@ -150,9 +150,10 @@ describe.skipIf(!bundle || !wav || !detectorBundle)('the sherpa runtime listenin
         const transcriber = yield* createSherpaTranscriber(bundle!, {}, {}, detector);
         const live = yield* transcriber.live!.listen();
         // As a microphone hands it over: a little at a time.
-        for (let at = 0; at < sound.length; at += 2048) live.hear(sound.subarray(at, at + 2048));
-        const began = (yield* live.edges.next()).value as { speaking: true; startSample: number };
-        let ended = (yield* live.edges.next()).value as { speaking: false; endSample: number };
+        const edges = [];
+        for (let at = 0; at < sound.length; at += 2048) edges.push(...live.hear(sound.subarray(at, at + 2048)));
+        const began = edges[0] as { speaking: true; startSample: number };
+        const ended = edges.filter((edge) => !edge.speaking).at(-1) as { speaking: false; endSample: number };
         // A recording with a pause in it stops more than once; what was said runs to the last stop.
         const started = performance.now();
         const reading = yield* live.read(began.startSample, ended.endSample);

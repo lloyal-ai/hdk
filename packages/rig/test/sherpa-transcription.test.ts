@@ -235,9 +235,8 @@ describe('the sherpa runtime, listening live', () => {
       const live = yield* transcriber.live!.listen();
       // Quiet, speech, quiet, a long quiet, speech again: handed over in pieces that fit no window.
       const track = joined(quiet(4), spoken(6), quiet(4), quiet(16), spoken(2));
-      for (let at = 0; at < track.length; at += 700) live.hear(track.subarray(at, at + 700));
       const seen = [];
-      for (let n = 0; n < 3; n += 1) seen.push((yield* live.edges.next()).value);
+      for (let at = 0; at < track.length; at += 700) seen.push(...live.hear(track.subarray(at, at + 700)));
       return seen;
     });
     expect(edges).toEqual([

@@ -5,12 +5,12 @@
  * Everything the view could observe, on the command wire or on a stream's channel, and everything the engine
  * does, lands on one timeline, so a test can say what happened before what.
  */
-import { createQueue, ensure, resource, run, sleep } from 'effection';
+import { ensure, resource, run, sleep } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
-import type { CommandGroup, LiveTranscript, Speech, SpeechEdge, Transcriber } from '@lloyal-labs/rig';
+import type { CommandGroup, Speech, SpeechEdge, Transcriber } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
 import type { LiveCommandsOptions } from '../src/commands';
 
@@ -159,39 +159,44 @@ export type Reads = (startSample: number, endSample: number) => string;
 
 /**
  * A transcriber that listens. It calls a piece of sound speech when its first sample is not zero and places each
- * edge where that piece began, so a test says where speech is by what it hands over. A reading takes a turn of the
- * event loop, as a native call does, and is recorded on the timeline.
+ * edge where that piece began, so a test says where speech is by what it hands over. `lead` is how late it says a
+ * start: that many samples after where the start is placed, as an engine that notices speech a little after it
+ * begins. A reading takes a turn of the event loop, as a native call does, and is recorded on the timeline.
  */
-export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`): Transcriber {
+export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`, lead = 0): Transcriber {
   return {
     limits: { maxBytes: 1, maxDurationSeconds: 1, maxChannels: 1, maxSampleRate: 16_000 },
     bias: 'decode',
     transcribe: () => { throw new Error('not a recording'); },
     live: {
-     sampleRate: 16_000,
-     listen: (bias) => resource<LiveTranscript>(function* (provide) {
-      timeline.push(`listening${bias?.terms?.length ? ` for ${bias.terms.join(', ')}` : ''}`);
-      const edges = createQueue<SpeechEdge, void>();
-      let heard = 0;
-      let speaking = false;
-      yield* ensure(() => { edges.close(); });
-      yield* provide({
-        hear(samples) {
-          const now = samples[0] !== 0;
-          if (now !== speaking) {
-            speaking = now;
-            edges.add(now ? { speaking: true, startSample: heard } : { speaking: false, endSample: heard });
-          }
-          heard += samples.length;
-        },
-        edges,
-        *read(startSample, endSample) {
-          timeline.push(`reads ${startSample}..${endSample}`);
-          yield* sleep(0);
-          return { text: reads(startSample, endSample), language: 'en' };
-        },
-      });
-     }),
+      sampleRate: 16_000,
+      lead,
+      *listen(bias) {
+        timeline.push(`listening${bias?.terms?.length ? ` for ${bias.terms.join(', ')}` : ''}`);
+        let heard = 0;
+        let speaking = false;
+        /** Edges found and not yet said, each with how much must have been heard before it is. */
+        let unsaid: { once: number; edge: SpeechEdge }[] = [];
+        return {
+          hear(samples) {
+            const now = samples[0] !== 0;
+            if (now !== speaking) {
+              speaking = now;
+              const edge: SpeechEdge = now ? { speaking: true, startSample: heard } : { speaking: false, endSample: heard };
+              unsaid.push({ once: Math.max(heard + (now ? lead : 0), unsaid.at(-1)?.once ?? 0), edge });
+            }
+            heard += samples.length;
+            const said = unsaid.filter(({ once }) => once <= heard);
+            unsaid = unsaid.filter(({ once }) => once > heard);
+            return said.map(({ edge }) => edge);
+          },
+          *read(startSample, endSample) {
+            timeline.push(`reads ${startSample}..${endSample}`);
+            yield* sleep(0);
+            return { text: reads(startSample, endSample), language: 'en' };
+          },
+        };
+      },
     },
   };
 }
