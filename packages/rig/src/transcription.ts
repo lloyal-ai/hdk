@@ -9,9 +9,14 @@ export interface Transcriber {
    *  will and will not affect. */
   readonly bias: BiasMechanism;
   transcribe(audio: Attachment, bias?: TranscriptBias): Operation<Transcription>;
-  /** Listen to one track of live sound, for as long as the caller's scope lives. Present only on a transcriber
-   *  that can: one whose runtime has a detector of speech bound beside its model. */
-  live?(bias?: TranscriptBias): Operation<LiveTranscript>;
+  /** Listening to live sound. Present only on a transcriber that can: one whose runtime has a detector of speech
+   *  bound beside its model. */
+  readonly live?: {
+    /** The rate it hears at, known before it listens so that whoever sends it sound can send it at this rate. */
+    readonly sampleRate: number;
+    /** Listen to one track, for as long as the caller's scope lives. */
+    listen(bias?: TranscriptBias): Operation<LiveTranscript>;
+  };
 }
 
 /** Where speech starts or stops on a track of live sound. A position is a count of samples from the first heard. */
@@ -32,8 +37,6 @@ export type LiveReading = Pick<Transcription, 'text' | 'language'>;
  * other transcription uses.
  */
 export interface LiveTranscript {
-  /** The rate its sound is heard at. A caller hands it sound at this rate. */
-  readonly sampleRate: number;
   /** Hear more of the track. */
   hear(samples: Float32Array): void;
   /** Where speech starts and stops, as it is found. */

@@ -231,8 +231,8 @@ describe('the sherpa runtime, listening live', () => {
     const detector = materialised('silero', DETECTOR);
     const edges = await run(function* () {
       const transcriber = yield* createSherpaTranscriber(materialised('transducer', TRANSDUCER), {}, { load: () => engine.module }, detector);
-      const live = yield* transcriber.live!();
-      expect(live.sampleRate).toBe(16_000);
+      expect(transcriber.live!.sampleRate).toBe(16_000);
+      const live = yield* transcriber.live!.listen();
       // Quiet, speech, quiet, a long quiet, speech again: handed over in pieces that fit no window.
       const track = joined(quiet(4), spoken(6), quiet(4), quiet(16), spoken(2));
       for (let at = 0; at < track.length; at += 700) live.hear(track.subarray(at, at + 700));
@@ -257,7 +257,7 @@ describe('the sherpa runtime, listening live', () => {
     const engine = listeningEngine();
     const texts = await run(function* () {
       const transcriber = yield* createSherpaTranscriber(materialised('transducer', TRANSDUCER), {}, { load: () => engine.module }, materialised('silero', DETECTOR));
-      const live = yield* transcriber.live!({ terms: ['lloyal'], strength: 'hint' });
+      const live = yield* transcriber.live!.listen({ terms: ['lloyal'], strength: 'hint' });
       live.hear(spoken(8));
       return yield* all([live.read(0, 1000), live.read(1000, 4000)]);
     });
@@ -271,7 +271,7 @@ describe('the sherpa runtime, listening live', () => {
     const engine = listeningEngine();
     await run(function* () {
       const transcriber = yield* createSherpaTranscriber(materialised('transducer', TRANSDUCER), {}, { load: () => engine.module }, materialised('silero', DETECTOR));
-      const live = yield* transcriber.live!();
+      const live = yield* transcriber.live!.listen();
       live.hear(spoken(4));
       yield* race([live.read(0, 2000), sleep(0)]);
       engine.log.push('left');
@@ -285,7 +285,7 @@ describe('the sherpa runtime, listening live', () => {
     await run(function* () {
       yield* Attachments.set(store);
       const transcriber = yield* createSherpaTranscriber(materialised('transducer', TRANSDUCER), {}, { load: () => engine.module }, materialised('silero', DETECTOR));
-      const live = yield* transcriber.live!();
+      const live = yield* transcriber.live!.listen();
       live.hear(spoken(4));
       const reading = yield* spawn(() => live.read(0, 2000));
       yield* sleep(0);

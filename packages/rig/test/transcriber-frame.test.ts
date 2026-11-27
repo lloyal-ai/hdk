@@ -52,7 +52,7 @@ describe('listening live, from the frame', () => {
   it('places a start before speech was noticed and a stop where the quiet began, never out of order', async () => {
     const { transcriber } = engine();
     const edges = await run(function* () {
-      const live = yield* transcriber.live!();
+      const live = yield* transcriber.live!.listen();
       // Ten quiet windows, three of speech, four quiet; handed over in pieces that fit no window.
       const track = sound(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0);
       for (let at = 0; at < track.length; at += 70) live.hear(track.subarray(at, at + 70));
@@ -69,7 +69,7 @@ describe('listening live, from the frame', () => {
   it('reads what is held between two positions, with the bias it was opened with, one reading at a time', async () => {
     const { transcriber, log } = engine();
     const readings = await run(function* () {
-      const live = yield* transcriber.live!({ terms: ['lloyal'], strength: 'hint' });
+      const live = yield* transcriber.live!.listen({ terms: ['lloyal'], strength: 'hint' });
       live.hear(sound(1, 1, 1, 1, 1));
       // A stretch that runs past what has been heard is read to where the sound ends.
       return yield* all([live.read(0, 200), live.read(200, 9000)]);

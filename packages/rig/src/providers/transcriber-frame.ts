@@ -81,7 +81,11 @@ function heldTrack(capacity: number): { add(samples: Float32Array): void; betwee
 
 /** Listening to one track, built from a frame. `line` is the engine's one line of work, which every reading holds. */
 function liveOf(frame: LiveFrame, line: Permits): NonNullable<Transcriber['live']> {
-  return (bias) => resource<LiveTranscript>(function* (provide) {
+  return { sampleRate: frame.sampleRate, listen: (bias) => listeningWith(frame, line, bias) };
+}
+
+function listeningWith(frame: LiveFrame, line: Permits, bias: TranscriptBias | undefined): Operation<LiveTranscript> {
+  return resource<LiveTranscript>(function* (provide) {
     const speaksAfter = frame.detect();
     const track = heldTrack(HELD_SECONDS * frame.sampleRate);
     const edges = createQueue<SpeechEdge, void>();
@@ -106,7 +110,6 @@ function liveOf(frame: LiveFrame, line: Permits): NonNullable<Transcriber['live'
     };
     try {
       yield* provide({
-        sampleRate: frame.sampleRate,
         hear(samples) {
           track.add(samples);
           const sound = new Float32Array(unjudged.length + samples.length);

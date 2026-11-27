@@ -148,7 +148,7 @@ describe.skipIf(!bundle || !wav || !detectorBundle)('the sherpa runtime listenin
       const sound = at16k(new Uint8Array(readFileSync(wav!)));
       const heard = await run(function* () {
         const transcriber = yield* createSherpaTranscriber(bundle!, {}, {}, detector);
-        const live = yield* transcriber.live!();
+        const live = yield* transcriber.live!.listen();
         // As a microphone hands it over: a little at a time.
         for (let at = 0; at < sound.length; at += 2048) live.hear(sound.subarray(at, at + 2048));
         const began = (yield* live.edges.next()).value as { speaking: true; startSample: number };
