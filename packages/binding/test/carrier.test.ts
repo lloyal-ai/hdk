@@ -4,7 +4,7 @@
  * rule is pinned here on a fake carrier and each carrier's test pins only what is its own.
  */
 import { describe, it, expect } from 'vitest';
-import { channelOver } from '../src/carrier';
+import { channelOver, holding } from '../src/carrier';
 import type { Carrier } from '../src/carrier';
 
 /** A carrier the test drives: it records what is posted and lets the test speak as the far end. */
@@ -170,5 +170,40 @@ describe('a channel over a carrier', () => {
     far.goAway();
 
     expect(closes).toBe(0);
+  });
+});
+
+describe('a carrier that holds what arrives', () => {
+  it('keeps what arrives before anybody listens and hands it over, in order, to the first that does', () => {
+    const far = fakeCarrier();
+    const channel = channelOver(holding(far.carrier));
+
+    far.arrive('first');
+    far.arrive('second');
+    const heard: unknown[] = [];
+    channel.onMessage((m) => heard.push(m));
+    far.arrive('third');
+
+    expect(heard).toEqual(['first', 'second', 'third']);
+    // What it kept went to the first listener alone; a later one hears only what arrives after it.
+    const late: unknown[] = [];
+    channel.onMessage((m) => late.push(m));
+    far.arrive('fourth');
+    expect(late).toEqual(['fourth']);
+    expect(heard).toEqual(['first', 'second', 'third', 'fourth']);
+  });
+
+  it('posts, says the far end has gone and closes as the carrier it holds for', () => {
+    const far = fakeCarrier();
+    const channel = channelOver(holding(far.carrier));
+    let closes = 0;
+    channel.onClose(() => { closes += 1; });
+
+    channel.send('out');
+    far.goAway();
+
+    expect(far.posted).toEqual(['out']);
+    expect(closes).toBe(1);
+    expect(far.closes).toBe(1);
   });
 });

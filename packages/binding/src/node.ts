@@ -27,11 +27,12 @@ import type {
 } from "./index";
 
 import { fork, type ChildProcess } from "node:child_process";
-import { channelOver } from "./carrier";
+import { channelOver, framedChannel } from "./carrier";
 import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { pack, unpack } from "./wire";
 import { isLiveHandOff } from "./live";
+import { liveFraming } from "./live-socket";
 import type { LiveHandOff } from "./live";
 import { portCarrier, portChannel } from "./port";
 import type { ChannelPort, ListenedPort, PortMessage } from "./port";
@@ -315,15 +316,9 @@ export function channel(): EngineChannel {
   // A *handle*, not the wire: each consumer gets its own listeners and its own lifetime, so disposing one (the ingest
   // responder) cannot deafen another (the command/event binding) on the same channel. The wire is the process's, so
   // no handle lets go of it.
-  const over = channelOver(shellCarrier(pp));
-  return {
-    ...over,
-    // Framed before the channel's own guard: a frame that uses the reserved key is the sender's bug, and it must not
-    // be mistaken for the channel dying. The carrier posts what was framed here; framing there as well would walk
-    // into the key the first walk made.
-    send: (message: unknown): void => over.send(pack(message)),
-    onMessage: (listener) => over.onMessage((framed) => listener(unpack(framed))),
-  };
+  // Framed over the channel, not inside its carrier: a frame that uses the reserved key is the sender's bug, and it
+  // must not be mistaken for the channel dying.
+  return framedChannel(channelOver(shellCarrier(pp)), { encode: pack, decode: unpack });
 }
 
 /**
@@ -402,26 +397,42 @@ export function ipc<E, C>(): Binding<E, C> {
  * transport-library-agnostic.
  */
 export interface WsServerSocket {
-  send(data: string): void;
-  on(event: "message", listener: (data: unknown) => void): void;
+  send(data: string | ArrayBuffer): void;
+  on(event: "message", listener: (data: unknown, isBinary?: boolean) => void): void;
   on(event: "close", listener: () => void): void;
-  off?(event: "message", listener: (data: unknown) => void): void;
+  off?(event: "message", listener: (data: unknown, isBinary?: boolean) => void): void;
   off?(event: "close", listener: () => void): void;
 }
 
 /**
- * A channel over a server-side socket: what arrives is handed over as the socket delivered it, and what is sent is
- * posted as it is, so what a frame is made of stays with whoever holds the channel.
+ * A channel over a server-side socket: a text frame arrives as a string and a binary one as its bytes, and what is
+ * sent is posted as it is, so what a frame is made of stays with whoever holds the channel.
  *
  * A handle, never the owner: several bindings may share one socket, so closing this leaves the socket open. Whoever
  * opened the socket closes it, and can do so when this channel says it has closed.
  */
 export function socketChannel(socket: WsServerSocket): EngineChannel {
-  return channelOver({
-    post: (data) => socket.send(data as string),
+  return channelOver(socketCarrier(socket));
+}
+
+/**
+ * The engine's end of a live stream on a served host, over the socket its view opened for it: the stream's messages
+ * framed for a socket, as the browser's end frames them.
+ *
+ * The socket is the stream's alone, so closing the channel closes the socket, which is what tells the view that the
+ * engine has finished with the stream.
+ */
+export function liveSocketChannel(socket: WsServerSocket & { close(): void }): EngineChannel {
+  return framedChannel(channelOver({ ...socketCarrier(socket), close: () => socket.close() }), liveFraming());
+}
+
+/** How a server-side socket carries. It does not close the socket, which a holder may share. */
+function socketCarrier(socket: WsServerSocket): Carrier {
+  return {
+    post: (frame) => socket.send(frame as string | ArrayBuffer),
     listen(listener) {
-      // One argument only: a socket hands a listener the data and then whether it was binary.
-      const heard = (data: unknown): void => listener(data);
+      // A socket that says a frame was not binary hands its text over as bytes all the same.
+      const heard = (data: unknown, isBinary?: boolean): void => listener(isBinary === false ? String(data) : data);
       socket.on("message", heard);
       return () => void socket.off?.("message", heard);
     },
@@ -429,7 +440,7 @@ export function socketChannel(socket: WsServerSocket): EngineChannel {
       socket.on("close", gone);
       return () => void socket.off?.("close", gone);
     },
-  });
+  };
 }
 
 export interface WssOpts<E, C> {

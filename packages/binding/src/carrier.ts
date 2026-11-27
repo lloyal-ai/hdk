@@ -79,3 +79,47 @@ export function channelOver(carrier: Carrier): EngineChannel {
     close,
   };
 }
+
+/** How a channel's messages are written for a carrier that cannot carry them as they are. */
+export interface Framing {
+  /** The frame for a message. A throw is the sender's error, and is never taken for the far end going. */
+  encode(message: unknown): unknown;
+  /** The message a frame holds, or `undefined` for a frame that holds none, which is dropped. */
+  decode(frame: unknown): unknown;
+}
+
+/** A channel whose messages cross `over` framed. */
+export function framedChannel(over: EngineChannel, framing: Framing): EngineChannel {
+  return {
+    ...over,
+    send: (message: unknown): void => over.send(framing.encode(message)),
+    onMessage: (listener) =>
+      over.onMessage((frame) => {
+        const message = framing.decode(frame);
+        if (message !== undefined) listener(message);
+      }),
+  };
+}
+
+/**
+ * A carrier that keeps what arrives until it is first listened to, then hands it over in order. For a kind that
+ * delivers whether or not anybody is listening, as a socket does, so its channel loses nothing between being made
+ * and being heard. A port needs none of this: it holds its own.
+ */
+export function holding(carrier: Carrier): Carrier {
+  let held: unknown[] | undefined = [];
+  const stopHolding = carrier.listen((message) => held?.push(message));
+  return {
+    ...carrier,
+    listen(listener) {
+      const detach = carrier.listen(listener);
+      if (held !== undefined) {
+        const waiting = held;
+        held = undefined;
+        stopHolding();
+        for (const message of waiting) listener(message);
+      }
+      return detach;
+    },
+  };
+}

@@ -6,8 +6,8 @@
  * pair; this pins both ends of the hand-off to one frame and one rule, on fakes of the two carriers.
  */
 import { afterEach, describe, it, expect } from 'vitest';
-import { isLiveAddress, liveAddress } from '../src/live';
-import { engineChildOf, tryLiveChannels } from '../src/node';
+import { isLiveAddress, liveAddress, liveSocketPath, readLiveSocketPath } from '../src/live';
+import { engineChildOf, liveSocketChannel, tryLiveChannels } from '../src/node';
 import type { EngineChannel, UtilityChild } from '../src/node';
 
 describe('a live stream\'s address', () => {
@@ -132,5 +132,73 @@ describe('the shell\'s end: handing the engine a stream\'s channel', () => {
   it('has no such verb on a forked child, whose channel carries no ports', () => {
     const forked = { send: () => true, on() { return forked; }, off() { return forked; }, kill: () => true, connected: true, killed: false };
     expect(engineChildOf(forked as never).live).toBeUndefined();
+  });
+});
+
+describe('where a stream\'s socket connects on a served host', () => {
+  const SESSION = '0b5c1d6e-1111-4222-8333-444455556666';
+
+  it('is a path that names the session and the stream, read back as the same two', () => {
+    const path = liveSocketPath(SESSION, 'live://a1b2');
+    expect(path).toBe(`/live/${SESSION}/a1b2`);
+    expect(readLiveSocketPath(path)).toEqual({ session: SESSION, stream: 'live://a1b2' });
+    expect(readLiveSocketPath(`${path}?x=1`)).toEqual({ session: SESSION, stream: 'live://a1b2' });
+    // A host mounted under a path of its own is reached at that path, and the stream's follows it.
+    expect(readLiveSocketPath(`/app${path}`)).toEqual({ session: SESSION, stream: 'live://a1b2' });
+  });
+
+  it('reads nothing from a path that is not one', () => {
+    for (const other of [undefined, '', '/', '/live', `/live/${SESSION}`, `/live/${SESSION}/a1/b2`, '/live//a1', `/live/${SESSION}/a..b`, `/other/${SESSION}/a1`]) {
+      expect(readLiveSocketPath(other), String(other)).toBeUndefined();
+    }
+  });
+});
+
+describe('the engine\'s end of a stream over a socket', () => {
+  /** A server socket the test drives, as the `ws` library hands one over: text and bytes alike arrive as bytes,
+   *  with a flag that says which. */
+  function fakeSocket() {
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {};
+    const sent: unknown[] = [];
+    let closes = 0;
+    return {
+      socket: {
+        send(data: unknown) { sent.push(data); },
+        on(event: string, listener: (...args: unknown[]) => void) { (listeners[event] ??= []).push(listener); },
+        off(event: string, listener: (...args: unknown[]) => void) { listeners[event] = (listeners[event] ?? []).filter((l) => l !== listener); },
+        close() { closes += 1; for (const l of [...(listeners['close'] ?? [])]) l(); },
+      },
+      sent,
+      text: (message: unknown) => { for (const l of [...(listeners['message'] ?? [])]) l(Buffer.from(JSON.stringify(message)), false); },
+      get closes() { return closes; },
+    };
+  }
+
+  it('frames what the engine sends for a socket, and hears what the view sends', () => {
+    const far = fakeSocket();
+    const channel = liveSocketChannel(far.socket as never);
+    const heard: unknown[] = [];
+    channel.onMessage((m) => heard.push(m));
+
+    far.text({ type: 'speak', requestId: 'r1', text: 'hello' });
+    channel.send({ type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 });
+    channel.send({ type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array([0.5]) });
+
+    expect(heard).toEqual([{ type: 'speak', requestId: 'r1', text: 'hello' }]);
+    expect(typeof far.sent[0]).toBe('string');
+    expect(far.sent[1]).toBeInstanceOf(ArrayBuffer);
+    expect((far.sent[1] as ArrayBuffer).byteLength).toBe(16 + 4);
+  });
+
+  it('closing it closes the socket, which is the stream\'s alone, and tells the view the engine has finished', () => {
+    const far = fakeSocket();
+    const channel = liveSocketChannel(far.socket as never);
+    let closes = 0;
+    channel.onClose(() => { closes += 1; });
+
+    channel.close();
+
+    expect(far.closes).toBe(1);
+    expect(closes).toBe(1);
   });
 });
