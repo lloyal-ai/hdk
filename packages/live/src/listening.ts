@@ -18,7 +18,7 @@ import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { SpeechEdge, Transcriber, TranscriptionPolicy } from '@lloyal-labs/rig';
 
 /** Something a listener found on a track. One kind for each thing that can be found. */
-export type LiveFact = LiveHearing | LiveHeard;
+export type Finding = LiveHearing | LiveHeard;
 
 /** Something that listens to a track. */
 export interface Listener {
@@ -31,7 +31,7 @@ export interface Listener {
    * it: one that takes its time holds up nobody else. The samples are every listener's, so none writes to them.
    * Whatever it finds it says through `found`, one thing at a time: what was found never waits in a line.
    */
-  listen(track: string, sound: Subscription<Float32Array, void>, found: (fact: LiveFact) => Operation<void>): Operation<void>;
+  listen(track: string, sound: Subscription<Float32Array, void>, found: (finding: Finding) => Operation<void>): Operation<void>;
 }
 
 /** When what is being said is read and when it is over, in seconds of its track. */
@@ -61,7 +61,7 @@ interface Piece {
 /** What is being said after something happened on its track, and what is to be read because of it. */
 interface Step {
   readonly piece: Piece | undefined;
-  readonly read?: { readonly type: LiveFact['type']; readonly piece: Piece; readonly endSample: number };
+  readonly read?: { readonly type: Finding['type']; readonly piece: Piece; readonly endSample: number };
 }
 
 /** After speech has started or stopped. Speech that starts again within a short pause goes on with the piece that

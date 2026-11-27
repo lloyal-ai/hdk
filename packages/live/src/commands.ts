@@ -21,9 +21,9 @@ import type { CommandGroup } from '@lloyal-labs/rig';
 import type { TranscriptionPolicy } from '@lloyal-labs/rig';
 import { reason } from './reason';
 import { transcriptionListener } from './listening';
-import type { Listener, LiveFact } from './listening';
+import type { Listener } from './listening';
 import { heardFrom, serveStream } from './stream';
-import type { StreamChannel, StreamServing, StreamSpeech } from './stream';
+import type { LiveStream, StreamChannel, StreamServing, StreamSpeech } from './stream';
 
 /** What is heard on a stream is transcribed under the harness's transcription policy. */
 export interface LiveCommandsOptions extends TranscriptionPolicy {
@@ -32,9 +32,9 @@ export interface LiveCommandsOptions extends TranscriptionPolicy {
   models?: { speech?: string; transcription?: string };
   /** Listeners of the harness's own, beside the transcriber: each hears every track a view sends at its rate. */
   listeners?: readonly Listener[];
-  /** What the harness does with each thing a listener finds on a track, of whatever kind: what is being said,
-   *  what was said. The listener that found it finds nothing more until this returns. */
-  found?: (fact: LiveFact) => Operation<void>;
+  /** What the harness does on a stream. It is run once for each stream that opens, handed the stream, and ended
+   *  with it: whatever it started on the stream goes when the stream does. */
+  join?: (stream: LiveStream) => Operation<void>;
 }
 
 /** What a view is told of the services a stream carries. */
@@ -60,7 +60,7 @@ interface Opened {
 }
 
 /** The commands that describe, open and close a live stream. */
-export function useLiveCommands({ wire, models = {}, listeners = [], found, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
+export function useLiveCommands({ wire, models = {}, listeners = [], join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
     const { speech, transcription } = (yield* Services.get()) ?? {};
@@ -82,7 +82,7 @@ export function useLiveCommands({ wire, models = {}, listeners = [], found, bias
     const hearing = carried.flatMap((part) => part.listeners ?? []);
     // A stream is offered where this session's placement can hand over its channel and something would be
     // carried on it.
-    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0) ? { speaking, listeners: hearing, found } : undefined;
+    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0) ? { speaking, listeners: hearing, join } : undefined;
     const capabilities: LiveCapabilities = serving
       ? Object.assign({ enabled: true as const, retain: ADMITS.retain }, ...carried.map((part) => part.offered))
       : { enabled: false };
@@ -131,7 +131,7 @@ export function useLiveCommands({ wire, models = {}, listeners = [], found, bias
           streams.set(stream, opened);
           yield* owner.spawn(function* () {
             function* served(): Operation<void> {
-              yield* serveStream(yield* arrived.operation, serving);
+              yield* serveStream(yield* arrived.operation, serving, { address: stream, retained: command.retain === true });
             }
             let message: string | undefined;
             try {

@@ -157,8 +157,8 @@ export const has = (needle: string) => (lines: string[]): boolean => lines.some(
 export const TRACK = '{"type":"track","track":"agent","participant":"agent","sampleRate":24000}';
 
 
-/** How a fake transcriber reads a stretch of a track. */
-export type Reads = (startSample: number, endSample: number) => string;
+/** How a fake transcriber reads a stretch of a track: the words, at once or when it is ready to say them. */
+export type Reads = (startSample: number, endSample: number) => string | Operation<string>;
 
 /**
  * A transcriber that listens. It calls a piece of sound speech when its first sample is not zero and places each
@@ -196,7 +196,8 @@ export function listeningTranscriber(timeline: unknown[], reads: Reads = (start,
           *read(startSample, endSample) {
             timeline.push(`reads ${startSample}..${endSample}`);
             yield* sleep(0);
-            return { text: reads(startSample, endSample), language: 'en' };
+            const text = reads(startSample, endSample);
+            return { text: typeof text === 'string' ? text : yield* text, language: 'en' };
           },
         };
       },

@@ -1,0 +1,188 @@
+/**
+ * A stream as the harness holds it: handed over when it opens, for as long as it is open, with its record to
+ * read, its tracks, a way to speak on it and a way to end it.
+ */
+import { describe, expect, it } from 'vitest';
+import { each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
+import type { LiveFact, LiveStream } from '../src/stream';
+import { has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
+
+const MIC = { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 };
+const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
+
+describe('a stream, as the harness holds it', () => {
+  it('is handed over once for each stream that opens, by its address, and let go when the stream closes', async () => {
+    const seen: string[] = [];
+    await session({ options: { *join(stream) {
+      seen.push(`joined ${stream.address} retained=${stream.retained}`);
+      yield* ensure(() => { seen.push(`left ${stream.address}`); });
+      yield* suspend();
+    } } }, function* (s) {
+      const first = yield* s.open('open-1');
+      const second = yield* s.open('open-2');
+      s.hand(first);
+      s.hand(second);
+      yield* s.until(() => seen.length === 2);
+      expect(seen).toEqual([`joined ${first} retained=false`, `joined ${second} retained=false`]);
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream: first });
+      yield* s.until(has('"live:closed"'));
+      expect(seen).toEqual([`joined ${first} retained=false`, `joined ${second} retained=false`, `left ${first}`]);
+    });
+    expect(seen).toHaveLength(4);
+  });
+
+  it('keeps two streams apart while both are in use: each has its own track, its own count and its own record', async () => {
+    const records = new Map<string, string[]>();
+    const lines = await session({ speech: { one: [2], two: [4] }, options: { *join(stream) {
+      const record: string[] = [];
+      records.set(stream.address, record);
+      for (const fact of yield* each(stream.facts)) {
+        record.push(`${fact.type} ${fact.startSample}..${fact.endSample}`);
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const first = yield* s.open('open-1');
+      const second = yield* s.open('open-2');
+      const [a, b] = [s.hand(first), s.hand(second)];
+      a.say({ type: 'speak', requestId: 'say-a', text: 'one' });
+      b.say({ type: 'speak', requestId: 'say-b', text: 'two' });
+      yield* s.until((shown) => shown.filter((line) => line.includes('"spoken"')).length === 2);
+      expect(records.get(first)).toEqual(['spoken 0..2']);
+      expect(records.get(second)).toEqual(['spoken 0..4']);
+    });
+    expect(lines.filter((line) => line.startsWith('audio')).sort()).toEqual(['audio 0+2', 'audio 0+4']);
+  });
+
+  it('gives the harness the stream\'s record as it happens: what was heard and what was spoken, each on its track', async () => {
+    const record: LiveFact[] = [];
+    await session({ speech: { hello: [3] }, transcription: listeningTranscriber([]), options: { *join(stream) {
+      for (const fact of yield* each(stream.facts)) {
+        record.push(fact);
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'hello' });
+      yield* s.until(has('"spoken"'));
+      view.say(MIC);
+      let at = 0;
+      for (const pcm of [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]) {
+        view.say({ type: 'audio', track: 'mic', startSample: at, pcm });
+        at += pcm.length;
+        yield* sleep(1);
+      }
+      yield* s.until(() => record.some((fact) => fact.type === 'heard'));
+    });
+    expect(record).toEqual([
+      { type: 'spoken', requestId: 'say-1', track: 'agent', startSample: 0, endSample: 3, text: 'hello' },
+      { type: 'hearing', id: 'mic-1', track: 'mic', startSample: 3200, endSample: 9600, text: 'words 3200..9600', language: 'en' },
+      { type: 'heard', id: 'mic-1', track: 'mic', startSample: 3200, endSample: 11200, text: 'words 3200..11200', language: 'en' },
+    ]);
+  });
+
+  it('holds the record for a harness that takes its time, and holds up nothing while it does', async () => {
+    const record: string[] = [];
+    const ready = withResolvers<void>();
+    const reads: unknown[] = [];
+    await session({ transcription: listeningTranscriber(reads), options: { *join(stream) {
+      yield* ready.operation;
+      for (const fact of yield* each(stream.facts)) {
+        record.push(`${fact.type} ${fact.endSample}`);
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(MIC);
+      let at = 0;
+      for (const pcm of [...times(2, quiet), ...times(9, spoken), ...times(8, quiet)]) {
+        view.say({ type: 'audio', track: 'mic', startSample: at, pcm });
+        at += pcm.length;
+        yield* sleep(1);
+      }
+      // The view has been told everything and the harness has read nothing yet.
+      yield* s.until(has('"heard"'));
+      expect(reads).toEqual(['listening', 'reads 3200..9600', 'reads 3200..16000', 'reads 3200..17600']);
+      expect(record).toEqual([]);
+      ready.resolve();
+      yield* s.until(() => record.length === 3);
+    });
+    expect(record).toEqual(['hearing 9600', 'hearing 16000', 'heard 17600']);
+  });
+
+  it('lets the harness speak on the agent\'s track, and answers where on the track it was said', async () => {
+    let said: unknown;
+    const lines = await session({ speech: { 'One minute while I check.': [2, 2] }, options: { *join(stream) {
+      said = yield* stream.speak('One minute while I check.', { pauseAfterMs: 1 });
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => said !== undefined);
+    });
+    expect(said).toMatchObject({ type: 'spoken', track: 'agent', startSample: 0, endSample: 28, text: 'One minute while I check.' });
+    expect(lines.filter((line) => line.startsWith('audio'))).toEqual(['audio 0+2', 'audio 2+2', 'audio 4+24']);
+    expect(lines.some((line) => line.includes('"spoken"'))).toBe(true);
+  });
+
+  it('stops what the harness was saying when the harness stops saying it, once the engine has let go', async () => {
+    let timeline: unknown[] = [];
+    const stopped = withResolvers<void>();
+    await session({ speech: { long: 'endless', next: [1] }, options: { *join(stream) {
+      const speaking = yield* spawn(() => stream.speak('long'));
+      yield* stopped.operation;
+      yield* speaking.halt();
+      yield* stream.speak('next');
+    } } }, function* (s) {
+      timeline = s.timeline;
+      s.hand(yield* s.open());
+      yield* s.until(has('audio 0+1'));
+      stopped.resolve();
+      yield* s.until(has('"spoken"'));
+    });
+    const lines = shown(timeline);
+    const at = (needle: string): number => lines.findIndex((line) => line.includes(needle));
+    expect(at('engine lets go of "long"')).toBeGreaterThan(-1);
+    expect(at('"cancelled"')).toBeGreaterThan(at('engine lets go of "long"'));
+    expect(at('engine starts "next"')).toBeGreaterThan(at('"cancelled"'));
+  });
+
+  it('refuses to speak for the harness where no voice is bound', async () => {
+    let refused = '';
+    await session({ speech: false, transcription: listeningTranscriber([]), options: { *join(stream) {
+      try { yield* stream.speak('hello'); } catch (error) { refused = (error as Error).message; }
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => refused !== '');
+    });
+    expect(refused).toBe('This app does not speak.');
+  });
+
+  it('knows each track on it: whose it is, its rate, and when it started', async () => {
+    let held: LiveStream | undefined;
+    const before = Date.now();
+    await session({ transcription: listeningTranscriber([]), options: { *join(stream) { held = stream; yield* suspend(); } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(MIC);
+      yield* s.until(() => held?.tracks.has('mic') === true);
+    });
+    expect([...held!.tracks.values()].map(({ startedAt, ...track }) => track)).toEqual([
+      { track: 'agent', participant: 'agent', sampleRate: 24_000 },
+      { track: 'mic', participant: 'you', sampleRate: 16_000 },
+    ]);
+    for (const { startedAt } of held!.tracks.values()) {
+      expect(startedAt).toBeGreaterThanOrEqual(before);
+      expect(startedAt).toBeLessThanOrEqual(Date.now());
+    }
+  });
+
+  it('ends when the harness closes it, saying why, and when what the harness was doing on it fails', async () => {
+    const closed = await session({ options: { *join(stream) { stream.close('The call was ended.'); } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(closed.find((line) => line.includes('live:closed'))).toContain('"message":"The call was ended."');
+    const failed = await session({ options: { *join() { throw new Error('the stage fell over'); } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(failed.find((line) => line.includes('live:closed'))).toContain('"message":"the stage fell over"');
+  });
+});

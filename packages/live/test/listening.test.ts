@@ -6,7 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { each, sleep, withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { Listener, LiveFact } from '../src/listening';
+import type { Finding, Listener } from '../src/listening';
+import type { LiveFact } from '../src/stream';
 import { has, listeningTranscriber, quiet, session, spoken } from './harness';
 import type { Session } from './harness';
 
@@ -93,16 +94,14 @@ describe('hearing what is said on a stream', () => {
   });
 
   it('starts another piece when speech starts again long after one stopped, even when both are learned of at once', async () => {
-    const taken = withResolvers<void>();
-    const lines = await session({
-      transcription: listeningTranscriber([]),
-      options: { *found(found) { if (found.endSample === 9600) yield* taken.operation; } },
-    }, function* (s) {
+    const ready = withResolvers<void>();
+    // The first reading takes its time, so the stop and the start after it are both waiting when it is done.
+    const reads = (start: number, end: number) => (end === 9600 ? (function* () { yield* ready.operation; return `words ${start}..${end}`; })() : `words ${start}..${end}`);
+    const lines = await session({ transcription: listeningTranscriber([], reads) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(MIC);
-      // While the harness holds the first thing found: the speech stops, a second of quiet, and speech again.
       const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(10, quiet), ...times(5, spoken)]);
-      taken.resolve();
+      ready.resolve();
       yield* say(view, times(8, quiet), at);
       yield* s.until((shown) => shown.filter((line) => line.includes('"heard"')).length === 2);
     });
@@ -160,17 +159,25 @@ describe('hearing what is said on a stream', () => {
     const facts: LiveFact[] = [];
     const lines = await session({
       transcription: listeningTranscriber([]),
-      options: { listeners: [counting], *found(fact) { facts.push(fact); } },
+      options: {
+        listeners: [counting],
+        *join(stream) {
+          for (const fact of yield* each(stream.facts)) {
+            facts.push(fact);
+            yield* each.next();
+          }
+        },
+      },
     }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(MIC);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
       yield* s.until(has('"mic-1"'));
-      yield* s.until(() => facts.some((found) => found.type === 'heard' && found.id === 'mic-1'));
+      yield* s.until(() => facts.some((found) => found.type === 'heard' && (found as Finding).id === 'mic-1'));
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(lines).toContain('{"type":"heard","id":"count-1","track":"mic","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
-    expect(facts.map((found) => `${found.type} ${found.id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
+    expect(facts.map((found) => `${found.type} ${(found as Finding).id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
   });
 
   it('lets a listener take its time: it holds up neither the stream nor another listener, and misses none of the track', async () => {
@@ -198,24 +205,6 @@ describe('hearing what is said on a stream', () => {
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(listened(lines).at(-1)).toBe(fact('heard', 'mic-1', 11200, 'words 3200..11200'));
-  });
-
-  it('reads nothing more of a track until the harness has taken what was found, then reads up to the latest sound', async () => {
-    const reads: unknown[] = [];
-    const taken = withResolvers<void>();
-    const lines = await session({
-      transcription: listeningTranscriber(reads),
-      options: { *found(fact) { if (fact.endSample === 9600) yield* taken.operation; } },
-    }, function* (s) {
-      const view = s.hand(yield* s.open());
-      view.say(MIC);
-      const at = yield* say(view, [...times(2, quiet), ...times(14, spoken)]);
-      expect(reads).toEqual(['listening', 'reads 3200..9600']);
-      taken.resolve();
-      yield* s.until(has(`"endSample":${at}`));
-      expect(reads).toEqual(['listening', 'reads 3200..9600', `reads 3200..${at}`]);
-    });
-    expect(listened(lines).map((line) => (JSON.parse(line) as LiveFact).endSample)).toEqual([9600, 25600]);
   });
 
   it('ends a stream whose view sends a track\'s sound out of place, since a position on the track would no longer be the view\'s', async () => {
