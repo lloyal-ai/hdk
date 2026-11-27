@@ -84,13 +84,20 @@ export type LiveEvent =
 
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
-  /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it. */
-  | { type: 'speak'; requestId: string; text: string; voice?: Descriptor }
+  /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it.
+   *  `pauseAfterMs` is silence left on the track after the words, which is part of the utterance's place on it. */
+  | { type: 'speak'; requestId: string; text: string; voice?: Descriptor; pauseAfterMs?: number }
   | { type: 'cancel'; requestId: string };
+
+/** The longest silence one utterance may ask for after its words. */
+const LONGEST_PAUSE_MS = 60_000;
+
+const isPause = (value: unknown): boolean =>
+  value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
-  speak: (message) => typeof message.text === 'string' && message.text.trim() !== '',
+  speak: (message) => typeof message.text === 'string' && message.text.trim() !== '' && isPause(message.pauseAfterMs),
   cancel: () => true,
 };
 

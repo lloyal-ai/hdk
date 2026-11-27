@@ -209,6 +209,8 @@ describe('what a view may send on a stream', () => {
   it('is a verb the stream knows, under a request to answer, with what the verb needs', () => {
     expect(isLiveStreamCommand({ type: 'speak', requestId: 'r1', text: 'hello' })).toBe(true);
     expect(isLiveStreamCommand({ type: 'cancel', requestId: 'r1' })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: 600 })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: 0 })).toBe(true);
   });
 
   it('is nothing else: no request, nothing to say, no such verb, not a message', () => {
@@ -216,6 +218,10 @@ describe('what a view may send on a stream', () => {
       { type: 'speak', text: 'hello' },
       { type: 'speak', requestId: 'r1', text: '   ' },
       { type: 'speak', requestId: 'r1' },
+      { type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: -1 },
+      { type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: 60_001 },
+      { type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: '600' },
+      { type: 'speak', requestId: 'r1', text: 'hello', pauseAfterMs: Number.NaN },
       { type: 'sing', requestId: 'r1', text: 'hello' },
       { type: 'toString', requestId: 'r1' },
       { requestId: 'r1' },

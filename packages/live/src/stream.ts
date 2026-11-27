@@ -3,7 +3,8 @@
  *
  * The agent is a participant with a track of its own. The track is announced before its first samples, every
  * frame says where on the track it sits as a count of samples, and an utterance ends by saying the range it took.
- * Utterances are spoken one at a time in the order they were asked for, so the track has one count.
+ * Utterances are spoken one at a time in the order they were asked for, so the track has one count. The silence
+ * an utterance asks for after its words is samples like any other, inside the range it took.
  *
  * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
@@ -33,17 +34,19 @@ type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
 interface Utterance {
   readonly requestId: string;
   readonly text: string;
+  readonly pauseAfterMs: number;
   readonly cancelled: boolean;
   readonly whenCancelled: Operation<void>;
   cancel(): void;
 }
 
-function utteranceOf({ requestId, text }: Speak): Utterance {
+function utteranceOf({ requestId, text, pauseAfterMs = 0 }: Speak): Utterance {
   const cancelling = withResolvers<void>();
   let cancelled = false;
   return {
     requestId,
     text,
+    pauseAfterMs,
     get cancelled() { return cancelled; },
     whenCancelled: cancelling.operation,
     cancel() {
@@ -56,13 +59,21 @@ function utteranceOf({ requestId, text }: Speak): Utterance {
 /** Speak each utterance in the order it was asked for, on one count of the track's samples. */
 function* speakInTurn(speech: Speech, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, ended: (utterance: Utterance) => void): Operation<void> {
   let position = 0;
+  const sound = (pcm: Float32Array): void => {
+    say({ type: 'audio', track: AGENT, startSample: position, pcm });
+    position += pcm.length;
+  };
   function* voiced(text: string): Operation<void> {
     for (const pcm of yield* each(speech.speak(text))) {
-      say({ type: 'audio', track: AGENT, startSample: position, pcm });
-      position += pcm.length;
+      sound(pcm);
       yield* each.next();
     }
   }
+  /** The silence an utterance asked for after its words. One that was cancelled is over where it stopped. */
+  const rest = ({ cancelled, pauseAfterMs }: Utterance): void => {
+    const samples = cancelled ? 0 : Math.round((pauseAfterMs * speech.sampleRate) / 1000);
+    if (samples > 0) sound(new Float32Array(samples));
+  };
   for (;;) {
     const { value: utterance } = yield* asked.next();
     const { requestId } = utterance;
@@ -70,6 +81,7 @@ function* speakInTurn(speech: Speech, asked: Queue<Utterance, never>, say: (even
     try {
       // The race ends a cancelled utterance only once the speech service has let go of it.
       if (!utterance.cancelled) yield* race([utterance.whenCancelled, voiced(utterance.text)]);
+      rest(utterance);
       say(utterance.cancelled ? { type: 'cancelled', requestId } : { type: 'spoken', requestId, track: AGENT, startSample, endSample: position });
     } catch (error) {
       say({ type: 'error', requestId, message: reason(error) });

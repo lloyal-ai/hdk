@@ -201,6 +201,38 @@ describe('the agent speaking on a stream', () => {
     ]);
   });
 
+  it('leaves the silence it is asked for after an utterance, as samples on the same count', async () => {
+    const lines = await session({ speech: { one: [2], two: [4] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'one', pauseAfterMs: 500 });
+      view.say({ type: 'speak', requestId: 'say-2', text: 'two' });
+      yield* s.until(has('"requestId":"say-2","track"'));
+    });
+    // Half a second at 24,000 samples a second: the pause is part of the utterance's place on the track.
+    expect(lines.slice(2)).toEqual([
+      'engine starts "one"',
+      'audio 0+2',
+      'engine lets go of "one"',
+      'audio 2+12000',
+      '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":12002}',
+      'engine starts "two"',
+      'audio 12002+4',
+      'engine lets go of "two"',
+      '{"type":"spoken","requestId":"say-2","track":"agent","startSample":12002,"endSample":12006}',
+    ]);
+  });
+
+  it('leaves no silence after an utterance that was cancelled', async () => {
+    const lines = await session({ speech: { long: 'endless' } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'long', pauseAfterMs: 500 });
+      yield* s.until(has('audio 0+'));
+      view.say({ type: 'cancel', requestId: 'say-1' });
+      yield* s.until(has('"cancelled"'));
+    });
+    expect(lines.some((line) => line.endsWith('+12000'))).toBe(false);
+  });
+
   it('speaks what it is asked in the order asked, one utterance at a time, on one count of samples', async () => {
     const lines = await session({ speech: { one: [2], two: [4] } }, function* (s) {
       const view = s.hand(yield* s.open());
