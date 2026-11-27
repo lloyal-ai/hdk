@@ -91,12 +91,12 @@ describe('a live stream a view holds', () => {
     const { bridge, streams } = harness();
     const live = liveStream(bridge);
     live.use({});
-    const mic = { track: 'mic', participant: 'you', sampleRate: 16_000 };
-    live.sound(mic, new Float32Array(1600));
-    live.sound(mic, new Float32Array(800));
+    const user = { track: 'user', participant: 'user', sampleRate: 16_000 };
+    live.sound(user, new Float32Array(1600));
+    live.sound(user, new Float32Array(800));
     await turn();
     expect(streams[0]!.said.map((said) => (said.type === 'audio' ? `audio ${said.startSample}+${said.pcm.length}` : said))).toEqual([
-      { type: 'track', ...mic },
+      { type: 'track', ...user },
       'audio 0+1600',
       'audio 1600+800',
     ]);
@@ -106,11 +106,11 @@ describe('a live stream a view holds', () => {
     const { bridge, streams } = harness();
     const live = liveStream(bridge);
     live.use({});
-    const mic = { track: 'mic', participant: 'you', sampleRate: 16_000 };
-    live.sound(mic, new Float32Array(1600));
+    const user = { track: 'user', participant: 'user', sampleRate: 16_000 };
+    live.sound(user, new Float32Array(1600));
     await turn();
     streams[0]!.end();
-    live.sound(mic, new Float32Array(1600));
+    live.sound(user, new Float32Array(1600));
     await turn();
     expect(streams[1]!.said.map((said) => (said.type === 'audio' ? `audio ${said.startSample}+${said.pcm.length}` : said.type))).toEqual(['track', 'audio 0+1600']);
   });

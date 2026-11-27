@@ -55,8 +55,8 @@ type State = Pick<Listening, 'phase' | 'captions' | 'level' | 'error'>;
 
 const IDLE: State = { phase: 'idle', captions: [], level: 0 };
 
-/** The page's own track on its stream: the person at the microphone. */
-const MICROPHONE = { track: 'mic', participant: 'you' } as const;
+/** The view's own track on its stream: the user's voice, named for whose it is as the agent's is. */
+const USER = { track: 'user', participant: 'user' } as const;
 
 /** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
 interface Listener extends LiveFeature<State> {
@@ -78,7 +78,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
 
   /** A telling of what is being said takes the place of the last under its id. */
   const captioned = ({ id, track, text }: LiveHearing | LiveHeard, final: boolean): void => {
-    if (track !== MICROPHONE.track) return;
+    if (track !== USER.track) return;
     const { captions } = state.get();
     const caption: Caption = { id, text, final };
     const known = captions.some((existing) => existing.id === id);
@@ -113,7 +113,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
         signal: mine.signal,
         sampleRate,
         onSound: whileMine((samples, level) => {
-          live.sound({ ...MICROPHONE, sampleRate }, samples);
+          live.sound({ ...USER, sampleRate }, samples);
           state.set({ ...state.get(), level });
         }),
         onLost: whileMine((error) => end('error', error.message)),

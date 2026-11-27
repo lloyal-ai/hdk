@@ -214,19 +214,19 @@ describe('what a view may send on a stream', () => {
   });
 
   it('is also the sound of the view\'s own track: announced with whose it is and its rate, then its samples by position', () => {
-    expect(isLiveStreamCommand({ type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 })).toBe(true);
-    expect(isLiveStreamCommand({ type: 'audio', track: 'mic', startSample: 0, pcm: new Float32Array(4) })).toBe(true);
-    expect(isLiveStreamCommand({ type: 'audio', track: 'mic', startSample: 6400, pcm: new Float32Array(0) })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'audio', track: 'user', startSample: 0, pcm: new Float32Array(4) })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'audio', track: 'user', startSample: 6400, pcm: new Float32Array(0) })).toBe(true);
     for (const other of [
-      { type: 'track', track: 'mic', participant: 'you' },
-      { type: 'track', track: 'mic', participant: 'you', sampleRate: 0 },
-      { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000.5 },
-      { type: 'track', track: '', participant: 'you', sampleRate: 16_000 },
-      { type: 'track', track: 'a track', participant: 'you', sampleRate: 16_000 },
-      { type: 'track', track: 'mic', sampleRate: 16_000 },
-      { type: 'audio', track: 'mic', startSample: -1, pcm: new Float32Array(4) },
-      { type: 'audio', track: 'mic', startSample: 1.5, pcm: new Float32Array(4) },
-      { type: 'audio', track: 'mic', startSample: 0, pcm: [0, 0, 0, 0] },
+      { type: 'track', track: 'user', participant: 'user' },
+      { type: 'track', track: 'user', participant: 'user', sampleRate: 0 },
+      { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000.5 },
+      { type: 'track', track: '', participant: 'user', sampleRate: 16_000 },
+      { type: 'track', track: 'a track', participant: 'user', sampleRate: 16_000 },
+      { type: 'track', track: 'user', sampleRate: 16_000 },
+      { type: 'audio', track: 'user', startSample: -1, pcm: new Float32Array(4) },
+      { type: 'audio', track: 'user', startSample: 1.5, pcm: new Float32Array(4) },
+      { type: 'audio', track: 'user', startSample: 0, pcm: [0, 0, 0, 0] },
       { type: 'audio', startSample: 0, pcm: new Float32Array(4) },
     ]) {
       expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);

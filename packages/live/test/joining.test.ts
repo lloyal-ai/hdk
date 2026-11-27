@@ -7,7 +7,7 @@ import { each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
 import type { LiveFact, LiveStream } from '../src/stream';
 import { has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
 
-const MIC = { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 };
+const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
 const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
 
 describe('a stream, as the harness holds it', () => {
@@ -64,10 +64,10 @@ describe('a stream, as the harness holds it', () => {
       const view = s.hand(yield* s.open());
       view.say({ type: 'speak', requestId: 'say-1', text: 'hello' });
       yield* s.until(has('"spoken"'));
-      view.say(MIC);
+      view.say(USER);
       let at = 0;
       for (const pcm of [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]) {
-        view.say({ type: 'audio', track: 'mic', startSample: at, pcm });
+        view.say({ type: 'audio', track: 'user', startSample: at, pcm });
         at += pcm.length;
         yield* sleep(1);
       }
@@ -75,8 +75,8 @@ describe('a stream, as the harness holds it', () => {
     });
     expect(record).toEqual([
       { type: 'spoken', requestId: 'say-1', track: 'agent', startSample: 0, endSample: 3, text: 'hello' },
-      { type: 'hearing', id: 'mic-1', track: 'mic', startSample: 3200, endSample: 9600, text: 'words 3200..9600', language: 'en' },
-      { type: 'heard', id: 'mic-1', track: 'mic', startSample: 3200, endSample: 11200, text: 'words 3200..11200', language: 'en' },
+      { type: 'hearing', id: 'user-1', track: 'user', startSample: 3200, endSample: 9600, text: 'words 3200..9600', language: 'en' },
+      { type: 'heard', id: 'user-1', track: 'user', startSample: 3200, endSample: 11200, text: 'words 3200..11200', language: 'en' },
     ]);
   });
 
@@ -92,10 +92,10 @@ describe('a stream, as the harness holds it', () => {
       }
     } } }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       let at = 0;
       for (const pcm of [...times(2, quiet), ...times(9, spoken), ...times(8, quiet)]) {
-        view.say({ type: 'audio', track: 'mic', startSample: at, pcm });
+        view.say({ type: 'audio', track: 'user', startSample: at, pcm });
         at += pcm.length;
         yield* sleep(1);
       }
@@ -160,12 +160,12 @@ describe('a stream, as the harness holds it', () => {
     const before = Date.now();
     await session({ transcription: listeningTranscriber([]), options: { *join(stream) { held = stream; yield* suspend(); } } }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
-      yield* s.until(() => held?.tracks.has('mic') === true);
+      view.say(USER);
+      yield* s.until(() => held?.tracks.has('user') === true);
     });
     expect([...held!.tracks.values()].map(({ startedAt, ...track }) => track)).toEqual([
       { type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 },
-      { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 },
+      { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 },
     ]);
     for (const { startedAt } of held!.tracks.values()) {
       expect(startedAt).toBeGreaterThanOrEqual(before);

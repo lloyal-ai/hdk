@@ -12,13 +12,13 @@ import type { LiveFact } from '../src/stream';
 import { has, listeningTranscriber, quiet, session, spoken } from './harness';
 import type { Session } from './harness';
 
-const MIC = { type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 };
+const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
 
 /** Hand a stream a track's sound a tenth of a second at a time, letting the engine act on each piece. */
 function* say(view: ReturnType<Session['hand']>, pieces: readonly Float32Array[], from = 0): Operation<number> {
   let at = from;
   for (const pcm of pieces) {
-    view.say({ type: 'audio', track: 'mic', startSample: at, pcm });
+    view.say({ type: 'audio', track: 'user', startSample: at, pcm });
     at += pcm.length;
     yield* sleep(1);
   }
@@ -28,7 +28,7 @@ const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.fr
 /** What listening put on the timeline: when it started, each reading, and each thing said to the view about it. */
 const listened = (lines: string[]): string[] => lines.filter((line) => /^listening|^reads |"hearing"|"heard"/.test(line));
 const fact = (type: string, id: string, endSample: number, text: string, startSample = 3200): string =>
-  JSON.stringify({ type, id, track: 'mic', startSample, endSample, text, language: 'en' });
+  JSON.stringify({ type, id, track: 'user', startSample, endSample, text, language: 'en' });
 
 describe('what a harness says it can hear', () => {
   const describe = (s: Session): Operation<void> => s.group.handlers['live:describe']!({ type: 'live:describe' }) as Operation<void>;
@@ -54,22 +54,22 @@ describe('hearing what is said on a stream', () => {
     const reads: unknown[] = [];
     const lines = await session({ transcription: listeningTranscriber(reads) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(9, spoken), ...times(8, quiet)]);
       yield* s.until(has('"heard"'));
     });
     expect(reads).toEqual(['listening', 'reads 3200..9600', 'reads 3200..16000', 'reads 3200..17600']);
     expect(listened(lines)).toEqual([
-      fact('hearing', 'mic-1', 9600, 'words 3200..9600'),
-      fact('hearing', 'mic-1', 16000, 'words 3200..16000'),
-      fact('heard', 'mic-1', 17600, 'words 3200..17600'),
+      fact('hearing', 'user-1', 9600, 'words 3200..9600'),
+      fact('hearing', 'user-1', 16000, 'words 3200..16000'),
+      fact('heard', 'user-1', 17600, 'words 3200..17600'),
     ]);
   });
 
   it('keeps one piece across a pause shorter than that, and starts another after a longer one', async () => {
     const lines = await session({ transcription: listeningTranscriber([]) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       const at = yield* say(view, [...times(2, quiet), ...times(3, spoken), ...times(3, quiet), ...times(3, spoken), ...times(7, quiet)]);
       yield* s.until(has('"heard"'));
       yield* say(view, [...times(3, spoken), ...times(7, quiet)], at);
@@ -77,8 +77,8 @@ describe('hearing what is said on a stream', () => {
     });
     expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([
       // The second stretch of speech stopped at 17,600: the pause inside it did not end the piece.
-      fact('heard', 'mic-1', 17600, 'words 3200..17600'),
-      fact('heard', 'mic-2', 33600, 'words 28800..33600', 28800),
+      fact('heard', 'user-1', 17600, 'words 3200..17600'),
+      fact('heard', 'user-2', 33600, 'words 28800..33600', 28800),
     ]);
   });
 
@@ -86,12 +86,12 @@ describe('hearing what is said on a stream', () => {
     // An engine that says a start 0.4 s after where it places it, as one that notices speech a little late does.
     const lines = await session({ transcription: listeningTranscriber([], undefined, 6400) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       // Speech, half a second of quiet, speech again: the second start is said 0.9 s after the first stop.
       yield* say(view, [...times(2, quiet), ...times(3, spoken), ...times(5, quiet), ...times(3, spoken), ...times(20, quiet)]);
       yield* s.until(has('"heard"'));
     });
-    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([fact('heard', 'mic-1', 20800, 'words 3200..20800')]);
+    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([fact('heard', 'user-1', 20800, 'words 3200..20800')]);
   });
 
   it('starts another piece when speech starts again long after one stopped, even when both are learned of at once', async () => {
@@ -100,15 +100,15 @@ describe('hearing what is said on a stream', () => {
     const reads = (start: number, end: number) => (end === 9600 ? (function* () { yield* ready.operation; return `words ${start}..${end}`; })() : `words ${start}..${end}`);
     const lines = await session({ transcription: listeningTranscriber([], reads) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(10, quiet), ...times(5, spoken)]);
       ready.resolve();
       yield* say(view, times(8, quiet), at);
       yield* s.until((shown) => shown.filter((line) => line.includes('"heard"')).length === 2);
     });
     expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([
-      fact('heard', 'mic-1', 11200, 'words 3200..11200'),
-      fact('heard', 'mic-2', 35200, 'words 27200..35200', 27200),
+      fact('heard', 'user-1', 11200, 'words 3200..11200'),
+      fact('heard', 'user-2', 35200, 'words 27200..35200', 27200),
     ]);
   });
 
@@ -122,14 +122,14 @@ describe('hearing what is said on a stream', () => {
       },
     }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
       yield* s.until(has('"heard"'));
     });
     expect(reads[0]).toBe('listening for lloyal');
     expect(listened(lines)).toEqual([
-      fact('hearing', 'mic-1', 9600, 'Lloyal 6400'),
-      fact('heard', 'mic-1', 11200, 'Lloyal 8000'),
+      fact('hearing', 'user-1', 9600, 'Lloyal 6400'),
+      fact('heard', 'user-1', 11200, 'Lloyal 8000'),
     ]);
   });
 
@@ -137,7 +137,7 @@ describe('hearing what is said on a stream', () => {
     const reads: unknown[] = [];
     const lines = await session({ transcription: listeningTranscriber(reads, () => '  ') }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
       yield* s.until(() => reads.includes('reads 3200..11200'));
       yield* sleep(5);
@@ -171,14 +171,14 @@ describe('hearing what is said on a stream', () => {
       },
     }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
-      yield* s.until(has('"mic-1"'));
-      yield* s.until(() => facts.some((found) => found.type === 'heard' && (found as LiveHeard).id === 'mic-1'));
+      yield* s.until(has('"user-1"'));
+      yield* s.until(() => facts.some((found) => found.type === 'heard' && (found as LiveHeard).id === 'user-1'));
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
-    expect(lines).toContain('{"type":"heard","id":"count-1","track":"mic","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
-    expect(facts.map((found) => `${found.type} ${(found as LiveHeard).id}`)).toEqual(['heard count-1', 'hearing mic-1', 'heard mic-1']);
+    expect(lines).toContain('{"type":"heard","id":"count-1","track":"user","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
+    expect(facts.map((found) => `${found.type} ${(found as LiveHeard).id}`)).toEqual(['heard count-1', 'hearing user-1', 'heard user-1']);
   });
 
   it('lets a listener take its time: it holds up neither the stream nor another listener, and misses none of the track', async () => {
@@ -196,7 +196,7 @@ describe('hearing what is said on a stream', () => {
     };
     const lines = await session({ transcription: listeningTranscriber([]), options: { listeners: [slow] } }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
       // The other listener has said what was said, and the slow one has yet to take its first piece of sound.
       yield* s.until(has('"heard"'));
@@ -205,24 +205,24 @@ describe('hearing what is said on a stream', () => {
       yield* s.until(() => got.length === 14);
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
-    expect(listened(lines).at(-1)).toBe(fact('heard', 'mic-1', 11200, 'words 3200..11200'));
+    expect(listened(lines).at(-1)).toBe(fact('heard', 'user-1', 11200, 'words 3200..11200'));
   });
 
   it('ends a stream whose view sends a track\'s sound out of place, since a position on the track would no longer be the view\'s', async () => {
     const lines = await session({ transcription: listeningTranscriber([]) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say(MIC);
+      view.say(USER);
       const at = yield* say(view, times(2, quiet));
       yield* say(view, [spoken()], at + 1600);
       yield* s.until(has('"live:closed"'));
     });
-    expect(lines.find((line) => line.includes('live:closed'))).toContain('Sound on the track \\"mic\\" arrived out of place: sample 4800, where 3200 was next.');
+    expect(lines.find((line) => line.includes('live:closed'))).toContain('Sound on the track \\"user\\" arrived out of place: sample 4800, where 3200 was next.');
   });
 
   it('ends a stream whose view sends a track at a rate nothing here hears at, saying the rate it does', async () => {
     const lines = await session({ transcription: listeningTranscriber([]) }, function* (s) {
       const view = s.hand(yield* s.open());
-      view.say({ ...MIC, sampleRate: 48_000 });
+      view.say({ ...USER, sampleRate: 48_000 });
       yield* s.until(has('"live:closed"'));
     });
     expect(lines.find((line) => line.includes('live:closed'))).toMatch(/"message":"This app hears at 16000 samples a second\."/);

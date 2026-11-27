@@ -43,7 +43,7 @@ function microphone() {
 }
 
 const said = (id: string, text: string, type: 'hearing' | 'heard' = 'hearing'): LiveStreamEvent =>
-  ({ type, id, track: 'mic', startSample: 0, endSample: 1600, text });
+  ({ type, id, track: 'user', startSample: 0, endSample: 1600, text });
 
 describe('listening on a page', () => {
   let root: Root;
@@ -97,7 +97,7 @@ describe('listening on a page', () => {
   it('sends what the microphone hears on the page\'s stream as its own track, and shows how loud it is', async () => {
     const { captures, streams } = await calling();
     await act(async () => { captures[0]!.opts.onSound(new Float32Array(1600), 0.4); captures[0]!.opts.onSound(new Float32Array(1600), 0.2); });
-    expect(streams[0]!.said[0]).toEqual({ type: 'track', track: 'mic', participant: 'you', sampleRate: 16_000 });
+    expect(streams[0]!.said[0]).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
     expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'audio 1600+1600']);
     expect(control().getAttribute('data-level')).toBe('0.2');
   });
@@ -105,30 +105,30 @@ describe('listening on a page', () => {
   it('shows what is being said as it is said, each telling replacing the last, and marks what was said for good', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
-    await act(async () => streams[0]!.say(said('mic-1', 'A lot of')));
-    await act(async () => streams[0]!.say(said('mic-1', 'A latte has more')));
+    await act(async () => streams[0]!.say(said('user-1', 'A lot of')));
+    await act(async () => streams[0]!.say(said('user-1', 'A latte has more')));
     expect(captions()).toEqual([['A latte has more', 'false']]);
-    await act(async () => { streams[0]!.say(said('mic-1', 'A latte has more milk.', 'heard')); streams[0]!.say(said('mic-2', 'And')); });
+    await act(async () => { streams[0]!.say(said('user-1', 'A latte has more milk.', 'heard')); streams[0]!.say(said('user-2', 'And')); });
     expect(captions()).toEqual([['A latte has more milk.', 'true'], ['And', 'false']]);
   });
 
   it('on End: lets the microphone go, sends no more sound, and still shows what was said, the last of it included', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
-    await act(async () => streams[0]!.say(said('mic-1', 'Goodbye')));
+    await act(async () => streams[0]!.say(said('user-1', 'Goodbye')));
     await press();
     expect(captures[0]!.opts.signal.aborted).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('idle');
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600']);
-    await act(async () => streams[0]!.say(said('mic-1', 'Goodbye.', 'heard')));
+    await act(async () => streams[0]!.say(said('user-1', 'Goodbye.', 'heard')));
     expect(captions()).toEqual([['Goodbye.', 'true']]);
   });
 
   it('on the next call: starts with nothing shown, and goes on with the same track where it left off', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
-    await act(async () => streams[0]!.say(said('mic-1', 'First call.', 'heard')));
+    await act(async () => streams[0]!.say(said('user-1', 'First call.', 'heard')));
     await press();
     await press();
     expect(captions()).toEqual([]);
