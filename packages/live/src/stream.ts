@@ -12,12 +12,13 @@
  */
 import { createQueue, each, race, withResolvers } from 'effection';
 import type { Operation, Queue } from 'effection';
-import { isRequestId } from '@lloyal-labs/binding';
+import { isLiveStreamCommand } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
 import type { Speech } from '@lloyal-labs/rig';
+import { reason } from './reason';
 
 /** The participant a harness speaks as, and the track it speaks on. */
-export const AGENT = 'agent';
+const AGENT = 'agent';
 
 /** What a stream speaks with, and what its view may ask of that. */
 export interface StreamSpeech {
@@ -51,22 +52,6 @@ function utteranceOf({ requestId, text }: Speak): Utterance {
     },
   };
 }
-
-/** What a view may send, by verb: each says whether a message that names it is well formed. */
-const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
-  speak: (message) => typeof message.text === 'string' && message.text.trim() !== '',
-  cancel: () => true,
-};
-
-/** The message as something a view may send, or nothing: a view's word is checked before it is acted on. */
-function asCommand(message: unknown): LiveStreamCommand | undefined {
-  if (typeof message !== 'object' || message === null) return undefined;
-  const fields = message as Record<string, unknown>;
-  const wellFormed = typeof fields.type === 'string' && Object.hasOwn(VERBS, fields.type) ? VERBS[fields.type as LiveStreamCommand['type']] : undefined;
-  return wellFormed && isRequestId(fields.requestId) && wellFormed(fields) ? (message as LiveStreamCommand) : undefined;
-}
-
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Speak each utterance in the order it was asked for, on one count of the track's samples. */
 function* speakInTurn(speech: Speech, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, ended: (utterance: Utterance) => void): Operation<void> {
@@ -139,8 +124,7 @@ export function* serveStream({ channel, inbox }: StreamChannel, { speech, voice 
   /** Act on what the view sends, until its end of the channel goes. */
   function* hearing(): Operation<void> {
     for (const message of yield* each(inbox)) {
-      const command = asCommand(message);
-      if (command) (heard[command.type] as (command: LiveStreamCommand) => void)(command);
+      if (isLiveStreamCommand(message)) (heard[message.type] as (command: LiveStreamCommand) => void)(message);
       yield* each.next();
     }
   }

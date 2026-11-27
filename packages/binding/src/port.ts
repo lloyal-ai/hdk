@@ -8,7 +8,7 @@
  * wire. The port is this channel's alone, so closing the channel closes the port, which is what tells the view's end
  * that the engine has finished with the stream.
  */
-import { channelOver } from './carrier';
+import { channelOver, owned } from './carrier';
 import type { Carrier } from './carrier';
 import type { EngineChannel } from './channel';
 
@@ -56,5 +56,5 @@ export function portCarrier(port: ListenedPort): Carrier {
 
 /** The handle the engine holds on a port's channel. */
 export function portChannel(port: ChannelPort): EngineChannel {
-  return channelOver({ ...portCarrier(port), close: () => port.close() });
+  return channelOver(owned(portCarrier(port), () => port.close()));
 }

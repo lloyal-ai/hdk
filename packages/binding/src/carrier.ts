@@ -101,25 +101,37 @@ export function framedChannel(over: EngineChannel, framing: Framing): EngineChan
   };
 }
 
+/** A carrier that is one channel's alone: closing the channel closes it, with the `close` its holder gives. */
+export const owned = (carrier: Carrier, close: () => void): Carrier => ({ ...carrier, close });
+
 /**
  * A carrier that keeps what arrives until it is first listened to, then hands it over in order. For a kind that
  * delivers whether or not anybody is listening, as a socket does, so its channel loses nothing between being made
  * and being heard. A port needs none of this: it holds its own.
+ *
+ * It keeps from the moment it is made until the first listener, or until its channel closes unheard, whichever
+ * comes first.
  */
 export function holding(carrier: Carrier): Carrier {
   let held: unknown[] | undefined = [];
-  const stopHolding = carrier.listen((message) => held?.push(message));
+  const stopKeeping = carrier.listen((message) => held?.push(message));
+  /** What was kept, once: to its first listener, or to nobody when the channel closes first. */
+  const release = (): unknown[] => {
+    const waiting = held ?? [];
+    if (held !== undefined) stopKeeping();
+    held = undefined;
+    return waiting;
+  };
   return {
     ...carrier,
     listen(listener) {
       const detach = carrier.listen(listener);
-      if (held !== undefined) {
-        const waiting = held;
-        held = undefined;
-        stopHolding();
-        for (const message of waiting) listener(message);
-      }
+      for (const message of release()) listener(message);
       return detach;
+    },
+    close() {
+      release();
+      carrier.close?.();
     },
   };
 }

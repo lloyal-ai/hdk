@@ -6,7 +6,7 @@
  * pair; this pins both ends of the hand-off to one frame and one rule, on fakes of the two carriers.
  */
 import { afterEach, describe, it, expect } from 'vitest';
-import { isLiveAddress, liveAddress, liveSocketPath, readLiveSocketPath } from '../src/live';
+import { isLiveAddress, isLiveStreamCommand, liveAddress, liveSocketPath, readLiveSocketPath } from '../src/live';
 import { engineChildOf, liveSocketChannel, tryLiveChannels } from '../src/node';
 import type { EngineChannel, UtilityChild } from '../src/node';
 
@@ -142,13 +142,15 @@ describe('where a stream\'s socket connects on a served host', () => {
     const path = liveSocketPath(SESSION, 'live://a1b2');
     expect(path).toBe(`/live/${SESSION}/a1b2`);
     expect(readLiveSocketPath(path)).toEqual({ session: SESSION, stream: 'live://a1b2' });
+    // The address a request carries may have a query, or be a whole URL: the path in it is what is read.
     expect(readLiveSocketPath(`${path}?x=1`)).toEqual({ session: SESSION, stream: 'live://a1b2' });
+    expect(readLiveSocketPath(`ws://host:8787${path}?x=1`)).toEqual({ session: SESSION, stream: 'live://a1b2' });
     // A host mounted under a path of its own is reached at that path, and the stream's follows it.
     expect(readLiveSocketPath(`/app${path}`)).toEqual({ session: SESSION, stream: 'live://a1b2' });
   });
 
   it('reads nothing from a path that is not one', () => {
-    for (const other of [undefined, '', '/', '/live', `/live/${SESSION}`, `/live/${SESSION}/a1/b2`, '/live//a1', `/live/${SESSION}/a..b`, `/other/${SESSION}/a1`]) {
+    for (const other of [undefined, '', '/', '/live', `/x?at=/live/${SESSION}/a1`, `/live/${SESSION}`, `/live/${SESSION}/a1/b2`, '/live//a1', `/live/${SESSION}/a..b`, `/other/${SESSION}/a1`]) {
       expect(readLiveSocketPath(other), String(other)).toBeUndefined();
     }
   });
@@ -200,5 +202,27 @@ describe('the engine\'s end of a stream over a socket', () => {
 
     expect(far.closes).toBe(1);
     expect(closes).toBe(1);
+  });
+});
+
+describe('what a view may send on a stream', () => {
+  it('is a verb the stream knows, under a request to answer, with what the verb needs', () => {
+    expect(isLiveStreamCommand({ type: 'speak', requestId: 'r1', text: 'hello' })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'cancel', requestId: 'r1' })).toBe(true);
+  });
+
+  it('is nothing else: no request, nothing to say, no such verb, not a message', () => {
+    for (const other of [
+      { type: 'speak', text: 'hello' },
+      { type: 'speak', requestId: 'r1', text: '   ' },
+      { type: 'speak', requestId: 'r1' },
+      { type: 'sing', requestId: 'r1', text: 'hello' },
+      { type: 'toString', requestId: 'r1' },
+      { requestId: 'r1' },
+      'speak',
+      null,
+    ]) {
+      expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
+    }
   });
 });

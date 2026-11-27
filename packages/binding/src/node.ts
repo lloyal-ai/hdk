@@ -27,7 +27,7 @@ import type {
 } from "./index";
 
 import { fork, type ChildProcess } from "node:child_process";
-import { channelOver, framedChannel } from "./carrier";
+import { channelOver, framedChannel, owned } from "./carrier";
 import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { pack, unpack } from "./wire";
@@ -423,7 +423,7 @@ export function socketChannel(socket: WsServerSocket): EngineChannel {
  * engine has finished with the stream.
  */
 export function liveSocketChannel(socket: WsServerSocket & { close(): void }): EngineChannel {
-  return framedChannel(channelOver({ ...socketCarrier(socket), close: () => socket.close() }), liveFraming());
+  return framedChannel(channelOver(owned(socketCarrier(socket), () => socket.close())), liveFraming());
 }
 
 /** How a server-side socket carries. It does not close the socket, which a holder may share. */

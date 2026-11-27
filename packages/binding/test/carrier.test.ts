@@ -4,7 +4,7 @@
  * rule is pinned here on a fake carrier and each carrier's test pins only what is its own.
  */
 import { describe, it, expect } from 'vitest';
-import { channelOver, holding } from '../src/carrier';
+import { channelOver, holding, owned } from '../src/carrier';
 import type { Carrier } from '../src/carrier';
 
 /** A carrier the test drives: it records what is posted and lets the test speak as the far end. */
@@ -205,5 +205,29 @@ describe('a carrier that holds what arrives', () => {
     expect(far.posted).toEqual(['out']);
     expect(closes).toBe(1);
     expect(far.closes).toBe(1);
+  });
+
+  it('stops keeping when its channel closes with nobody having listened', () => {
+    const far = fakeCarrier();
+    const channel = channelOver(holding(far.carrier));
+    expect(far.hearing).toBe(1);
+
+    channel.close();
+
+    expect(far.hearing).toBe(0);
+    expect(far.closes).toBe(1);
+  });
+});
+
+describe('a carrier that is one channel\'s alone', () => {
+  it('is closed with its channel, by the close its holder gives', () => {
+    const far = fakeCarrier({ shared: true });
+    let closes = 0;
+    const channel = channelOver(owned(far.carrier, () => { closes += 1; }));
+
+    channel.close();
+    channel.close();
+
+    expect(closes).toBe(1);
   });
 });

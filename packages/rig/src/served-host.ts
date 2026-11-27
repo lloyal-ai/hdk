@@ -99,14 +99,6 @@ interface Served<E, C> {
   reason?: string;
 }
 
-/** The path a connection asked for, or none where its address cannot be read. */
-function pathOf(url: string | undefined): string | undefined {
-  try {
-    return url === undefined ? undefined : new URL(url, 'ws://served').pathname;
-  } catch {
-    return undefined;
-  }
-}
 
 export interface ServedHostDriverOpts<E, C> {
   maxNativeSessions: number;
@@ -236,7 +228,7 @@ export function createServedHostDriver<E, C>(opts: ServedHostDriverOpts<E, C>): 
     function serveConnection(socket: OwnedConnection, url?: string): void {
       // An unhandled 'error' on a Node socket throws and would take the whole process down.
       (socket as unknown as { on?: (event: 'error', cb: () => void) => void }).on?.('error', () => {});
-      const live = readLiveSocketPath(pathOf(url));
+      const live = readLiveSocketPath(url);
       if (live) serveStream(socket, live.session, live.stream);
       else serveSession(socket);
     }

@@ -18,6 +18,7 @@ import { isRequestId, liveAddress } from '@lloyal-labs/binding';
 import type { LiveCapabilities, LiveCommand, LiveEvent } from '@lloyal-labs/binding';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup } from '@lloyal-labs/rig';
+import { reason } from './reason';
 import { heardFrom, serveStream } from './stream';
 import type { StreamChannel, StreamSpeech } from './stream';
 
@@ -37,8 +38,6 @@ interface Opened {
   arrive(channel: StreamChannel): void;
   close(): void;
 }
-
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The commands that describe, open and close a live stream. */
 export function useLiveCommands({ wire, model = 'Speech' }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {

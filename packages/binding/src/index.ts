@@ -18,7 +18,7 @@ export { isRequestId } from './request';
 export { normalizeBiasTerms } from './voice';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias, VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from './voice';
 export type { UntranscribedWindow, VideoAudioRef, VideoCapabilities, VideoCommand, VideoEvent, VideoFrameRef } from './video';
-export { isLiveAddress, liveAddress, liveSocketPath, readLiveSocketPath } from './live';
+export { isLiveAddress, isLiveStreamCommand, liveAddress, liveSocketPath, readLiveSocketPath } from './live';
 export type { LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent } from './live';
 export type { EngineChannel } from './channel';
 export { channelOver } from './carrier';

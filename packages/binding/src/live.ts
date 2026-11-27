@@ -1,4 +1,5 @@
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
+import { isRequestId } from './request';
 
 /**
  * A live stream: sound that is heard and spoken as it happens, on a channel of its own.
@@ -20,7 +21,7 @@ export const liveAddress = (id: string): string => `${ADDRESS}${id}`;
 export const isLiveAddress = (value: unknown): value is string =>
   typeof value === 'string' && /^live:\/\/[A-Za-z0-9_-]{1,128}$/.test(value);
 
-const SOCKET = /\/live\/([A-Za-z0-9-]{1,64})\/([A-Za-z0-9_-]{1,128})(?:\?.*)?$/;
+const SOCKET = /\/live\/([A-Za-z0-9-]{1,64})\/([A-Za-z0-9_-]{1,128})$/;
 
 /**
  * Where a stream's socket connects on a host that serves several sessions: the host's own path, then the session
@@ -29,9 +30,20 @@ const SOCKET = /\/live\/([A-Za-z0-9-]{1,64})\/([A-Za-z0-9_-]{1,128})(?:\?.*)?$/;
  */
 export const liveSocketPath = (session: string, stream: string): string => `/live/${session}/${stream.slice(ADDRESS.length)}`;
 
-/** The session and stream a socket's request path names, or `undefined` for a path that is not a stream's. */
-export const readLiveSocketPath = (path: string | undefined): { session: string; stream: string } | undefined => {
-  const [, session, id] = SOCKET.exec(path ?? '') ?? [];
+/** The path in a socket's request address, which may carry a query or be a whole URL, or none where it cannot be
+ *  read as an address. */
+const pathOf = (address: string | undefined): string | undefined => {
+  if (address === undefined) return undefined;
+  try {
+    return new (globalThis as unknown as { URL: new (url: string, base: string) => { pathname: string } }).URL(address, 'ws://host').pathname;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The session and stream a socket's request address names, or `undefined` for one that is not a stream's. */
+export const readLiveSocketPath = (address: string | undefined): { session: string; stream: string } | undefined => {
+  const [, session, id] = SOCKET.exec(pathOf(address) ?? '') ?? [];
   return session !== undefined && id !== undefined ? { session, stream: liveAddress(id) } : undefined;
 };
 
@@ -75,6 +87,20 @@ export type LiveStreamCommand =
   /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it. */
   | { type: 'speak'; requestId: string; text: string; voice?: Descriptor }
   | { type: 'cancel'; requestId: string };
+
+/** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
+const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
+  speak: (message) => typeof message.text === 'string' && message.text.trim() !== '',
+  cancel: () => true,
+};
+
+/** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */
+export const isLiveStreamCommand = (message: unknown): message is LiveStreamCommand => {
+  if (typeof message !== 'object' || message === null) return false;
+  const fields = message as Record<string, unknown>;
+  const verb = typeof fields.type === 'string' && Object.hasOwn(VERBS, fields.type) ? VERBS[fields.type as LiveStreamCommand['type']] : undefined;
+  return verb !== undefined && isRequestId(fields.requestId) && verb(fields);
+};
 
 /** What the engine sends on a stream's own channel. */
 export type LiveStreamEvent =

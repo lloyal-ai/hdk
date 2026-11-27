@@ -12,7 +12,7 @@
  * whether to reconnect.
  */
 
-import { channelOver, framedChannel, holding } from "./carrier";
+import { channelOver, framedChannel, holding, owned } from "./carrier";
 import type { Carrier } from "./carrier";
 import type { EngineChannel } from "./channel";
 import { liveSocketPath } from "./live";
@@ -73,7 +73,7 @@ function liveSocketChannel(hostUrl: string, session: string, stream: string): Pr
   at.pathname = at.pathname.replace(/\/$/, "") + liveSocketPath(session, stream);
   const ws = new (webSocket())(at.toString());
   ws.binaryType = "arraybuffer";
-  const channel = framedChannel(channelOver({ ...holding(browserSocketCarrier(ws)), close: () => ws.close() }), liveFraming());
+  const channel = framedChannel(channelOver(holding(owned(browserSocketCarrier(ws), () => ws.close()))), liveFraming());
   return new Promise<EngineChannel>((resolve, reject) => {
     ws.addEventListener("open", () => resolve(channel));
     channel.onClose(() => reject(new Error("the host has no channel for this stream")));
