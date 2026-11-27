@@ -9,14 +9,11 @@
  *
  * @category UI
  */
-import { useEffect, useSyncExternalStore } from 'react';
-import type { LiveStreamEvent } from '@lloyal-labs/binding';
-import { useHarness } from './provider.js';
-import { liveFor, useLive } from './live-stream.js';
-import type { LiveBridge, LiveStore } from './live-stream.js';
+import { liveStream, useLiveFeature } from './live-stream.js';
+import type { LiveBridge, LiveFeature, LiveHandlers, LiveStreamHandle } from './live-stream.js';
 import { livePlayback } from './live-playback.js';
 import type { LivePlayback } from './live-playback.js';
-import { cell, perBridge } from './per-bridge.js';
+import { cell, perBridge, whileUsed } from './per-bridge.js';
 import type { SpokenPassage } from './prose.js';
 
 export type ReadAloudPhase = 'idle' | 'starting' | 'reading' | 'error';
@@ -47,25 +44,17 @@ interface State {
 
 const IDLE: State = { phase: 'idle', reading: null };
 
-/** What a page is reading aloud over a bridge: the one voice every control shares. */
-interface Reader {
-  subscribe(listener: () => void): () => void;
-  state(): State;
-  /** A control is on the page. Returns what to call when it leaves; the last to leave lets the audio device go. */
-  attach(): () => void;
+/** What a view is reading aloud: the one voice every control shares. The last control to leave lets the audio
+ *  device go. */
+interface Reader extends LiveFeature<State> {
   read(id: string, passages: readonly SpokenPassage[]): void;
   stop(): void;
 }
 
-/** What a reader acts on, of everything a stream may say: the agent's track and the endings of what it asked for. */
-type Heard = { [K in LiveStreamEvent['type']]?: (event: Extract<LiveStreamEvent, { type: K }>) => void };
-
-function readerOver(live: LiveStore): Reader {
+function readerOver(live: LiveStreamHandle): Reader {
   const state = cell<State>(IDLE);
   const set = state.set;
 
-  let attached = 0;
-  let leave: (() => void) | undefined;
   let playback: LivePlayback | undefined;
   /** The sample rate each track announced. */
   const rates = new Map<string, number>();
@@ -110,7 +99,8 @@ function readerOver(live: LiveStore): Reader {
     set({ ...state.get(), phase: 'error', error: why });
   };
 
-  const heard: Heard = {
+  /** Of everything a stream may say, a reader acts on the agent's track and the endings of what it asked for. */
+  const heard: LiveHandlers = {
     track: ({ track, sampleRate }) => { rates.set(track, sampleRate); },
     audio({ track, startSample, pcm }) {
       // Utterances are spoken one at a time in the order asked, so these samples are the oldest's that has not ended.
@@ -137,30 +127,19 @@ function readerOver(live: LiveStore): Reader {
   return {
     subscribe: state.subscribe,
     state: state.get,
-    attach() {
-      attached += 1;
-      if (attached === 1) {
-        const leaveStream = live.attach();
-        const deaf = live.onMessage((event) => (heard[event.type] as ((event: LiveStreamEvent) => void) | undefined)?.(event));
-        const unended = live.onEnded(streamEnded);
-        leave = () => {
-          // The engine is told before the stream is let go, which is what closes it when this was its last user.
-          hush();
-          deaf();
-          unended();
-          leaveStream();
-          playback?.close();
-          playback = undefined;
-          asked = [];
-          rates.clear();
-          set(IDLE);
-        };
-      }
+    attach: whileUsed(() => {
+      const leaveStream = live.use({ ...heard, ended: streamEnded });
       return () => {
-        attached -= 1;
-        if (attached === 0) leave?.();
+        // The engine is told before the stream is let go, which is what closes it when this was its last user.
+        hush();
+        leaveStream();
+        playback?.close();
+        playback = undefined;
+        asked = [];
+        rates.clear();
+        set(IDLE);
       };
-    },
+    }),
     read(id, passages) {
       hush();
       // Made in the gesture that asked for sound, which is where a browser lets an audio device start.
@@ -186,21 +165,12 @@ function readerOver(live: LiveStore): Reader {
   };
 }
 
-/** One reader for each bridge, so every control on a page shares one voice. */
-const readerFor = perBridge((bridge: LiveBridge): Reader => readerOver(liveFor(bridge)));
+/** One reader for each bridge, on a stream of its own, so every control in a view shares one voice. */
+const readerFor = perBridge((bridge: LiveBridge): Reader => readerOver(liveStream(bridge)));
 
-/** Reading aloud, for a control. Every control on the page shares what is being read. */
+/** Reading aloud, for a control. Every control in the view shares what is being read. */
 export function useReadAloud(): ReadAloud {
-  const { bridge } = useHarness();
-  const live = useLive();
-  const reader = readerFor(bridge as LiveBridge);
-  const state = useSyncExternalStore(reader.subscribe, reader.state, reader.state);
-  useEffect(() => (live.available ? reader.attach() : undefined), [reader, live.available]);
-
-  // A stream can be had, and something is bound that speaks on it.
-  const speech = live.capabilities !== null && 'speech' in live.capabilities ? live.capabilities.speech : undefined;
-  const enabled = live.enabled === undefined ? undefined : live.enabled && speech !== undefined;
-  const available = enabled === true && live.available;
+  const { feature: reader, state, enabled, available } = useLiveFeature(readerFor, 'speech');
   return {
     enabled,
     available,

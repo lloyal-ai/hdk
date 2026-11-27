@@ -1,39 +1,42 @@
 /**
- * A page's live stream with its harness.
+ * Live streams, as a view holds them.
  *
- * A harness that offers live streams is asked what it offers once, when the first live control arrives. The
- * stream itself opens when it is first used, is shared by everything live on the page, and closes when the last
- * of them leaves. One that ends under the page is opened again the next time it is used.
- *
- * There is a store for each bridge, which `useLive` reads for a control and a live feature composes.
+ * A harness that offers live streams is asked what it offers once for a bridge, when the first live control
+ * arrives. A stream is something a view holds: it opens when it is first used, is shared by everything that uses
+ * that hold of it, and closes when the last of them leaves. One that ends under its users is opened again the
+ * next time it is used. Reading aloud and listening are things done on a stream, each on one of its own.
  *
  * @category UI
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
+import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack } from '@lloyal-labs/binding';
 import { useAvailability, useHarness } from './provider.js';
-import { cell, perBridge } from './per-bridge.js';
+import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { onCapabilities, onReply } from './reply.js';
 
 export type LiveBridge = Bridge<LiveEvent, LiveCommand, object>;
 
-/** The one live stream a page has over a bridge. */
-export interface LiveStore {
-  subscribe(listener: () => void): () => void;
-  /** What the harness offers; null until it has answered. */
-  capabilities(): LiveCapabilities | null;
-  /** Something live is on the page. Returns what to call when it leaves; the last to leave closes the stream. */
-  attach(): () => void;
+/** What a user of a stream does with each thing the engine sends on it, by kind, and with the stream ending under
+ *  it: `ended` is told why when the stream could not be opened. */
+export type LiveHandlers = { [K in LiveStreamEvent['type']]?: (event: Extract<LiveStreamEvent, { type: K }>) => void } & {
+  ended?(why?: string): void;
+};
+
+/** A live stream a view holds. */
+export interface LiveStreamHandle {
+  /** Its address, while it is open. */
+  address(): string | undefined;
+  /** Use the stream, for as long as the leave this answers is not called: the handlers hear what the engine sends
+   *  on it. The last user to leave closes it. */
+  use(handlers: LiveHandlers): () => void;
   /** Send on the stream, opening it at first use. What is sent while it opens goes in the order it was sent. */
   send(command: LiveStreamCommand): void;
-  /** Hear what the engine sends on the stream. Returns the detach. */
-  onMessage(listener: (event: LiveStreamEvent) => void): () => void;
-  /** Told when the stream ends under the page, and, with the reason, when it could not be opened. Returns the
-   *  detach. */
-  onEnded(listener: (why?: string) => void): () => void;
+  /** Send a piece of one of the view's own tracks. The track is announced on the stream before its first piece,
+   *  and each piece is placed after the last; on another stream it starts again from its first sample. */
+  sound(track: Omit<LiveTrack, 'type'>, pcm: Float32Array): void;
 }
 
-/** A stream this page opened: its address, and the view's end of its channel. */
+/** A stream this view opened: its address, and the view's end of its channel. */
 interface Stream {
   address: string;
   channel: EngineChannel;
@@ -41,26 +44,32 @@ interface Stream {
 
 const sentence = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'The live stream could not be opened.');
 
-function liveOver(bridge: LiveBridge): LiveStore {
-  const capabilities = cell<LiveCapabilities | null>(null);
-  const hearers = new Set<(event: LiveStreamEvent) => void>();
-  const enders = new Set<(why?: string) => void>();
-  let attached = 0;
-  let unsubscribe: (() => void) | undefined;
+/** A stream of the view's own over a bridge. `retain` asks for it to be kept when it closes, which a harness that
+ *  keeps none refuses. */
+export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: boolean } = {}): LiveStreamHandle {
+  const users = new Set<LiveHandlers>();
   let open: Stream | undefined;
   /** What was sent while the stream opens; undefined when none is opening. */
   let waiting: LiveStreamCommand[] | undefined;
+  /** The view's own tracks on the stream as it is: how many samples of each have been sent. */
+  const sounded = new Map<string, number>();
 
   const close = (stream: Stream): void => {
     stream.channel.close();
     bridge.send({ type: 'live:close', stream: stream.address });
   };
 
-  /** The stream is not there any more: whoever was using it is told, with why when it never opened. */
-  const ended = (why?: string): void => {
+  /** The stream the view had is no longer its stream. */
+  const letGo = (): void => {
     open = undefined;
     waiting = undefined;
-    for (const ender of [...enders]) ender(why);
+    sounded.clear();
+  };
+
+  /** The stream is not there any more: whoever was using it is told, with why when it never opened. */
+  const ended = (why?: string): void => {
+    letGo();
+    for (const user of [...users]) user.ended?.(why);
   };
 
   const held = (stream: Stream): void => {
@@ -70,7 +79,8 @@ function liveOver(bridge: LiveBridge): LiveStore {
     waiting = undefined;
     open = stream;
     stream.channel.onMessage((message) => {
-      for (const hearer of [...hearers]) hearer(message as LiveStreamEvent);
+      const event = message as LiveStreamEvent;
+      for (const user of [...users]) (user[event.type] as ((event: LiveStreamEvent) => void) | undefined)?.(event);
     });
     stream.channel.onClose(() => {
       if (open === stream) ended();
@@ -88,55 +98,60 @@ function liveOver(bridge: LiveBridge): LiveStore {
       if (!bridge.live) return ended('Nothing live can be carried here.');
       bridge.live(reply.stream).then((channel) => held({ address: reply.stream, channel }), (error: unknown) => ended(sentence(error)));
     });
-    bridge.send({ type: 'live:open', requestId });
+    bridge.send({ type: 'live:open', requestId, ...(retain ? { retain } : {}) });
   };
 
+  const present = whileUsed(() => () => {
+    const stream = open;
+    letGo();
+    if (stream) close(stream);
+  });
+
   return {
-    subscribe: capabilities.subscribe,
-    capabilities: capabilities.get,
-    attach() {
-      attached += 1;
-      if (attached === 1) {
-        unsubscribe = onCapabilities(bridge, { type: 'live:describe' }, 'live:capabilities', capabilities.set);
-      }
+    address: () => open?.address,
+    use(handlers) {
+      users.add(handlers);
+      const leave = present();
       return () => {
-        attached -= 1;
-        if (attached > 0) return;
-        const stream = open;
-        open = undefined;
-        waiting = undefined;
-        if (stream) close(stream);
-        unsubscribe?.();
-        unsubscribe = undefined;
-        capabilities.set(null);
+        users.delete(handlers);
+        leave();
       };
     },
     send(command) {
-      if (attached === 0) return;
+      if (users.size === 0) return;
       if (open) return open.channel.send(command);
       if (waiting === undefined) begin();
       waiting?.push(command);
     },
-    onMessage(listener) {
-      hearers.add(listener);
-      return () => hearers.delete(listener);
-    },
-    onEnded(listener) {
-      enders.add(listener);
-      return () => enders.delete(listener);
+    sound(track, pcm) {
+      if (users.size === 0) return;
+      const startSample = sounded.get(track.track);
+      if (startSample === undefined) this.send({ type: 'track', ...track });
+      this.send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
+      sounded.set(track.track, (startSample ?? 0) + pcm.length);
     },
   };
 }
 
-/** One store for each bridge, so everything live on a page shares one stream. */
-export const liveFor = perBridge(liveOver);
+/** What a harness offers live over a bridge: asked once, while any live control is there to want it. */
+const offerFor = perBridge((bridge: LiveBridge) => {
+  const capabilities = cell<LiveCapabilities | null>(null);
+  const wanted = whileUsed(() => {
+    const unsubscribe = onCapabilities(bridge, { type: 'live:describe' }, 'live:capabilities', capabilities.set);
+    return () => {
+      unsubscribe();
+      capabilities.set(null);
+    };
+  });
+  return { subscribe: capabilities.subscribe, capabilities: capabilities.get, wanted };
+});
 
 /** Whether a stream can be had over this bridge: the harness offers one and the placement can hand over its
  *  channel. Undefined until the harness has answered. */
 export const carries = (capabilities: LiveCapabilities | null, bridge: Pick<LiveBridge, 'live'>): boolean | undefined =>
   capabilities === null ? undefined : capabilities.enabled && typeof bridge.live === 'function';
 
-/** The page's live stream, for a live control. */
+/** What a harness offers live, for a control. */
 export interface Live {
   /** What the harness offers; null until it has answered. */
   capabilities: LiveCapabilities | null;
@@ -145,17 +160,50 @@ export interface Live {
   enabled?: boolean;
   /** A stream can be had, and the harness can be asked right now. */
   available: boolean;
-  /** The stream itself: what a live feature sends on and hears from. */
-  stream: LiveStore;
 }
 
-/** The page's live stream. A control that calls this is one of its users for as long as it is mounted. */
+/** What the harness offers live. A control that calls this is one of those the harness is asked for. */
 export function useLive(): Live {
   const { bridge } = useHarness<LiveEvent, LiveCommand>();
   const availability = useAvailability();
-  const stream = liveFor(bridge);
-  const capabilities = useSyncExternalStore(stream.subscribe, stream.capabilities, stream.capabilities);
-  useEffect(() => (availability === 'ready' ? stream.attach() : undefined), [stream, availability]);
+  const offer = offerFor(bridge);
+  const capabilities = useSyncExternalStore(offer.subscribe, offer.capabilities, offer.capabilities);
+  useEffect(() => (availability === 'ready' ? offer.wanted() : undefined), [offer, availability]);
   const enabled = carries(capabilities, bridge);
-  return { capabilities, enabled, available: enabled === true && availability === 'ready', stream };
+  return { capabilities, enabled, available: enabled === true && availability === 'ready' };
+}
+
+/** The services a harness may carry on a stream, each a part of what it offers. */
+type Offered = Omit<Extract<LiveCapabilities, { enabled: true }>, 'enabled' | 'retain'>;
+
+/** What a view keeps of one thing done on a stream: its state, which every control doing it shares, and a control
+ *  being there to do it. */
+export interface LiveFeature<S> {
+  subscribe(listener: () => void): () => void;
+  state(): S;
+  /** A control is in the view. Returns what to call when it leaves. */
+  attach(): () => void;
+}
+
+/**
+ * One thing done on a stream, for a control: what is kept of it, in step with the view, and whether it can be done
+ * here. `service` is the platform service the harness must have bound for it, by the platform's own name;
+ * `capability` is what the harness says of that service.
+ */
+export function useLiveFeature<F extends LiveFeature<unknown>, K extends keyof Offered>(featureFor: (bridge: LiveBridge) => F, service: K): {
+  feature: F;
+  state: ReturnType<F['state']>;
+  capability: Offered[K];
+  /** Undefined until the harness has answered, so a control can keep its place from first paint and only switch on. */
+  enabled?: boolean;
+  available: boolean;
+} {
+  const { bridge } = useHarness();
+  const live = useLive();
+  const feature = featureFor(bridge as LiveBridge);
+  const state = useSyncExternalStore(feature.subscribe, feature.state, feature.state) as ReturnType<F['state']>;
+  useEffect(() => (live.available ? feature.attach() : undefined), [feature, live.available]);
+  const capability = live.capabilities?.enabled ? live.capabilities[service] : undefined;
+  const enabled = live.enabled === undefined ? undefined : live.enabled && capability !== undefined;
+  return { feature, state, capability, enabled, available: enabled === true && live.available };
 }

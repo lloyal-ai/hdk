@@ -3,72 +3,47 @@
  * live on the page, and closed when the last of them leaves.
  */
 import { describe, expect, it } from 'vitest';
-import type { Bridge, EngineChannel, Frame, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
-import { carries, liveFor } from '../src/live-stream';
+import type { LiveCapabilities, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
+import { carries, liveStream } from '../src/live-stream';
+import { liveHarness } from './live-harness';
 
 const OFFERS: LiveCapabilities = { enabled: true, retain: false, speech: { model: 'Speech', sampleRate: 24_000, voice: false } };
 const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-/** A harness the test speaks as. `refuses` answers every open with a refusal. */
-function harness(opts: { answer?: LiveCapabilities | null; carries?: boolean; refuses?: string } = {}) {
-  const events = new Set<(frame: Frame<LiveEvent>) => void>();
-  const sent: LiveCommand[] = [];
-  const streams: { address: string; said: LiveStreamCommand[]; closed: boolean; say(event: LiveStreamEvent): void; end(): void }[] = [];
-  const push = (ev: LiveEvent): void => events.forEach((cb) => cb({ epoch: 1, seq: 1, ev }));
-  const channelFor = (address: string): EngineChannel => {
-    const hearing = new Set<(message: unknown) => void>();
-    const closers = new Set<() => void>();
-    const stream = {
-      address, said: [] as LiveStreamCommand[], closed: false,
-      say: (event: LiveStreamEvent) => hearing.forEach((cb) => cb(event)),
-      end: () => { stream.closed = true; closers.forEach((cb) => cb()); },
-    };
-    streams.push(stream);
-    return {
-      send: (message) => { stream.said.push(message as LiveStreamCommand); },
-      onMessage: (listener) => { hearing.add(listener); return () => { hearing.delete(listener); }; },
-      onClose: (listener) => { closers.add(listener); return () => { closers.delete(listener); }; },
-      close: () => stream.end(),
-    };
-  };
-  const answer = opts.answer === undefined ? OFFERS : opts.answer;
-  const bridge: Bridge<LiveEvent, LiveCommand, object> = {
-    onEvent(cb) { events.add(cb); return () => { events.delete(cb); }; },
-    send(command) {
-      sent.push(command);
-      if (command.type === 'live:describe' && answer) push({ type: 'live:capabilities', capabilities: answer });
-      if (command.type !== 'live:open') return;
-      if (opts.refuses) push({ type: 'live:error', requestId: command.requestId, message: opts.refuses });
-      else push({ type: 'live:opened', requestId: command.requestId, stream: `live://s${sent.filter((c) => c.type === 'live:open').length}` });
-    },
-    requestSnapshot: async () => ({ state: {}, epoch: 1, seq: 0 }),
-    ...(opts.carries === false ? {} : { live: async (address: string) => channelFor(address) }),
-  };
-  return { bridge, sent, streams, listening: () => events.size };
-}
+const harness = (opts: Partial<Parameters<typeof liveHarness>[0]> = {}) => liveHarness({ answer: OFFERS, ...opts });
 
 const speak = (text: string): LiveStreamCommand => ({ type: 'speak', requestId: `r-${text}`, text });
 
-describe('a page\'s live stream', () => {
-  it('is one for a bridge, whoever asks for it', () => {
-    const { bridge } = harness();
-    expect(liveFor(bridge)).toBe(liveFor(bridge));
+describe('a live stream a view holds', () => {
+  it('has its address while it is open, and is a stream of its own each time one is made', async () => {
+    const { bridge, streams } = harness();
+    const [one, two] = [liveStream(bridge), liveStream(bridge)];
+    const leave = [one.use({}), two.use({})];
+    expect(one.address()).toBeUndefined();
+    one.send(speak('one'));
+    two.send(speak('two'));
+    await turn();
+    expect([one.address(), two.address()]).toEqual(['live://s1', 'live://s2']);
+    expect(streams.map((stream) => stream.said.length)).toEqual([1, 1]);
+    leave.forEach((left) => left());
+    expect(one.address()).toBeUndefined();
   });
 
-  it('asks what the harness offers when the first user arrives, and says when it has heard', () => {
-    const { bridge, sent } = harness();
-    const live = liveFor(bridge);
-    let told = 0;
-    live.subscribe(() => { told += 1; });
-    expect(live.capabilities()).toBeNull();
+  it('asks for the stream to be kept only when it was made to be, and says why when the harness refuses', async () => {
+    const plain = harness();
+    const unkept = liveStream(plain.bridge);
+    unkept.use({});
+    unkept.send(speak('one'));
+    expect(plain.sent.find((c) => c.type === 'live:open')).not.toHaveProperty('retain');
 
-    const leave = live.attach();
-    const leaveToo = live.attach();
-
-    expect(sent).toEqual([{ type: 'live:describe' }]);
-    expect(live.capabilities()).toEqual(OFFERS);
-    expect(told).toBe(1);
-    leave(); leaveToo();
+    const refusing = harness({ refuses: 'This app does not keep live streams.' });
+    const kept = liveStream(refusing.bridge, { retain: true });
+    const ends: (string | undefined)[] = [];
+    kept.use({ ended: (why) => ends.push(why) });
+    kept.send(speak('one'));
+    await turn();
+    expect(refusing.sent.find((c) => c.type === 'live:open')).toMatchObject({ retain: true });
+    expect(ends).toEqual(['This app does not keep live streams.']);
   });
 
   it('can be carried where the harness offers one and the placement\'s bridge can hand over its channel', () => {
@@ -80,8 +55,8 @@ describe('a page\'s live stream', () => {
 
   it('opens when it is first used, once, and sends what was asked meanwhile in the order asked', async () => {
     const { bridge, sent, streams } = harness();
-    const live = liveFor(bridge);
-    const leave = live.attach();
+    const live = liveStream(bridge);
+    const leave = live.use({});
     expect(sent.filter((c) => c.type === 'live:open')).toHaveLength(0);
 
     live.send(speak('one'));
@@ -97,10 +72,10 @@ describe('a page\'s live stream', () => {
 
   it('delivers what the engine sends on it to everyone listening', async () => {
     const { bridge, streams } = harness();
-    const live = liveFor(bridge);
-    const leave = live.attach();
+    const live = liveStream(bridge);
+    const leave = live.use({});
     const heard: LiveStreamEvent[] = [];
-    const off = live.onMessage((event) => heard.push(event));
+    const off = live.use({ cancelled: (event) => heard.push(event) });
     live.send(speak('one'));
     await turn();
 
@@ -112,12 +87,40 @@ describe('a page\'s live stream', () => {
     leave();
   });
 
+  it('sends a track of the page\'s own: announced before its first piece, each piece placed after the last', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const mic = { track: 'mic', participant: 'you', sampleRate: 16_000 };
+    live.sound(mic, new Float32Array(1600));
+    live.sound(mic, new Float32Array(800));
+    await turn();
+    expect(streams[0]!.said.map((said) => (said.type === 'audio' ? `audio ${said.startSample}+${said.pcm.length}` : said))).toEqual([
+      { type: 'track', ...mic },
+      'audio 0+1600',
+      'audio 1600+800',
+    ]);
+  });
+
+  it('starts a track of the page\'s again from its first sample on the next stream', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const mic = { track: 'mic', participant: 'you', sampleRate: 16_000 };
+    live.sound(mic, new Float32Array(1600));
+    await turn();
+    streams[0]!.end();
+    live.sound(mic, new Float32Array(1600));
+    await turn();
+    expect(streams[1]!.said.map((said) => (said.type === 'audio' ? `audio ${said.startSample}+${said.pcm.length}` : said.type))).toEqual(['track', 'audio 0+1600']);
+  });
+
   it('says when the stream ends under the page, and opens another the next time it is used', async () => {
     const { bridge, sent, streams } = harness();
-    const live = liveFor(bridge);
-    const leave = live.attach();
+    const live = liveStream(bridge);
+    const leave = live.use({});
     const ends: (string | undefined)[] = [];
-    live.onEnded((why) => ends.push(why));
+    live.use({ ended: (why) => ends.push(why) });
     live.send(speak('one'));
     await turn();
 
@@ -133,10 +136,10 @@ describe('a page\'s live stream', () => {
 
   it('says why when the harness refuses the stream, and drops what was waiting for it', async () => {
     const { bridge, streams } = harness({ refuses: 'Nothing live is available here.' });
-    const live = liveFor(bridge);
-    const leave = live.attach();
+    const live = liveStream(bridge);
+    const leave = live.use({});
     const ends: (string | undefined)[] = [];
-    live.onEnded((why) => ends.push(why));
+    live.use({ ended: (why) => ends.push(why) });
 
     live.send(speak('one'));
     await turn();
@@ -146,11 +149,11 @@ describe('a page\'s live stream', () => {
     leave();
   });
 
-  it('closes the stream and stops listening when the last user leaves, and not before', async () => {
-    const { bridge, sent, streams, listening } = harness();
-    const live = liveFor(bridge);
-    const first = live.attach();
-    const second = live.attach();
+  it('closes the stream when the last user leaves, and not before', async () => {
+    const { bridge, sent, streams } = harness();
+    const live = liveStream(bridge);
+    const first = live.use({});
+    const second = live.use({});
     live.send(speak('one'));
     await turn();
 
@@ -160,14 +163,12 @@ describe('a page\'s live stream', () => {
 
     expect(streams[0]!.closed).toBe(true);
     expect(sent.at(-1)).toEqual({ type: 'live:close', stream: 'live://s1' });
-    expect(listening()).toBe(0);
-    expect(live.capabilities()).toBeNull();
   });
 
   it('closes a stream that finishes opening after the last user has left', async () => {
     const { bridge, sent, streams } = harness();
-    const live = liveFor(bridge);
-    const leave = live.attach();
+    const live = liveStream(bridge);
+    const leave = live.use({});
     live.send(speak('one'));
 
     leave();
@@ -180,7 +181,7 @@ describe('a page\'s live stream', () => {
 
   it('sends nothing for nobody: a command with no user on the page opens no stream', async () => {
     const { bridge, sent } = harness();
-    liveFor(bridge).send(speak('one'));
+    liveStream(bridge).send(speak('one'));
     await turn();
     expect(sent).toEqual([]);
   });

@@ -7,12 +7,13 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { Bridge, EngineChannel, Frame, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, WireStatus } from '@lloyal-labs/binding';
+import type { LiveCapabilities, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
 import { HarnessProvider } from '../src/provider';
 import { useReadAloud } from '../src/read-aloud';
 import { livePlayback } from '../src/live-playback';
 import type { TrackSamples } from '../src/live-playback';
 import type { SpokenPassage } from '../src/prose';
+import { liveHarness } from './live-harness';
 
 vi.mock('../src/live-playback', () => ({ livePlayback: vi.fn() }));
 
@@ -38,43 +39,7 @@ function Answer({ id, passages }: { id: string; passages: readonly SpokenPassage
   );
 }
 
-/** A harness the test speaks as: it answers what a live group answers, and holds the engine's end of each stream. */
-function liveBridge(answer: LiveCapabilities | null = SPEAKS, carries = true) {
-  const events = new Set<(frame: Frame<LiveEvent>) => void>();
-  const sent: LiveCommand[] = [];
-  const streams: { address: string; said: LiveStreamCommand[]; closed: boolean; say(event: LiveStreamEvent): void; end(): void }[] = [];
-  const push = (ev: LiveEvent): void => events.forEach((cb) => cb({ epoch: 1, seq: 1, ev }));
-  const channelFor = (address: string): EngineChannel => {
-    const hearing = new Set<(message: unknown) => void>();
-    const closers = new Set<() => void>();
-    const stream = {
-      address,
-      said: [] as LiveStreamCommand[],
-      closed: false,
-      say: (event: LiveStreamEvent) => hearing.forEach((cb) => cb(event)),
-      end: () => { stream.closed = true; closers.forEach((cb) => cb()); },
-    };
-    streams.push(stream);
-    return {
-      send: (message) => { stream.said.push(message as LiveStreamCommand); },
-      onMessage: (listener) => { hearing.add(listener); return () => { hearing.delete(listener); }; },
-      onClose: (listener) => { closers.add(listener); return () => { closers.delete(listener); }; },
-      close: () => stream.end(),
-    };
-  };
-  const bridge: Bridge<LiveEvent, LiveCommand, object> = {
-    onEvent(cb) { events.add(cb); return () => { events.delete(cb); }; },
-    onStatus(cb) { cb('connected' as WireStatus); return () => {}; },
-    send(command) {
-      sent.push(command);
-      if (command.type === 'live:describe' && answer) push({ type: 'live:capabilities', capabilities: answer });
-      if (command.type === 'live:open') push({ type: 'live:opened', requestId: command.requestId, stream: `live://s${sent.filter((c) => c.type === 'live:open').length}` });
-    },
-    requestSnapshot: async () => ({ state: {}, epoch: 1, seq: 0 }),
-    ...(carries ? { live: async (address: string) => channelFor(address) } : {}),
-  };
-  return { bridge, sent, streams, push };
-}
+const liveBridge = (answer: LiveCapabilities | null = SPEAKS, carries = true) => liveHarness({ answer, carries });
 
 /** A player the test watches: what it was given to play, and when it was stopped or let go. */
 function player() {
@@ -122,6 +87,11 @@ describe('reading an answer aloud', () => {
   }
   const said = <T extends 'speak' | 'cancel'>(stream: { said: LiveStreamCommand[] }, type: T) =>
     stream.said.filter((c): c is Extract<LiveStreamCommand, { type: T }> => c.type === type);
+
+  it('asks what the harness offers once, however many controls are in the view', async () => {
+    const { sent } = await setup();
+    expect(sent.filter((command) => command.type === 'live:describe')).toHaveLength(1);
+  });
 
   it('keeps the control in place but off until the harness answers, then switches it on or leaves it off', async () => {
     const { push } = await setup(null);

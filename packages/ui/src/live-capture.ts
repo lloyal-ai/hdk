@@ -1,0 +1,41 @@
+/**
+ * A microphone captured for as long as it is wanted.
+ *
+ * Where dictation makes one bounded recording, this hands sound on as it comes: float samples at the rate whoever
+ * hears them hears at, a tenth of a second at a time, until the caller's signal aborts.
+ *
+ * @category UI
+ */
+import { openMicrophone } from './microphone.js';
+
+/** How much sound is handed on at a time. */
+const PIECE_SECONDS = 0.1;
+
+/** Capture the microphone until `signal` aborts. Resolves once sound is being captured; rejects, with nothing left
+ *  open, when the microphone is refused or the browser will not capture at the rate asked for. */
+export async function liveCapture(opts: {
+  /** The worklet module, as dictation is given it. */
+  workletUrl: string;
+  /** Aborting it ends the capture and lets the microphone go. */
+  signal: AbortSignal;
+  /** The rate whoever hears this sound hears at. */
+  sampleRate: number;
+  /** A piece of sound, and how loud its loudest sample was, from 0 to 1. */
+  onSound(samples: Float32Array, level: number): void;
+  /** The device went away under the capture, which has ended. */
+  onLost(error: Error): void;
+}): Promise<void> {
+  const microphone = await openMicrophone({
+    workletUrl: opts.workletUrl,
+    signal: opts.signal,
+    sampleRate: opts.sampleRate,
+    processor: 'lloyal-pcm-stream',
+    processorOptions(sampleRate) {
+      if (sampleRate !== opts.sampleRate) throw new Error(`This browser cannot capture at ${opts.sampleRate} samples a second.`);
+      return { chunkFrames: Math.round(sampleRate * PIECE_SECONDS) };
+    },
+    onLost: opts.onLost,
+  });
+  microphone.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; level: number }>) => opts.onSound(data.samples, data.level);
+  opts.signal.addEventListener('abort', microphone.close, { once: true });
+}

@@ -1,0 +1,145 @@
+/**
+ * Listening on a page.
+ *
+ * A harness that hears offers it on a live stream. This captures the microphone at the rate the harness hears at,
+ * sends it on a stream of its own as the view's track, and keeps what the harness says is being said. Every control
+ * in a view shares one listening: one microphone, one stream, one track, one set of captions.
+ *
+ * The hook gives a control its state and its actions and says nothing about layout: a view draws its own call.
+ *
+ * @category UI
+ */
+import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
+import { liveStream, useLiveFeature } from './live-stream.js';
+import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
+import { liveCapture } from './live-capture.js';
+import { cell, perBridge, whileUsed } from './per-bridge.js';
+
+export type ListeningPhase = 'idle' | 'starting' | 'listening' | 'error';
+
+/** A stretch of what was said, as the harness heard it. While it is still being said its text is replaced as more
+ *  is heard; once `final`, it stands. */
+export interface Caption {
+  id: string;
+  text: string;
+  final: boolean;
+}
+
+export interface ListeningOptions {
+  /** Bundler-resolved asset URL of the worklet, the one dictation is given. */
+  workletUrl: string;
+}
+
+/** Listening as a control sees it: one state shared by the page, and the actions on it. */
+export interface Listening {
+  /** Whether the harness hears here; undefined until it has answered, so a control can keep its place from first
+   *  paint and only switch on. */
+  enabled?: boolean;
+  /** The harness hears and can be asked right now. */
+  available: boolean;
+  phase: ListeningPhase;
+  /** What has been said since listening last started, in the order it began. */
+  captions: readonly Caption[];
+  /** How loud the microphone is now, from 0 to 1. */
+  level: number;
+  /** One sentence for the person; the next start clears it. */
+  error?: string;
+  /** Open the microphone and listen. What the last listening heard is cleared. */
+  start(): void;
+  /** Let the microphone go. What was said stays, and what was being said is still finished. */
+  stop(): void;
+}
+
+type State = Pick<Listening, 'phase' | 'captions' | 'level' | 'error'>;
+
+const IDLE: State = { phase: 'idle', captions: [], level: 0 };
+
+/** The page's own track on its stream: the person at the microphone. */
+const MICROPHONE = { track: 'mic', participant: 'you' } as const;
+
+const sentence = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'The microphone could not be opened.');
+
+/** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
+interface Listener extends LiveFeature<State> {
+  start(workletUrl: string, sampleRate: number): void;
+  stop(): void;
+}
+
+function listenerOver(live: LiveStreamHandle): Listener {
+  const state = cell<State>(IDLE);
+  /** The capture in hand, by what ends it. */
+  let capturing: AbortController | undefined;
+
+  /** Let the microphone go and say where that leaves the listening. What was said stays. */
+  const end = (phase: 'idle' | 'error', error?: string): void => {
+    capturing?.abort();
+    capturing = undefined;
+    state.set({ captions: state.get().captions, level: 0, phase, ...(error !== undefined ? { error } : {}) });
+  };
+
+  /** A telling of what is being said takes the place of the last under its id. */
+  const captioned = ({ id, track, text }: LiveHearing | LiveHeard, final: boolean): void => {
+    if (track !== MICROPHONE.track) return;
+    const { captions } = state.get();
+    const caption: Caption = { id, text, final };
+    const known = captions.some((existing) => existing.id === id);
+    state.set({ ...state.get(), captions: known ? captions.map((existing) => (existing.id === id ? caption : existing)) : [...captions, caption] });
+  };
+
+  return {
+    subscribe: state.subscribe,
+    state: state.get,
+    attach: whileUsed(() => {
+      const leaveStream = live.use({
+        hearing: (event) => captioned(event, false),
+        heard: (event) => captioned(event, true),
+        // The stream going from under an open microphone is something the person is told.
+        ended: (why) => { if (capturing) end('error', why ?? 'The live stream ended.'); },
+      });
+      return () => {
+        end('idle');
+        leaveStream();
+        state.set(IDLE);
+      };
+    }),
+    start(workletUrl, sampleRate) {
+      if (capturing) return;
+      const mine = new AbortController();
+      capturing = mine;
+      state.set({ phase: 'starting', captions: [], level: 0 });
+      /** Only the capture in hand says anything: one that was ended has nothing more to tell. */
+      const whileMine = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (capturing === mine) act(...args); };
+      liveCapture({
+        workletUrl,
+        signal: mine.signal,
+        sampleRate,
+        onSound: whileMine((samples, level) => {
+          live.sound({ ...MICROPHONE, sampleRate }, samples);
+          state.set({ ...state.get(), level });
+        }),
+        onLost: whileMine((error) => end('error', error.message)),
+      }).then(
+        whileMine(() => state.set({ ...state.get(), phase: 'listening' })),
+        whileMine((error: unknown) => end('error', sentence(error))),
+      );
+    },
+    stop() {
+      if (capturing) end('idle');
+    },
+  };
+}
+
+/** One listener for each bridge, on a stream of its own, so every control in a view shares one microphone. */
+const listenerFor = perBridge((bridge: LiveBridge): Listener => listenerOver(liveStream(bridge)));
+
+/** Listening, for a control. Every control in the view shares what is heard. */
+export function useListening({ workletUrl }: ListeningOptions): Listening {
+  const { feature: listener, state, capability, enabled, available } = useLiveFeature(listenerFor, 'transcription');
+  return {
+    enabled,
+    available,
+    ...state,
+    start: () => { if (available && capability) listener.start(workletUrl, capability.sampleRate); },
+    stop: listener.stop,
+  };
+}

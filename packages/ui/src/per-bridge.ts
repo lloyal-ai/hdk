@@ -53,3 +53,26 @@ export function cell<T>(initial: T): Cell<T> {
     },
   };
 }
+
+/**
+ * Something that runs while anyone is using it. The first to arrive begins it, and what beginning it answers is
+ * how it is ended, which happens when the last one leaves. `use` answers each user's way of leaving.
+ */
+export function whileUsed(begin: () => () => void): () => () => void {
+  let users = 0;
+  let end: (() => void) | undefined;
+  return () => {
+    users += 1;
+    if (users === 1) end = begin();
+    let here = true;
+    return () => {
+      if (!here) return;
+      here = false;
+      users -= 1;
+      if (users > 0) return;
+      const ending = end;
+      end = undefined;
+      ending?.();
+    };
+  };
+}
