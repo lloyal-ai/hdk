@@ -51,9 +51,10 @@ interface Carried {
  *  spoken in a voice the view brings. */
 const ADMITS = { retain: false, voice: false } as const;
 
-/** A stream that has been opened: how its channel reaches it, and how it is told to close. */
+/** A stream that has been opened: the channel handed over for it, and how it is told to close. */
 interface Opened {
-  arrived: boolean;
+  /** Its channel, from the moment it arrives: whatever becomes of the stream, this is what gets closed. */
+  held?: StreamChannel;
   arrive(channel: StreamChannel): void;
   close(): void;
 }
@@ -91,8 +92,7 @@ export function useLiveCommands({ wire, models = {}, listeners = [], found, bias
     // for a stream that has its channel, has nobody to serve it and is closed.
     const stopArriving = arriving?.onChannel((stream, channel) => {
       const opened = streams.get(stream);
-      if (!opened || opened.arrived) return channel.close();
-      opened.arrived = true;
+      if (!opened || opened.held) return channel.close();
       opened.arrive(heardFrom(channel));
     });
     yield* ensure(() => { stopArriving?.(); });
@@ -121,26 +121,33 @@ export function useLiveCommands({ wire, models = {}, listeners = [], found, bias
           const stream = liveAddress(randomUUID());
           const arrived = withResolvers<StreamChannel>();
           const closing = withResolvers<void>();
-          streams.set(stream, { arrived: false, arrive: arrived.resolve, close: () => closing.resolve() });
-          yield* wire.send({ type: 'live:opened', requestId, stream });
+          const opened: Opened = {
+            arrive(channel) {
+              opened.held = channel;
+              arrived.resolve(channel);
+            },
+            close: () => closing.resolve(),
+          };
+          streams.set(stream, opened);
           yield* owner.spawn(function* () {
             function* served(): Operation<void> {
-              const held = yield* arrived.operation;
-              try {
-                yield* serveStream(held, serving);
-              } finally {
-                held.channel.close();
-              }
+              yield* serveStream(yield* arrived.operation, serving);
             }
             let message: string | undefined;
             try {
-              // The race returns once the loser has been torn down: what was being spoken is let go and the
-              // channel is closed before the stream is said to be closed.
+              // The address is said from here, by the task that will close whatever arrives for it: no channel
+              // can be handed over for a stream that has not begun.
+              yield* wire.send({ type: 'live:opened', requestId, stream });
+              // The race returns once the loser has been torn down, so what was being spoken is let go before
+              // the channel is closed, and the channel is closed before the stream is said to be closed.
               yield* race([closing.operation, served()]);
             } catch (error) {
               message = reason(error);
             } finally {
               streams.delete(stream);
+              // Closed here and not by whoever was serving it: a channel that arrived as the stream was ending
+              // was never taken up, and is closed all the same.
+              opened.held?.channel.close();
             }
             yield* wire.send({ type: 'live:closed', stream, ...(message !== undefined ? { message } : {}) });
           });

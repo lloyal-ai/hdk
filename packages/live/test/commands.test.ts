@@ -252,6 +252,15 @@ describe('a stream ending', () => {
     expect(lines).toEqual([]);
   });
 
+  it('with the session, in the very turn its channel arrived: the channel is closed all the same', async () => {
+    let view: ReturnType<typeof channelToView> | undefined;
+    await session({}, function* (s) {
+      // Handed over the moment the address is known, and the session ends before anything else gets a turn.
+      view = s.hand(yield* s.open());
+    });
+    expect(view!.closed).toBe(true);
+  });
+
   it('with the session: every open stream\'s channel is closed and the engine has let go', async () => {
     let view: ReturnType<typeof channelToView> | undefined;
     let timeline: unknown[] = [];

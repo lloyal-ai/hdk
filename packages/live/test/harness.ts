@@ -132,8 +132,11 @@ export async function session(
       },
       *open(requestId = 'open-1') {
         yield* group.handlers['live:open']!({ type: 'live:open', requestId });
-        const opened = timeline.find((e): e is { type: 'live:opened'; requestId: string; stream: string } =>
+        const answer = (): { stream: string } | undefined => timeline.find((e): e is { type: 'live:opened'; requestId: string; stream: string } =>
           typeof e === 'object' && e !== null && (e as { type?: unknown }).type === 'live:opened' && (e as { requestId?: unknown }).requestId === requestId);
+        // The stream says its own address once it has begun, which is after the command was handled.
+        for (let turns = 0; turns < 500 && !answer(); turns += 1) yield* sleep(1);
+        const opened = answer();
         if (!opened) throw new Error(`no live:opened for ${requestId}`);
         return opened.stream;
       },
