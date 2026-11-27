@@ -122,9 +122,18 @@ export async function session(
       wire: { *send(event) { timeline.push(event); } },
       ...setup.options,
     });
+    /** Wait until the timeline shows something, or say what it showed when it never did. */
+    function* until(seen: (shown: string[]) => boolean): Operation<void> {
+      for (let turns = 0; turns < 500; turns += 1) {
+        if (seen(shown(timeline))) return;
+        yield* sleep(1);
+      }
+      throw new Error(`never seen; the timeline was:\n${shown(timeline).join('\n')}`);
+    }
     yield* body({
       timeline,
       group,
+      until,
       hand(stream) {
         const view = channelToView(timeline);
         listener?.(stream, view.channel);
@@ -135,17 +144,8 @@ export async function session(
         const answer = (): { stream: string } | undefined => timeline.find((e): e is { type: 'live:opened'; requestId: string; stream: string } =>
           typeof e === 'object' && e !== null && (e as { type?: unknown }).type === 'live:opened' && (e as { requestId?: unknown }).requestId === requestId);
         // The stream says its own address once it has begun, which is after the command was handled.
-        for (let turns = 0; turns < 500 && !answer(); turns += 1) yield* sleep(1);
-        const opened = answer();
-        if (!opened) throw new Error(`no live:opened for ${requestId}`);
-        return opened.stream;
-      },
-      *until(seen) {
-        for (let turns = 0; turns < 500; turns += 1) {
-          if (seen(shown(timeline))) return;
-          yield* sleep(1);
-        }
-        throw new Error(`never seen; the timeline was:\n${shown(timeline).join('\n')}`);
+        yield* until(() => answer() !== undefined);
+        return answer()!.stream;
       },
     });
     lines = shown(timeline);
