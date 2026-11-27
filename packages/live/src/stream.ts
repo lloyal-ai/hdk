@@ -38,15 +38,8 @@ export interface StreamSpeech {
   voice: boolean;
 }
 
-/** Something the agent said on its track: the words, and where on the track they sat. */
-export interface LiveSpoken {
-  type: 'spoken';
-  requestId: string;
-  track: string;
-  startSample: number;
-  endSample: number;
-  text: string;
-}
+/** Something the agent said on its track: where on the track it sat, as a view is told, and the words. */
+export type LiveSpoken = Extract<LiveStreamEvent, { type: 'spoken' }> & { readonly text: string };
 
 /** Something on a stream's record. One kind for each thing that happens on it: what a listener found on a track,
  *  what the agent said on its own. */
@@ -189,12 +182,12 @@ export function heardFrom(channel: EngineChannel): StreamChannel {
   return { channel, inbox };
 }
 
-/** Serve a stream on its channel. Returns when the view's end of the channel has gone or the harness closes it,
- *  and fails with the reason when it ends for one. */
+/** Serve a stream on its channel. Returns when the view's end of the channel has gone. `about` is what whoever
+ *  opened the stream knows of it and the harness is to hold: its address, whether it is kept, how it is ended. */
 export function* serveStream(
   { channel, inbox }: StreamChannel,
   { speaking, listeners, join }: StreamServing,
-  { address, retained }: Pick<LiveStream, 'address' | 'retained'>,
+  about: Pick<LiveStream, 'address' | 'retained' | 'close'>,
 ): Operation<void> {
   const say = (event: LiveStreamEvent): void => channel.send(event);
   const asked = createQueue<Utterance, never>();
@@ -207,8 +200,6 @@ export function* serveStream(
   const rates = [...new Set(listeners.map((listener) => listener.sampleRate))];
   /** The stream's record, for the harness that holds it. With nobody reading, nothing is kept. */
   const record = createChannel<LiveFact, void>();
-  /** Settled when the harness ends the stream, with its reason if it gave one. */
-  const closing = withResolvers<string | undefined>();
 
   /** A track is on the stream from when it is announced. */
   const announced = (track: Omit<LiveTrack, 'type'>): void => { tracks.set(track.track, { ...track, startedAt: Date.now() }); };
@@ -272,15 +263,8 @@ export function* serveStream(
       yield* each.next();
     }
   }
-  /** The harness closing the stream ends it, as a failure when it says why. */
-  function* untilClosed(): Operation<void> {
-    const why = yield* closing.operation;
-    if (why !== undefined) throw new Error(why);
-  }
-
   const stream: Omit<LiveStream, 'facts'> = {
-    address,
-    retained,
+    ...about,
     tracks,
     *speak(text, { pauseAfterMs } = {}) {
       if (!speaking) throw new Error(NO_VOICE);
@@ -295,7 +279,6 @@ export function* serveStream(
       if ('spoken' in ending) return ending.spoken;
       throw 'failed' in ending ? ending.failed : new Error('What was being said was stopped.');
     },
-    close: closing.resolve,
   };
 
   if (speaking) {
@@ -309,7 +292,6 @@ export function* serveStream(
   }
   yield* race([
     fromView(),
-    untilClosed(),
     ...(speaking ? [speakInTurn(speaking.speech, asked, say, (fact) => record.send(fact), (utterance) => unended.delete(utterance.requestId))] : []),
   ]);
 }

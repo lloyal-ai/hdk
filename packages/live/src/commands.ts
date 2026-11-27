@@ -120,18 +120,19 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
           const serving = admission.serving;
           const stream = liveAddress(randomUUID());
           const arrived = withResolvers<StreamChannel>();
-          const closing = withResolvers<void>();
+          /** Settled when the stream is told to close, with the reason if whoever closed it gave one. */
+          const closing = withResolvers<string | undefined>();
           const opened: Opened = {
             arrive(channel) {
               opened.held = channel;
               arrived.resolve(channel);
             },
-            close: () => closing.resolve(),
+            close: () => closing.resolve(undefined),
           };
           streams.set(stream, opened);
           yield* owner.spawn(function* () {
             function* served(): Operation<void> {
-              yield* serveStream(yield* arrived.operation, serving, { address: stream, retained: command.retain === true });
+              yield* serveStream(yield* arrived.operation, serving, { address: stream, retained: command.retain === true, close: closing.resolve });
             }
             let message: string | undefined;
             try {
@@ -140,7 +141,7 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
               yield* wire.send({ type: 'live:opened', requestId, stream });
               // The race returns once the loser has been torn down, so what was being spoken is let go before
               // the channel is closed, and the channel is closed before the stream is said to be closed.
-              yield* race([closing.operation, served()]);
+              message = (yield* race([closing.operation, served()])) ?? undefined;
             } catch (error) {
               message = reason(error);
             } finally {
