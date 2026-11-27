@@ -36,7 +36,7 @@ function materialised(family: string, files: Record<string, string>): string {
 interface Request {
   text: string;
   enableExternalBuffer?: boolean;
-  generationConfig?: { referenceAudio?: Float32Array; referenceSampleRate?: number };
+  generationConfig?: { referenceAudio?: Float32Array; referenceSampleRate?: number; extra?: Record<string, number | string> };
   onProgress?: (info: { samples: Float32Array; progress: number }) => number | boolean | void;
 }
 
@@ -114,6 +114,19 @@ describe('speech on the sherpa runtime', () => {
     expect(request.enableExternalBuffer).toBe(false);
     expect(request.generationConfig?.referenceAudio).toEqual(new Float32Array([1]));
     expect(request.generationConfig?.referenceSampleRate).toBe(16_001);
+  });
+
+  it('samples at the temperature the model\'s makers evaluate it at, which the engine\'s own default is not', async () => {
+    const dir = materialised('pocket', POCKET);
+    const engine = fakeEngine();
+
+    await run(function* () {
+      const speech = yield* createSherpaSpeech(dir, {}, { load: () => engine.module });
+      const heard = yield* speech.speak('hello');
+      while (!(yield* heard.next()).done) { /* to the end */ }
+    });
+
+    expect(engine.requests[0]!.generationConfig?.extra).toEqual({ temperature: 0.3 });
   });
 
   it('hands over each chunk as it is made, and closes with how many samples were spoken', async () => {

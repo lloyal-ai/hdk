@@ -39,7 +39,8 @@ export interface SherpaTts {
     speed: number;
     /** `false`: the default hands back memory the addon owns, which an Electron host refuses. */
     enableExternalBuffer: boolean;
-    generationConfig: { referenceAudio: Float32Array; referenceSampleRate: number; numSteps: number };
+    /** `extra` holds the settings one model family reads; a pocket model reads `temperature`. */
+    generationConfig: { referenceAudio: Float32Array; referenceSampleRate: number; numSteps: number; extra?: Record<string, number | string> };
     /** Called with each chunk as it is made. Answering `0` stops the engine there. */
     onProgress(info: { samples: Float32Array }): number;
   }): Promise<unknown>;
@@ -47,6 +48,10 @@ export interface SherpaTts {
 
 /** The refinement steps every measurement and listening test of this model was made at. */
 const STEPS = 5;
+
+/** The sampling temperature the model's makers evaluate it at. The engine's own default is 0.7, where a pocket
+ *  model repeats and drops words more often. */
+const TEMPERATURE = 0.3;
 
 /** What a recording given as a voice must meet: the same admission any recording meets. */
 const VOICE_ADMISSION = audioAdmission();
@@ -106,7 +111,7 @@ export function createSherpaSpeech(
               sid: 0,
               speed: 1,
               enableExternalBuffer: false,
-              generationConfig: { referenceAudio: utterance.voice.samples, referenceSampleRate: utterance.voice.sampleRate, numSteps: STEPS },
+              generationConfig: { referenceAudio: utterance.voice.samples, referenceSampleRate: utterance.voice.sampleRate, numSteps: STEPS, extra: { temperature: TEMPERATURE } },
               onProgress: (info) => {
                 if (utterance.left) return 0;
                 samples += info.samples.length;
