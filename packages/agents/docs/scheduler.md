@@ -21,7 +21,7 @@ schedule and books what came back. That order is the whole design: **decide firs
 
 | phase              | file            | what happens                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Observe            | `agent-pool.ts` | `prunePass()` reclaims every branch that can be reclaimed, to a fixpoint. Heals the failure ladder decided are forged now, after the prune pass, as ordinary spawn requests. If the pool is paused, only a cancel can run a tick. Fan-out tool completions are taken in. If the last tick ran nothing, the loop waits for a wake or the next due retry. Then one `ContextPressure` sample and one snapshot of the signals become the `TickState`. |
+| Observe            | `agent-pool.ts` | `prunePass()` reclaims every branch that can be reclaimed, to a fixpoint. Heals the failure ladder decided are forged now, after the prune pass, as ordinary spawn requests. If the pool is paused, only a cancel can run a tick, and that tick takes nothing in. Otherwise fan-out tool completions are taken in. If the last tick ran nothing, the loop waits for a wake or the next due retry. Then one `ContextPressure` sample and one snapshot of the signals become the `TickState`. |
 | Schedule           | `scheduler.ts`  | `schedule(state, policy)` returns a `Schedule`. It performs no native call. Its steps run in a fixed order: cancels; admission through one FIFO ledger for spawns and items; produce-phase verdicts per agent; retries; the stall-break; close.                                                                                                                                                                                                   |
 | Apply the schedule | `apply.ts`      | `applySchedule(S)` enacts what needs no decode: drops with the recovery each drop decided, finishes, rejected spawns and extends.                                                                                                                                                                                                                                                                                                                 |
 | Execute            | `execute.ts`    | `run(S)` in a fixed order: halts of cancelled agents' in-flight tools; admitted prefills, token rail and media rail; tool dispatch, inline on this fiber or fan-out on a child task; spawns and extends as one batched prefill; sampling for the decode set; **one batched commit** for every produced token.                                                                                                                                     |
@@ -110,8 +110,9 @@ a spawn, admitted or refused by fit like any other. Nobody waits for a heal.
 An **inline** tool runs on the coordinator's own operation, which is what a tool that needs the model context
 requires. A **fan-out** tool runs in an Effection child task; its completion lands in a mailbox and wakes the loop,
 which takes it in at the next observe. Cancelling an agent halts its fan-out task; the halt is the first thing the
-executor does. Which agents have a tool out is the loop's own record, set at dispatch and cleared where the loop learns
-the call is over: when it takes the completion in, or when it halts the task.
+executor does. A hold halts nothing: a tool already out runs on, and its completion waits until the pool plays. Which
+agents have a tool out is the loop's own record, set at dispatch and cleared where the loop learns the call is over:
+when it takes the completion in, or when it halts the task.
 
 ## Invariants, and the test that holds each
 
@@ -126,7 +127,8 @@ the call is over: when it takes the completion in, or when it halts the task.
 | the stall-break counts actionable progress only                             | `pressure-exit-via-stall-break`, `scheduler.test.ts`            |
 | an extracting agent finishes at its budget or at critical                   | `recovery-never-stops-finishes-at-critical`                     |
 | no bare `call()` or `until()` around a decode, no `yield*` inside `finally` | `native-await-invariant.test.ts`, `effection-contract.test.ts`  |
-| a cancel halts the tool its agent has out, and nothing stays in flight      | `fanout-cancel-at-dispatch`                                     |
+| a cancel halts the tool its agent has out, and nothing stays in flight      | `fanout-cancel-at-dispatch`, `pause`                            |
+| a hold enacts a cancel and nothing else: what arrived in it waits for play  | `pause`                                                         |
 
 The scenarios live in `test/invariants/scenarios`; each runs the real pool over an instrumented mock store and
 checks predicates over the trace.

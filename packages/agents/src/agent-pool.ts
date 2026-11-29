@@ -451,14 +451,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
             yield* emit.emit({ kind: 'resumed', pausedMs });
             wasPaused = false;
           }
-          for (const c of completed.splice(0)) yield* executor.intake(c);
-          if (idleTicks > 0 && !paused && pendingCancels.length === 0) {
-            // Nothing ran last tick: wait for a wake or the next parked retry.
-            const nextDue = pending.retries.length > 0
-              ? Math.min(...pending.retries.map(r => r.notBefore)) - performance.now()
-              : 50;
-            yield* race([sleep(Math.max(1, Math.min(50, nextDue))), wake.next()]);
+          // A hold enacts a cancel and nothing else: a completion that arrived from outside the loop stays where
+          // it is, on a cancel's tick too, and is taken in once the pool plays.
+          if (!paused) {
             for (const c of completed.splice(0)) yield* executor.intake(c);
+            if (idleTicks > 0 && pendingCancels.length === 0) {
+              // Nothing ran last tick: wait for a wake or the next parked retry.
+              const nextDue = pending.retries.length > 0
+                ? Math.min(...pending.retries.map(r => r.notBefore)) - performance.now()
+                : 50;
+              yield* race([sleep(Math.max(1, Math.min(50, nextDue))), wake.next()]);
+              for (const c of completed.splice(0)) yield* executor.intake(c);
+            }
           }
           const state: TickState = {
             tick: tick++,
