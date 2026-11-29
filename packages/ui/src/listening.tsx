@@ -83,7 +83,7 @@ interface Call {
   /** Hang up: the microphone and the audio device go and the call's track ends, so the call is over once the
    *  harness has said the last of what was being said on it, or at once where it sent nothing. What was said
    *  stays. */
-  hangUp(phase: 'idle' | 'error', error?: string): void;
+  hangUp(to: 'idle' | 'error', error?: string): void;
   /** The call is over now: hung up if it was not, and its stream let go. */
   over(): void;
 }
