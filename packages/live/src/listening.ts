@@ -22,6 +22,9 @@
  * a detector of speech places a start and a stop is not where a voice rises and falls away. What was said carries
  * the answer given where the turn last stopped.
  *
+ * **When the track ends, so does what was being said on it**, where the track ended: it is read and weighed as at
+ * any stop, and said at once, since no quiet will follow.
+ *
  * @category Live
  */
 import { all, createChannel, each, spawn } from 'effection';
@@ -34,7 +37,8 @@ export interface Listener {
   /** The rate it hears at. A track is handed to the listeners that hear at its rate. */
   readonly sampleRate: number;
   /**
-   * Listen to one track, for as long as its sound comes and the caller's scope lives.
+   * Listen to one track, for as long as its sound comes and the caller's scope lives. When its sound ends, whatever
+   * the listener found of the last of it is said before it returns.
    *
    * `sound` is the track from its first sample, in order with none missing, held for this listener until it takes
    * it: one that takes its time holds up nobody else. The samples are every listener's, so none writes to them.
@@ -125,6 +129,12 @@ function afterSound(piece: Piece | undefined, heard: number, timing: Timing): St
   return heard - timing.lead - stop.at >= overAfter ? { piece: undefined, heard: settled } : { piece: settled };
 }
 
+/** After the track has ended: what was being said is over where it ended. Speech still going stops there, and is
+ *  read and weighed as at any stop; a piece that has stopped is over at once, since no quiet will follow. */
+function afterEnd(piece: Piece, heard: number, timing: Timing, fresh: () => string): Step {
+  return piece.stop ? { piece: undefined, heard: piece } : afterEdge(piece, { speaking: false, endSample: heard }, timing, fresh);
+}
+
 /** The quiet that ends a piece where it stopped, which once settled stays as it was: none after a turn the
  *  detector is sure has ended, the longer one after a turn it is not sure of or that is already being spoken
  *  again, and the plain one where no detector is bound. */
@@ -165,7 +175,7 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
       // The reader, which alone says what is being said. Sound is heard as it comes whatever the reader is doing,
       // so each time it looks, it weighs everything heard so far: a reading covers the latest sound, and none
       // waits behind another.
-      yield* spawn(function* () {
+      const reader = yield* spawn(function* () {
         let piece: Piece | undefined;
         let pieces = 0;
         const fresh = (): string => `${track}-${pieces += 1}`;
@@ -209,6 +219,8 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
           yield* take(afterSound(piece, heard, timing));
           yield* each.next();
         }
+        // The track has ended: what was being said is taken to its end.
+        while (piece) yield* take(afterEnd(piece, heard, timing, fresh));
       });
 
       for (const samples of yield* each(sound)) {
@@ -217,6 +229,9 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
         yield* more.send();
         yield* each.next();
       }
+      // Nothing more will be heard: the reader takes what is left, and is done once what it found has been said.
+      yield* more.close();
+      yield* reader;
     },
   };
 }

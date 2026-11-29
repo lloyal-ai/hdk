@@ -38,7 +38,7 @@ describe('a stream, as the harness holds it', () => {
       const record: string[] = [];
       records.set(stream.address, record);
       for (const fact of yield* each(stream.facts)) {
-        record.push(`${fact.type} ${fact.startSample}..${fact.endSample}`);
+        record.push(fact.type === 'spoken' ? `spoken ${fact.startSample}..${fact.endSample}` : `${fact.type} ${fact.track}`);
         yield* each.next();
       }
     } } }, function* (s) {
@@ -48,13 +48,13 @@ describe('a stream, as the harness holds it', () => {
       a.say({ type: 'speak', requestId: 'say-a', text: 'one' });
       b.say({ type: 'speak', requestId: 'say-b', text: 'two' });
       yield* s.until((shown) => shown.filter((line) => line.includes('"spoken"')).length === 2);
-      expect(records.get(first)).toEqual(['spoken 0..2']);
-      expect(records.get(second)).toEqual(['spoken 0..4']);
+      expect(records.get(first)).toEqual(['track agent', 'spoken 0..2']);
+      expect(records.get(second)).toEqual(['track agent', 'spoken 0..4']);
     });
     expect(lines.filter((line) => line.startsWith('audio')).sort()).toEqual(['audio agent 0+2', 'audio agent 0+4']);
   });
 
-  it('gives the harness the stream\'s record as it happens: what was heard and what was spoken, each on its track', async () => {
+  it('gives the harness the stream\'s record as it happens: each track as it joins, what was spoken and what was heard', async () => {
     const record: LiveFact[] = [];
     await session({ speech: { hello: [3] }, transcription: listeningTranscriber([]), options: { *join(stream) {
       for (const fact of yield* each(stream.facts)) {
@@ -75,7 +75,9 @@ describe('a stream, as the harness holds it', () => {
       yield* s.until(() => record.some((fact) => fact.type === 'heard'));
     });
     expect(record).toEqual([
+      { type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 },
       { type: 'spoken', requestId: 'say-1', track: 'agent', startSample: 0, endSample: 3, text: 'hello' },
+      { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 },
       { type: 'hearing', id: 'user-1', track: 'user', startSample: 3200, endSample: 9600, text: 'words 3200..9600', language: 'en' },
       { type: 'heard', id: 'user-1', track: 'user', startSample: 3200, endSample: 11200, text: 'words 3200..11200', language: 'en' },
     ]);
@@ -88,7 +90,7 @@ describe('a stream, as the harness holds it', () => {
     await session({ transcription: listeningTranscriber(reads), options: { *join(stream) {
       yield* ready.operation;
       for (const fact of yield* each(stream.facts)) {
-        record.push(`${fact.type} ${fact.endSample}`);
+        record.push(fact.type === 'hearing' || fact.type === 'heard' ? `${fact.type} ${fact.endSample}` : `${fact.type} ${fact.track}`);
         yield* each.next();
       }
     } } }, function* (s) {
@@ -105,9 +107,9 @@ describe('a stream, as the harness holds it', () => {
       expect(reads).toEqual(['listening', 'reads 3200..9600', 'reads 3200..16000', 'reads 3200..17600']);
       expect(record).toEqual([]);
       ready.resolve();
-      yield* s.until(() => record.length === 3);
+      yield* s.until(() => record.length === 4);
     });
-    expect(record).toEqual(['hearing 9600', 'hearing 16000', 'heard 17600']);
+    expect(record).toEqual(['track user', 'hearing 9600', 'hearing 16000', 'heard 17600']);
   });
 
   it('lets the harness speak on the agent\'s track, and answers where on the track it was said', async () => {

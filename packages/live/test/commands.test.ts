@@ -241,7 +241,7 @@ describe('the agent speaking on a stream', () => {
   it('drops what is not a message a view may send: no request to answer, nothing to say, no such verb', async () => {
     const lines = await session({}, function* (s) {
       const view = s.hand(yield* s.open());
-      for (const message of [null, 7, 'speak', { type: 'speak', text: 'no request' }, { type: 'speak', requestId: 'say-1', text: '   ' }, { type: 'speak', requestId: 'say-1' }, { type: 'speak', requestId: 'say-1', text: 'hi', participant: 'not a name' }, { type: 'shout', requestId: 'say-1' }, { type: 'cancel', requestId: 'never-asked' }]) {
+      for (const message of [null, 7, 'speak', { type: 'speak', text: 'no request' }, { type: 'speak', requestId: 'say-1', text: '   ' }, { type: 'speak', requestId: 'say-1' }, { type: 'speak', requestId: 'say-1', text: 'hi', participant: 'not a name' }, { type: 'shout', requestId: 'say-1' }, { type: 'cancel', requestId: 'never-asked' }, { type: 'end' }, { type: 'end', track: 'not a name' }]) {
         view.say(message);
       }
       yield* sleep(5);

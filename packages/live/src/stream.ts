@@ -11,7 +11,9 @@
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
  *
  * The view is a participant too. A track it announces is a stream of its sound, in order with none missing, which
- * every listener that hears at its rate is subscribed to. What a listener finds is said to the view.
+ * every listener that hears at its rate is subscribed to. What a listener finds is said to the view. When the view
+ * ends a track of its own, its listeners finish with what they heard, and then the stream says the track has
+ * ended.
  *
  * The harness holds the stream as well. It is handed each stream that opens, for as long as it is open: its
  * address, its tracks, its record of what was heard and what was spoken, a way to speak on it and a way to end it.
@@ -20,9 +22,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
-import type { Channel, Operation, Queue, Subscription } from 'effection';
+import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
-import type { EngineChannel, LiveHeard, LiveHearing, LiveStreamCommand, LiveStreamEvent, LiveTrack } from '@lloyal-labs/binding';
+import type { EngineChannel, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
@@ -45,10 +47,10 @@ export interface StreamSpeech {
   voice: boolean;
 }
 
-/** Something on a stream's record: what was heard on a track as it was said and once it was, and what a
- *  participant the harness speaks as said. Each is what a view is told of it, so the record and the stream say one
- *  thing. */
-export type LiveFact = Extract<LiveStreamEvent, { type: 'hearing' | 'heard' | 'spoken' }>;
+/** Something on a stream's record: each track as it joins, by either end, and as it ends; what was heard on a
+ *  track as it was said and once it was; and what a participant the harness speaks as said. Each is what one end
+ *  sent the other, so the record and the stream say one thing. */
+export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' }>;
 
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
@@ -86,6 +88,10 @@ export interface StreamServing {
 interface ViewTrack {
   samples: number;
   readonly sound: Channel<Float32Array, void>;
+  /** Each listener hearing it, for as long as it does. */
+  readonly listening: readonly Task<void>[];
+  /** The view has ended it: nothing more of it is taken, and its end is said once. */
+  ended: boolean;
 }
 
 type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
@@ -135,7 +141,7 @@ function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: 
 
 /** Speak each utterance of one participant in the order it was asked for, on one count of its track's samples.
  *  What is spoken goes on the stream's record. */
-function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, record: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
+function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, report: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
   let position = 0;
   const sound = (pcm: Float32Array): void => {
     say({ type: 'audio', track, startSample: position, pcm });
@@ -165,8 +171,7 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
         utterance.end({ cancelled: true });
       } else {
         const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
-        say(spoken);
-        yield* record(spoken);
+        yield* report(spoken);
         utterance.end({ spoken });
       }
     } catch (error) {
@@ -219,10 +224,11 @@ export function* serveStream(
   /** A track is on the stream from when it is announced. */
   const announced = (track: LiveTrack): void => { tracks.set(track.track, { ...track, startedAt: Date.now() }); };
 
-  /** What a listener finds is said to the view, and goes on the record. */
-  function* report(found: LiveHearing | LiveHeard): Operation<void> {
-    say(found);
-    yield* record.send(found);
+  /** What the engine has to say of the stream is said to the view and goes on the record, so the two say one thing:
+   *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
+  function* report(fact: LiveFact): Operation<void> {
+    say(fact);
+    yield* record.send(fact);
   }
 
   /** The names the harness speaks as: its own voice's, from the start where it has one, and each name it has asked
@@ -256,8 +262,8 @@ export function* serveStream(
       turns.set(participant, turn);
       const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
       announced(track);
-      say(track);
-      yield* spawn(() => speakInTurn(speech, participant, turn, say, (fact) => record.send(fact), (ended) => unended.delete(ended.requestId)));
+      yield* report(track);
+      yield* spawn(() => speakInTurn(speech, participant, turn, say, report, (ended) => unended.delete(ended.requestId)));
       return turn;
     }
     for (;;) {
@@ -291,16 +297,33 @@ export function* serveStream(
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
       const sound = createChannel<Float32Array, void>();
       // Each listener is subscribed before it starts, so it hears the track from its first sample.
+      const listening: Task<void>[] = [];
       for (const listener of hearing) {
         const heard = yield* sound;
-        yield* spawn(() => listener.listen(track, heard, report));
+        listening.push(yield* spawn(() => listener.listen(track, heard, report)));
       }
-      announced({ type: 'track', track, participant, sampleRate });
-      sounds.set(track, { samples: 0, sound });
+      const joined: LiveTrack = { type: 'track', track, participant, sampleRate };
+      announced(joined);
+      sounds.set(track, { samples: 0, sound, listening, ended: false });
+      // On the record and not said back: the view sent it.
+      yield* record.send(joined);
+    },
+    *end({ track }) {
+      const heard = sounds.get(track);
+      if (!heard || heard.ended) return;
+      heard.ended = true;
+      yield* heard.sound.close();
+      // Its end is said once every listener has finished with what it heard, without holding up what the view
+      // sends meanwhile.
+      yield* spawn(function* () {
+        for (const listener of heard.listening) yield* listener;
+        const end: LiveTrackEnd = { type: 'end', track };
+        yield* report(end);
+      });
     },
     *audio({ track, startSample, pcm }) {
       const heard = sounds.get(track);
-      if (!heard) return;
+      if (!heard || heard.ended) return;
       // A listener counts a track's samples as it takes them, so its positions are the view's only while the
       // track's sound is sent on in order with none missing.
       if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);

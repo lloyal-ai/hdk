@@ -103,6 +103,13 @@ export interface LiveAudio {
   pcm: Float32Array;
 }
 
+/** A track's end: nothing more is sent on it. A view ends a track of its own; the engine says so back once
+ *  everything heard on it has been said. */
+export interface LiveTrackEnd {
+  type: 'end';
+  track: string;
+}
+
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
   /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
@@ -110,9 +117,10 @@ export type LiveStreamCommand =
    *  `pauseAfterMs` is silence left on the track after the words, which is part of the utterance's place on it. */
   | { type: 'speak'; requestId: string; text: string; participant?: string; voice?: Descriptor; pauseAfterMs?: number }
   | { type: 'cancel'; requestId: string }
-  /** The view's own sound: a microphone's track, to be heard. */
+  /** The view's own sound: a microphone's track, to be heard, and its end. */
   | LiveTrack
-  | LiveAudio;
+  | LiveAudio
+  | LiveTrackEnd;
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
@@ -132,6 +140,7 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
   cancel: (message) => isRequestId(message.requestId),
   track: (message) => isName(message.track) && isName(message.participant) && isCount(message.sampleRate, 1),
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
+  end: (message) => isName(message.track),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */
@@ -172,4 +181,5 @@ export type LiveStreamEvent =
   | { type: 'cancelled'; requestId: string }
   | { type: 'error'; requestId: string; message: string }
   | LiveHearing
-  | LiveHeard;
+  | LiveHeard
+  | LiveTrackEnd;

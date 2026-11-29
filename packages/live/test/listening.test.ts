@@ -209,7 +209,7 @@ describe('hearing what is said on a stream', () => {
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(lines).toContain('{"type":"heard","id":"count-1","track":"user","startSample":0,"endSample":4800,"text":"three pieces of sound"}');
-    expect(facts.map((found) => `${found.type} ${(found as LiveHeard).id}`)).toEqual(['heard count-1', 'hearing user-1', 'heard user-1']);
+    expect(facts.filter((found) => found.type === 'hearing' || found.type === 'heard').map((found) => `${found.type} ${(found as LiveHeard).id}`)).toEqual(['heard count-1', 'hearing user-1', 'heard user-1']);
   });
 
   it('lets a listener take its time: it holds up neither the stream nor another listener, and misses none of the track', async () => {
@@ -237,6 +237,60 @@ describe('hearing what is said on a stream', () => {
     });
     expect(got).toEqual(Array.from({ length: 14 }, () => 1600));
     expect(listened(lines).at(-1)).toBe(fact('heard', 'user-1', 11200, 'words 3200..11200'));
+  });
+
+  it('when the view ends its track: says what was being said, without waiting for a quiet, then that the track has ended', async () => {
+    const reads: unknown[] = [];
+    const record: string[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads), options: { *join(stream) {
+      for (const found of yield* each(stream.facts)) {
+        record.push(found.type === 'hearing' || found.type === 'heard' ? `${found.type} ${found.endSample}` : `${found.type} ${found.track}`);
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Still speaking when the track ends.
+      yield* say(view, [...times(2, quiet), ...times(5, spoken)]);
+      view.say({ type: 'end', track: 'user' });
+      yield* s.until(has('"end"'));
+    });
+    // Over where the track ended, read once more, and said before the end is.
+    expect(listened(lines).at(-1)).toBe(fact('heard', 'user-1', 11200, 'words 3200..11200'));
+    expect(lines.at(-1)).toBe('{"type":"end","track":"user"}');
+    expect(record).toEqual(['track user', 'hearing 9600', 'heard 11200', 'end user']);
+  });
+
+  it('when the view ends its track while what was said is waiting for its quiet: says it at once', async () => {
+    const lines = await session({ transcription: listeningTranscriber([]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Two tenths of quiet after the words: the quiet that ends them has not lasted.
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(2, quiet)]);
+      view.say({ type: 'end', track: 'user' });
+      yield* s.until(has('"end"'));
+    });
+    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200')]);
+    expect(lines.at(-1)).toBe('{"type":"end","track":"user"}');
+  });
+
+  it('takes nothing more of a track the view has ended, says its end once, and ends none but the view\'s own', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      const at = yield* say(view, times(2, quiet));
+      view.say({ type: 'end', track: 'agent' });
+      view.say({ type: 'end', track: 'nobody' });
+      view.say({ type: 'end', track: 'user' });
+      view.say({ type: 'end', track: 'user' });
+      yield* s.until(has('"end"'));
+      yield* say(view, times(5, spoken), at);
+      yield* sleep(5);
+    });
+    expect(lines.filter((line) => line.includes('"end"'))).toEqual(['{"type":"end","track":"user"}']);
+    expect(listened(lines).filter((line) => line.includes('"hearing"') || line.includes('"heard"'))).toEqual([]);
+    expect(lines.some((line) => line.includes('live:closed'))).toBe(false);
   });
 
   it('ends a stream whose view sends a track\'s sound out of place, since a position on the track would no longer be the view\'s', async () => {
@@ -372,6 +426,19 @@ describe('knowing when a turn is over, with a turn detector bound', () => {
     // No turn is said as over by a quiet nobody chose.
     expect(heardLines(listened(lines))).toEqual([]);
     expect(lines.find((line) => line.includes('live:closed'))).toContain('"message":"the engine fell over"');
+  });
+
+  it('weighs what was being said when the view ends its track, and says it with that answer at once', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [0.2]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      yield* say(view, [...times(2, quiet), ...times(5, spoken)]);
+      view.say({ type: 'end', track: 'user' });
+      yield* s.until(has('"end"'));
+    });
+    // Not sure the turn had ended, and said at once all the same: the track is over.
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200', 3200, 0.2)]);
   });
 
   it('asks about the end of a turn longer than the detector hears', async () => {
