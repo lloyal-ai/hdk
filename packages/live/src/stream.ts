@@ -56,6 +56,9 @@ export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'heari
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
 
+/** The record's facts that the engine says to the view: every one but the view's own word on how far it has played. */
+type Said = Extract<LiveFact, LiveStreamEvent>;
+
 /** A live stream, as the harness holds it for as long as it is open. */
 export interface LiveStream {
   /** Its address. */
@@ -231,7 +234,7 @@ export function* serveStream(
 
   /** What the engine has to say of the stream is said to the view and goes on the record, so the two say one thing:
    *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
-  function* report(fact: Extract<LiveFact, LiveStreamEvent>): Operation<void> {
+  function* report(fact: Said): Operation<void> {
     say(fact);
     yield* record.send(fact);
   }
@@ -243,6 +246,9 @@ export function* serveStream(
   /** Whose a track's name is: the view's, for a track it sends; the app's, for a name it speaks as; or nobody's. */
   const ownerOf = (name: string): 'view' | 'app' | undefined =>
     sounds.has(name) ? 'view' : claimed.has(name) ? 'app' : undefined;
+
+  /** Whether a track is one the app speaks on, and is on the stream: the app has said something on it. */
+  const appSpokeOn = (name: string): boolean => ownerOf(name) === 'app' && tracks.has(name);
 
   /** Why a participant may not be spoken as, or nothing: there is no voice, or the name is a track the view sends.
    *  Asked of the view's requests and the harness's alike. */
@@ -315,7 +321,7 @@ export function* serveStream(
     },
     *played(played) {
       // Of the app's own tracks only: how far a view has played its own sound is nobody's business here.
-      if (ownerOf(played.track) === 'app' && tracks.has(played.track)) yield* record.send(played);
+      if (appSpokeOn(played.track)) yield* record.send(played);
     },
     *end({ track }) {
       const heard = sounds.get(track);
@@ -365,7 +371,7 @@ export function* serveStream(
       throw 'failed' in ending ? ending.failed : new Error('What was being said was stopped.');
     },
     *hush(participant = AGENT) {
-      if (ownerOf(participant) !== 'app' || !tracks.has(participant)) return;
+      if (!appSpokeOn(participant)) return;
       const saying = [...unended.values()].filter((utterance) => utterance.participant === participant);
       for (const utterance of saying) utterance.cancel();
       for (const utterance of saying) yield* utterance.whenEnded;
