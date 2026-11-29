@@ -66,8 +66,8 @@ describe('the agent speaking on a stream', () => {
     expect(lines.slice(1)).toEqual([
       TRACK,
       'engine starts "hello"',
-      'audio 0+3',
-      'audio 3+2',
+      'audio agent 0+3',
+      'audio agent 3+2',
       'engine lets go of "hello"',
       '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":5,"text":"hello"}',
     ]);
@@ -83,12 +83,12 @@ describe('the agent speaking on a stream', () => {
     // Half a second at 24,000 samples a second: the pause is part of the utterance's place on the track.
     expect(lines.slice(2)).toEqual([
       'engine starts "one"',
-      'audio 0+2',
+      'audio agent 0+2',
       'engine lets go of "one"',
-      'audio 2+12000',
+      'audio agent 2+12000',
       '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":12002,"text":"one"}',
       'engine starts "two"',
-      'audio 12002+4',
+      'audio agent 12002+4',
       'engine lets go of "two"',
       '{"type":"spoken","requestId":"say-2","track":"agent","startSample":12002,"endSample":12006,"text":"two"}',
     ]);
@@ -98,7 +98,7 @@ describe('the agent speaking on a stream', () => {
     const lines = await session({ speech: { long: 'endless' } }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say({ type: 'speak', requestId: 'say-1', text: 'long', pauseAfterMs: 500 });
-      yield* s.until(has('audio 0+'));
+      yield* s.until(has('audio agent 0+'));
       view.say({ type: 'cancel', requestId: 'say-1' });
       yield* s.until(has('"cancelled"'));
     });
@@ -114,21 +114,47 @@ describe('the agent speaking on a stream', () => {
     });
     expect(lines.slice(2)).toEqual([
       'engine starts "one"',
-      'audio 0+2',
+      'audio agent 0+2',
       'engine lets go of "one"',
       '{"type":"spoken","requestId":"say-1","track":"agent","startSample":0,"endSample":2,"text":"one"}',
       'engine starts "two"',
-      'audio 2+4',
+      'audio agent 2+4',
       'engine lets go of "two"',
       '{"type":"spoken","requestId":"say-2","track":"agent","startSample":2,"endSample":6,"text":"two"}',
     ]);
+  });
+
+  it('speaks as the participant a view names, on that participant\'s own track', async () => {
+    const lines = await session({ speech: { hello: [2] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'hello', participant: 'guide' });
+      yield* s.until(has('"spoken"'));
+    });
+    expect(lines.slice(2)).toEqual([
+      '{"type":"track","track":"guide","participant":"guide","sampleRate":24000}',
+      'engine starts "hello"',
+      'audio guide 0+2',
+      'engine lets go of "hello"',
+      '{"type":"spoken","requestId":"say-1","track":"guide","startSample":0,"endSample":2,"text":"hello"}',
+    ]);
+  });
+
+  it('refuses to speak on a track of the view\'s own', async () => {
+    const lines = await session({ speech: { hello: [2] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
+      view.say({ type: 'speak', requestId: 'say-1', text: 'hello', participant: 'user' });
+      yield* s.until(has('"error"'));
+    });
+    expect(lines).toContain('{"type":"error","requestId":"say-1","message":"\\"user\\" is a track of the view\'s, and nothing is spoken on it."}');
+    expect(lines.some((line) => line.includes('engine starts'))).toBe(false);
   });
 
   it('stops the utterance being spoken on a cancel, and says so only once the engine has let go', async () => {
     const lines = await session({ speech: { long: 'endless', next: [1] } }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say({ type: 'speak', requestId: 'say-1', text: 'long' });
-      yield* s.until(has('audio 1+1'));
+      yield* s.until(has('audio agent 1+1'));
       view.say({ type: 'cancel', requestId: 'say-1' });
       yield* s.until(has('"cancelled"'));
       view.say({ type: 'speak', requestId: 'say-2', text: 'next' });
@@ -142,7 +168,7 @@ describe('the agent speaking on a stream', () => {
     const sent = lines.slice(0, cancelled).filter((line) => line.startsWith('audio ')).length;
     expect(lines.slice(cancelled + 1)).toEqual([
       'engine starts "next"',
-      `audio ${sent}+1`,
+      `audio agent ${sent}+1`,
       'engine lets go of "next"',
       `{"type":"spoken","requestId":"say-2","track":"agent","startSample":${sent},"endSample":${sent + 1},"text":"next"}`,
     ]);
@@ -180,7 +206,7 @@ describe('the agent speaking on a stream', () => {
       view.say({ type: 'speak', requestId: 'say-1', text: 'hello', voice: { digest: `sha256:${'a'.repeat(64)}`, mediaType: 'audio/wav', size: 4 } });
       view.say({ type: 'speak', requestId: 'say-2', text: 'long' });
       view.say({ type: 'speak', requestId: 'say-2', text: 'again' });
-      yield* s.until(has('audio 0+1'));
+      yield* s.until(has('audio agent 0+1'));
     });
     expect(lines).toContain('{"type":"error","requestId":"say-1","message":"This app speaks in its own voice."}');
     expect(lines).toContain('{"type":"error","requestId":"say-2","message":"That request is already being spoken."}');
@@ -190,7 +216,7 @@ describe('the agent speaking on a stream', () => {
   it('drops what is not a message a view may send: no request to answer, nothing to say, no such verb', async () => {
     const lines = await session({}, function* (s) {
       const view = s.hand(yield* s.open());
-      for (const message of [null, 7, 'speak', { type: 'speak', text: 'no request' }, { type: 'speak', requestId: 'say-1', text: '   ' }, { type: 'speak', requestId: 'say-1' }, { type: 'shout', requestId: 'say-1' }, { type: 'cancel', requestId: 'never-asked' }]) {
+      for (const message of [null, 7, 'speak', { type: 'speak', text: 'no request' }, { type: 'speak', requestId: 'say-1', text: '   ' }, { type: 'speak', requestId: 'say-1' }, { type: 'speak', requestId: 'say-1', text: 'hi', participant: 'not a name' }, { type: 'shout', requestId: 'say-1' }, { type: 'cancel', requestId: 'never-asked' }]) {
         view.say(message);
       }
       yield* sleep(5);
@@ -206,7 +232,7 @@ describe('a stream ending', () => {
       stream = yield* s.open();
       const view = s.hand(stream);
       view.say({ type: 'speak', requestId: 'say-1', text: 'long' });
-      yield* s.until(has('audio 0+1'));
+      yield* s.until(has('audio agent 0+1'));
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
       expect(view.closed).toBe(true);
@@ -225,7 +251,7 @@ describe('a stream ending', () => {
       stream = yield* s.open();
       const view = s.hand(stream);
       view.say({ type: 'speak', requestId: 'say-1', text: 'long' });
-      yield* s.until(has('audio 0+1'));
+      yield* s.until(has('audio agent 0+1'));
       view.leave();
       yield* s.until(has('"live:closed"'));
     });
@@ -268,7 +294,7 @@ describe('a stream ending', () => {
       timeline = s.timeline;
       view = s.hand(yield* s.open());
       view.say({ type: 'speak', requestId: 'say-1', text: 'long' });
-      yield* s.until(has('audio 0+1'));
+      yield* s.until(has('audio agent 0+1'));
     });
     expect(lines).not.toContain('engine lets go of "long"');
     expect(view!.closed).toBe(true);

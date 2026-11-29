@@ -17,12 +17,13 @@ import type { LiveCommandsOptions } from '../src/commands';
 export type Plan = readonly number[] | 'endless' | Error;
 
 /** A speech service that makes the chunks a text is scripted to, one per turn of the event loop, and records when
- *  it is handed an utterance and when it has let go of it. Letting go takes a turn, as a native call does. */
+ *  it is handed an utterance, in which voice when it is given one, and when it has let go of it. Letting go takes a
+ *  turn, as a native call does. */
 export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {}): Speech {
   return {
     sampleRate: 24_000,
-    speak: (text) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
-      timeline.push(`engine starts "${text}"`);
+    speak: (text, voice) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
+      timeline.push(`engine starts "${text}"${voice ? ` in ${voice.digest}` : ''}`);
       yield* ensure(function* () {
         yield* sleep(0);
         timeline.push(`engine lets go of "${text}"`);
@@ -84,12 +85,12 @@ export interface Session {
   until(seen: (shown: string[]) => boolean): Operation<void>;
 }
 
-/** The timeline as lines a test can read: samples as where they sit on their track and how many there are. */
+/** The timeline as lines a test can read: samples as their track, where they sit on it and how many there are. */
 export function shown(timeline: unknown[]): string[] {
   return timeline.map((entry) => {
     if (typeof entry === 'string') return entry;
-    const event = entry as { type: string; startSample?: number; pcm?: Float32Array };
-    return event.type === 'audio' ? `audio ${event.startSample}+${event.pcm!.length}` : JSON.stringify(entry);
+    const event = entry as { type: string; track?: string; startSample?: number; pcm?: Float32Array };
+    return event.type === 'audio' ? `audio ${event.track} ${event.startSample}+${event.pcm!.length}` : JSON.stringify(entry);
   });
 }
 

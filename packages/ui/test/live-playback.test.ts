@@ -1,12 +1,14 @@
 /**
- * Playing a live track as it arrives: each chunk sounds directly after the one before, the position that has
- * sounded is known at any moment, and stopping is immediate. Pinned on a clock the test turns by hand.
+ * Playing a live stream's tracks as they arrive: each chunk sounds directly after the one before it on its track,
+ * the position that has sounded on a track is known at any moment, two tracks sound together, and stopping is
+ * immediate. Pinned on a clock the test turns by hand.
  */
 import { describe, expect, it } from 'vitest';
 import { livePlayback } from '../src/live-playback';
 import type { PlaybackContext } from '../src/live-playback';
 
 const RATE = 24_000;
+const AGENT = 'agent';
 
 /** An audio device the test drives: it records when each chunk was asked to start and lets the test end one. */
 function device() {
@@ -43,13 +45,13 @@ function device() {
 
 const chunk = (startSample: number, seconds: number) => ({ startSample, pcm: new Float32Array(Math.round(seconds * RATE)) });
 
-describe('playing a live track', () => {
+describe('playing a live stream\'s tracks', () => {
   it('sounds each chunk directly after the one before, with no gap and no overlap', () => {
     const audio = device();
     const playback = livePlayback(audio.context);
 
-    playback.play(chunk(0, 0.5), RATE);
-    playback.play(chunk(12_000, 0.25), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(12_000, 0.25), RATE);
 
     expect(audio.resumed).toBe(1);
     expect(audio.started).toHaveLength(2);
@@ -57,13 +59,43 @@ describe('playing a live track', () => {
     expect(audio.started[0]!.rate).toBe(RATE);
   });
 
+  it('sounds two tracks together, each from its own place, and knows how far each has sounded', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play('guide', chunk(0, 0.25), RATE);
+    playback.play('guide', chunk(6_000, 0.25), RATE);
+
+    // The second track does not wait for the first: it starts beside it, and its own chunks follow one another.
+    expect(audio.started[1]!.at).toBeCloseTo(audio.started[0]!.at, 6);
+    expect(audio.started[2]!.at).toBeCloseTo(audio.started[1]!.at + 0.25, 6);
+    audio.context.currentTime = audio.started[0]!.at + 0.375;
+    expect(playback.played(AGENT)).toBe(9_000);
+    expect(playback.played('guide')).toBe(9_000);
+    expect(playback.played('nobody')).toBe(0);
+  });
+
+  it('says it has gone quiet only once nothing is left on any track', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    let quiet = 0;
+    playback.onIdle(() => { quiet += 1; });
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play('guide', chunk(0, 0.5), RATE);
+
+    audio.started[0]!.ended();
+    expect(quiet).toBe(0);
+    audio.started[1]!.ended();
+    expect(quiet).toBe(1);
+  });
+
   it('starts a chunk that arrives after the sound ran out a moment from now, never in the past', () => {
     const audio = device();
     const playback = livePlayback(audio.context);
-    playback.play(chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
 
     audio.context.currentTime = 3;
-    playback.play(chunk(12_000, 0.5), RATE);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
 
     expect(audio.started[1]!.at).toBeGreaterThan(3);
     expect(audio.started[1]!.at).toBeLessThan(3.1);
@@ -72,37 +104,37 @@ describe('playing a live track', () => {
   it('knows the position that has sounded: inside a chunk, at its end, and not moving while nothing sounds', () => {
     const audio = device();
     const playback = livePlayback(audio.context);
-    expect(playback.played()).toBe(0);
-    playback.play(chunk(0, 0.5), RATE);
+    expect(playback.played(AGENT)).toBe(0);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
     const began = audio.started[0]!.at;
 
     audio.context.currentTime = began + 0.25;
-    expect(playback.played()).toBe(6_000);
+    expect(playback.played(AGENT)).toBe(6_000);
     audio.context.currentTime = began + 2;
-    expect(playback.played()).toBe(12_000);
+    expect(playback.played(AGENT)).toBe(12_000);
     // The next chunk starts late; the silence before it is no part of the track.
-    playback.play(chunk(12_000, 0.5), RATE);
-    expect(playback.played()).toBe(12_000);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
+    expect(playback.played(AGENT)).toBe(12_000);
     audio.context.currentTime = audio.started[1]!.at + 0.1;
-    expect(playback.played()).toBe(12_000 + 2_400);
+    expect(playback.played(AGENT)).toBe(12_000 + 2_400);
   });
 
   it('stops at once, drops what was queued, and keeps the position it had reached', () => {
     const audio = device();
     const playback = livePlayback(audio.context);
-    playback.play(chunk(0, 0.5), RATE);
-    playback.play(chunk(12_000, 0.5), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
     audio.context.currentTime = audio.started[0]!.at + 0.25;
 
     playback.stop();
 
     expect(audio.started.every((s) => s.stopped)).toBe(true);
     audio.context.currentTime += 5;
-    expect(playback.played()).toBe(6_000);
+    expect(playback.played(AGENT)).toBe(6_000);
     // What comes next sounds from where the track says it is.
-    playback.play(chunk(48_000, 0.5), RATE);
+    playback.play(AGENT, chunk(48_000, 0.5), RATE);
     audio.context.currentTime = audio.started[2]!.at + 0.25;
-    expect(playback.played()).toBe(48_000 + 6_000);
+    expect(playback.played(AGENT)).toBe(48_000 + 6_000);
   });
 
   it('says it has gone quiet when the last queued chunk ends, and not between chunks', () => {
@@ -110,8 +142,8 @@ describe('playing a live track', () => {
     const playback = livePlayback(audio.context);
     let quiet = 0;
     playback.onIdle(() => { quiet += 1; });
-    playback.play(chunk(0, 0.5), RATE);
-    playback.play(chunk(12_000, 0.5), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
 
     audio.started[0]!.ended();
     expect(quiet).toBe(0);
@@ -124,7 +156,7 @@ describe('playing a live track', () => {
     const playback = livePlayback(audio.context);
     let quiet = 0;
     playback.onIdle(() => { quiet += 1; });
-    playback.play(chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
 
     playback.stop();
 
@@ -134,7 +166,7 @@ describe('playing a live track', () => {
   it('lets go of the audio device when it is closed', () => {
     const audio = device();
     const playback = livePlayback(audio.context);
-    playback.play(chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
 
     playback.close();
 

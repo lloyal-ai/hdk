@@ -9,8 +9,8 @@ import type { BiasMechanism } from './voice';
  * control alike, travels on that stream's channel, so audio never rides the command wire.
  *
  * **Tracks.** A stream carries tracks. Every frame and every fact names its track, and a position is a count of
- * samples on that track. A track is announced, with whose it is and its rate, before its first frame. The agent is a
- * participant with a track of its own.
+ * samples on that track. A track is announced, with whose it is and its rate, before its first frame. Every
+ * participant the harness speaks as has a track of its own, named for it.
  */
 
 const ADDRESS = 'live://';
@@ -105,9 +105,10 @@ export interface LiveAudio {
 
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
-  /** `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it.
+  /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
+   *  another. `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it.
    *  `pauseAfterMs` is silence left on the track after the words, which is part of the utterance's place on it. */
-  | { type: 'speak'; requestId: string; text: string; voice?: Descriptor; pauseAfterMs?: number }
+  | { type: 'speak'; requestId: string; text: string; participant?: string; voice?: Descriptor; pauseAfterMs?: number }
   | { type: 'cancel'; requestId: string }
   /** The view's own sound: a microphone's track, to be heard. */
   | LiveTrack
@@ -126,7 +127,8 @@ const isCount = (value: unknown, least: number): boolean => typeof value === 'nu
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
-  speak: (message) => isRequestId(message.requestId) && typeof message.text === 'string' && message.text.trim() !== '' && isPause(message.pauseAfterMs),
+  speak: (message) => isRequestId(message.requestId) && typeof message.text === 'string' && message.text.trim() !== ''
+    && (message.participant === undefined || isName(message.participant)) && isPause(message.pauseAfterMs),
   cancel: (message) => isRequestId(message.requestId),
   track: (message) => isName(message.track) && isName(message.participant) && isCount(message.sampleRate, 1),
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
@@ -164,7 +166,8 @@ export interface LiveHeard extends Omit<LiveHearing, 'type'> {
 export type LiveStreamEvent =
   | LiveTrack
   | LiveAudio
-  /** What the agent said and where on its track it sat, as `heard` is for what was said to it. */
+  /** What a participant the harness speaks as said, and where on its track it sat, as `heard` is for what was said
+   *  to it. */
   | { type: 'spoken'; requestId: string; track: string; startSample: number; endSample: number; text: string }
   | { type: 'cancelled'; requestId: string }
   | { type: 'error'; requestId: string; message: string }

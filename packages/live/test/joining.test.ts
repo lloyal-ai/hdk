@@ -3,7 +3,8 @@
  * read, its tracks, a way to speak on it and a way to end it.
  */
 import { describe, expect, it } from 'vitest';
-import { each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
+import { all, each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
+import type { Speech } from '@lloyal-labs/rig';
 import type { LiveFact, LiveStream } from '../src/stream';
 import { has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
 
@@ -50,7 +51,7 @@ describe('a stream, as the harness holds it', () => {
       expect(records.get(first)).toEqual(['spoken 0..2']);
       expect(records.get(second)).toEqual(['spoken 0..4']);
     });
-    expect(lines.filter((line) => line.startsWith('audio')).sort()).toEqual(['audio 0+2', 'audio 0+4']);
+    expect(lines.filter((line) => line.startsWith('audio')).sort()).toEqual(['audio agent 0+2', 'audio agent 0+4']);
   });
 
   it('gives the harness the stream\'s record as it happens: what was heard and what was spoken, each on its track', async () => {
@@ -118,8 +119,71 @@ describe('a stream, as the harness holds it', () => {
       yield* s.until(() => said !== undefined);
     });
     expect(said).toMatchObject({ type: 'spoken', track: 'agent', startSample: 0, endSample: 28, text: 'One minute while I check.' });
-    expect(lines.filter((line) => line.startsWith('audio'))).toEqual(['audio 0+2', 'audio 2+2', 'audio 4+24']);
+    expect(lines.filter((line) => line.startsWith('audio'))).toEqual(['audio agent 0+2', 'audio agent 2+2', 'audio agent 4+24']);
     expect(lines.some((line) => line.includes('"spoken"'))).toBe(true);
+  });
+
+  it('speaks as each participant it names on a track of its own, two at once, each counting from its first sample', async () => {
+    const said: unknown[] = [];
+    const lines = await session({ speech: { one: [2, 2], two: [3] }, options: { *join(stream) {
+      said.push(...yield* all([stream.speak('one'), stream.speak('two', { participant: 'guide' })]));
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => said.length === 2);
+    });
+    expect(said).toMatchObject([
+      { type: 'spoken', track: 'agent', startSample: 0, endSample: 4, text: 'one' },
+      { type: 'spoken', track: 'guide', startSample: 0, endSample: 3, text: 'two' },
+    ]);
+    // The second participant's track is announced before its first samples, and neither waits for the other.
+    const announced = lines.indexOf('{"type":"track","track":"guide","participant":"guide","sampleRate":24000}');
+    expect(announced).toBeGreaterThan(-1);
+    expect(announced).toBeLessThan(lines.indexOf('audio guide 0+3'));
+    expect(lines.indexOf('engine starts "two"')).toBeLessThan(lines.indexOf('engine lets go of "one"'));
+  });
+
+  it('stops one participant\'s utterance and lets the other\'s go on', async () => {
+    let said: unknown;
+    const stopped = withResolvers<void>();
+    const lines = await session({ speech: { long: 'endless', other: [1, 1, 1] }, options: { *join(stream) {
+      const speaking = yield* spawn(() => stream.speak('long'));
+      const other = yield* spawn(() => stream.speak('other', { participant: 'guide' }));
+      yield* stopped.operation;
+      yield* speaking.halt();
+      said = yield* other;
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(has('audio agent 0+1'));
+      stopped.resolve();
+      yield* s.until(() => said !== undefined);
+    });
+    expect(lines.some((line) => line.includes('"cancelled"'))).toBe(true);
+    expect(said).toMatchObject({ type: 'spoken', track: 'guide', startSample: 0, endSample: 3, text: 'other' });
+  });
+
+  it('speaks in the voice the harness gives an utterance', async () => {
+    const voice = { digest: 'sha256:guide', mediaType: 'audio/wav', size: 4 } as unknown as NonNullable<Parameters<Speech['speak']>[1]>;
+    let done = false;
+    const lines = await session({ speech: { hello: [1] }, options: { *join(stream) {
+      yield* stream.speak('hello', { participant: 'guide', voice });
+      done = true;
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => done);
+    });
+    expect(lines).toContain('engine starts "hello" in sha256:guide');
+  });
+
+  it('refuses to speak on a track of the view\'s', async () => {
+    let refused = '';
+    await session({ transcription: listeningTranscriber([]), options: { *join(stream) {
+      while (!stream.tracks.has('user')) yield* sleep(1);
+      try { yield* stream.speak('hello', { participant: 'user' }); } catch (error) { refused = (error as Error).message; }
+    } } }, function* (s) {
+      s.hand(yield* s.open()).say(USER);
+      yield* s.until(() => refused !== '');
+    });
+    expect(refused).toBe('"user" is a track of the view\'s, and nothing is spoken on it.');
   });
 
   it('stops what the harness was saying when the harness stops saying it, once the engine has let go', async () => {
@@ -133,7 +197,7 @@ describe('a stream, as the harness holds it', () => {
     } } }, function* (s) {
       timeline = s.timeline;
       s.hand(yield* s.open());
-      yield* s.until(has('audio 0+1'));
+      yield* s.until(has('audio agent 0+1'));
       stopped.resolve();
       yield* s.until(has('"spoken"'));
     });

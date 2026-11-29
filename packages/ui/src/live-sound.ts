@@ -1,8 +1,8 @@
 /**
  * What the engine sounds on a live stream, heard in the view.
  *
- * The engine announces a track before its first samples and then sends them in order. This plays them as they
- * arrive, on an audio device taken in the gesture that asked for sound. It is a user of the stream in its own
+ * The engine announces each of its tracks before its first samples and then sends them in order. This plays them
+ * as they arrive, each track in its own place, on one audio device taken in the gesture that asked for sound. It is a user of the stream in its own
  * right: whatever is done on a stream that has a voice on it hears that voice by using this beside itself.
  *
  * Framework-free.
@@ -50,7 +50,7 @@ export function liveSound({ wanted = () => true, onSound, onIdle }: LiveSoundOpt
       audio(audio) {
         const rate = rates.get(audio.track);
         if (!playback || rate === undefined || !wanted(audio)) return;
-        playback.play({ startSample: audio.startSample, pcm: audio.pcm }, rate);
+        playback.play(audio.track, { startSample: audio.startSample, pcm: audio.pcm }, rate);
         sounding = true;
         onSound?.();
       },

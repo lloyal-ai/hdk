@@ -1,9 +1,10 @@
 /**
- * Playing a live track as it arrives.
+ * Playing a live stream's tracks as they arrive.
  *
  * A track's samples reach a view in chunks, faster than they sound. Each chunk is scheduled to start exactly where
- * the one before ends, so the track sounds whole, and the position that has sounded so far is known at any moment
- * as a count of samples on the track. Silence between chunks that arrived late is no part of the track.
+ * the one before it on the same track ends, so the track sounds whole, and the position that has sounded so far is
+ * known at any moment as a count of samples on that track. Each track keeps its own place on the one audio device,
+ * so two tracks sound together. Silence between chunks that arrived late is no part of the track.
  *
  * Framework-free. The audio device is handed in, so a page gives it an `AudioContext` and a test a clock.
  *
@@ -36,13 +37,14 @@ export interface TrackSamples {
 }
 
 export interface LivePlayback {
-  /** Queue samples to sound directly after what is already queued. */
-  play(samples: TrackSamples, sampleRate: number): void;
-  /** The position on the track that has sounded so far, as a count of samples. */
-  played(): number;
-  /** Told each time the queue runs out: the last chunk has ended and nothing follows. Returns the detach. */
+  /** Queue samples of a track to sound directly after what is already queued on that track. */
+  play(track: string, samples: TrackSamples, sampleRate: number): void;
+  /** The position on a track that has sounded so far, as a count of its samples. */
+  played(track: string): number;
+  /** Told each time nothing is left queued on any track: the last chunk has ended and nothing follows. Returns the
+   *  detach. */
   onIdle(listener: () => void): () => void;
-  /** Stop sounding at once and drop what is queued. The position stays where it had reached. */
+  /** Stop sounding every track at once and drop what is queued. Each position stays where it had reached. */
   stop(): void;
   /** Stop, and let go of the audio device. */
   close(): void;
@@ -51,7 +53,7 @@ export interface LivePlayback {
 /** How far ahead of the clock a chunk is scheduled when nothing is sounding, so its start is never in the past. */
 const LEAD_SECONDS = 0.03;
 
-/** A chunk on the device's clock and on the track. */
+/** A chunk on the device's clock and on its track. */
 interface Scheduled {
   source: PlaybackSource;
   at: number;
@@ -60,44 +62,54 @@ interface Scheduled {
   rate: number;
 }
 
+/** One track's place on the device: what is queued on it, where the next chunk starts, and how far it has sounded. */
+interface Lane {
+  readonly queued: Set<Scheduled>;
+  next: number;
+  reached: number;
+}
+
 /** Start playing on `context`. A page calls this from the gesture that asked for sound, where a browser lets an
  *  audio device start. */
 export function livePlayback(context: PlaybackContext = new AudioContext() as unknown as PlaybackContext): LivePlayback {
-  const queued = new Set<Scheduled>();
+  const lanes = new Map<string, Lane>();
   const idle = new Set<() => void>();
-  let next = 0;
-  let reached = 0;
   void context.resume().catch(() => {});
 
-  /** Where on the track a chunk has sounded up to, at `now`. */
+  const laneOf = (track: string): Lane => lanes.get(track) ?? lanes.set(track, { queued: new Set(), next: 0, reached: 0 }).get(track)!;
+
+  /** Where on its track a chunk has sounded up to, at `now`. */
   const soundedOf = (chunk: Scheduled, now: number): number =>
     chunk.startSample + Math.round(Math.min(Math.max(now - chunk.at, 0), chunk.seconds) * chunk.rate);
 
-  const played = (): number => {
+  const played = (lane: Lane): number => {
     const now = context.currentTime;
-    for (const chunk of queued) if (chunk.at <= now) reached = soundedOf(chunk, now);
-    return reached;
+    for (const chunk of lane.queued) if (chunk.at <= now) lane.reached = soundedOf(chunk, now);
+    return lane.reached;
   };
 
-  const drop = (): void => {
-    played();
-    const dropped = [...queued];
-    queued.clear();
-    next = 0;
+  const drop = (lane: Lane): void => {
+    played(lane);
+    const dropped = [...lane.queued];
+    lane.queued.clear();
+    lane.next = 0;
     for (const chunk of dropped) {
       chunk.source.onended = null;
       chunk.source.stop();
     }
   };
 
+  const quiet = (): boolean => [...lanes.values()].every((lane) => lane.queued.size === 0);
+
   return {
-    play({ startSample, pcm }, sampleRate) {
+    play(track, { startSample, pcm }, sampleRate) {
+      const lane = laneOf(track);
       const buffer = context.createBuffer(1, pcm.length, sampleRate);
       buffer.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
       const source = context.createBufferSource();
       const chunk: Scheduled = {
         source,
-        at: Math.max(next, context.currentTime + LEAD_SECONDS),
+        at: Math.max(lane.next, context.currentTime + LEAD_SECONDS),
         seconds: pcm.length / sampleRate,
         startSample,
         rate: sampleRate,
@@ -105,22 +117,27 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       source.buffer = buffer;
       source.connect(context.destination);
       source.onended = () => {
-        reached = chunk.startSample + pcm.length;
-        queued.delete(chunk);
-        if (queued.size === 0) for (const listener of [...idle]) listener();
+        lane.reached = chunk.startSample + pcm.length;
+        lane.queued.delete(chunk);
+        if (quiet()) for (const listener of [...idle]) listener();
       };
-      next = chunk.at + chunk.seconds;
-      queued.add(chunk);
+      lane.next = chunk.at + chunk.seconds;
+      lane.queued.add(chunk);
       source.start(chunk.at);
     },
-    played,
+    played: (track) => {
+      const lane = lanes.get(track);
+      return lane ? played(lane) : 0;
+    },
     onIdle(listener) {
       idle.add(listener);
       return () => idle.delete(listener);
     },
-    stop: drop,
+    stop() {
+      for (const lane of lanes.values()) drop(lane);
+    },
     close() {
-      drop();
+      for (const lane of lanes.values()) drop(lane);
       void context.close().catch(() => {});
     },
   };

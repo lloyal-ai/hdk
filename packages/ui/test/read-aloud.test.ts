@@ -47,7 +47,7 @@ function player() {
   const idle = new Set<() => void>();
   const calls = { stops: 0, closes: 0 };
   vi.mocked(livePlayback).mockImplementation(() => ({
-    play: (samples, rate) => { playedChunks.push({ samples, rate }); },
+    play: (_track, samples, rate) => { playedChunks.push({ samples, rate }); },
     played: () => 0,
     onIdle: (listener) => { idle.add(listener); return () => { idle.delete(listener); }; },
     stop: () => { calls.stops += 1; },

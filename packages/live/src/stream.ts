@@ -1,10 +1,12 @@
 /**
  * One live stream, served on its own channel for as long as the view holds the other end.
  *
- * The agent is a participant with a track of its own. The track is announced before its first samples, every
- * frame says where on the track it sits as a count of samples, and an utterance ends by saying the range it took.
- * Utterances are spoken one at a time in the order they were asked for, so the track has one count. The silence
- * an utterance asks for after its words is samples like any other, inside the range it took.
+ * Every participant the harness speaks as has a track of its own, named for it: its own voice, `agent`, is
+ * announced as the stream starts, and any other participant's before its first samples. Every frame says where on
+ * its track it sits as a count of samples, and an utterance ends by saying the range it took. One participant's
+ * utterances are spoken one at a time in the order they were asked for, so its track has one count; two
+ * participants sound at once. The silence an utterance asks for after its words is samples like any other, inside
+ * the range it took.
  *
  * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
@@ -26,8 +28,14 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { reason } from './reason';
 
-/** The participant a harness speaks as, and the track it speaks on. */
+/** The participant a harness speaks as when it names none: its own voice, on a track of the same name. */
 const AGENT = 'agent';
+
+/** A recording the speech service speaks in. */
+type Voice = NonNullable<Parameters<Speech['speak']>[1]>;
+
+/** Why nothing is spoken on a track the view sends. */
+const viewsOwn = (participant: string): string => `"${participant}" is a track of the view's, and nothing is spoken on it.`;
 
 const NO_VOICE = 'This app does not speak.';
 
@@ -38,11 +46,12 @@ export interface StreamSpeech {
   voice: boolean;
 }
 
-/** Something on a stream's record: what was heard on a track as it was said and once it was, and what the agent
- *  said on its own. Each is what a view is told of it, so the record and the stream say one thing. */
+/** Something on a stream's record: what was heard on a track as it was said and once it was, and what a
+ *  participant the harness speaks as said. Each is what a view is told of it, so the record and the stream say one
+ *  thing. */
 export type LiveFact = Extract<LiveStreamEvent, { type: 'hearing' | 'heard' | 'spoken' }>;
 
-/** What the agent said. */
+/** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
 
 /** A live stream, as the harness holds it for as long as it is open. */
@@ -58,9 +67,10 @@ export interface LiveStream {
   /** Its record as it happens. Held for the harness until it takes it, so reading it late loses nothing and holds
    *  up nothing. */
   readonly facts: Subscription<LiveFact, void>;
-  /** Speak on the agent's track, after whatever is already to be spoken. Answers what was said and where; ending
-   *  the operation before then stops the utterance. */
-  speak(text: string, options?: { pauseAfterMs?: number }): Operation<Spoken>;
+  /** Speak as a participant, on its track, after whatever it is already to say: the harness's own voice, `agent`,
+   *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
+   *  was said and where; ending the operation before then stops the utterance. */
+  speak(text: string, options?: { participant?: string; voice?: Voice; pauseAfterMs?: number }): Operation<Spoken>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
 }
@@ -84,10 +94,13 @@ type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
 /** How an utterance ended. */
 type Ending = { spoken: Spoken } | { cancelled: true } | { failed: unknown };
 
-/** Something asked to be spoken, from the asking to its ending. */
+/** Something asked to be spoken, from the asking to its ending: who says it, and in which voice when it is not
+ *  the speech service's own. */
 interface Utterance {
   readonly requestId: string;
   readonly text: string;
+  readonly participant: string;
+  readonly voice?: Voice;
   readonly pauseAfterMs: number;
   readonly cancelled: boolean;
   readonly whenCancelled: Operation<void>;
@@ -97,13 +110,18 @@ interface Utterance {
   end(ending: Ending): void;
 }
 
-function utteranceOf({ requestId, text, pauseAfterMs = 0 }: Pick<Speak, 'requestId' | 'text' | 'pauseAfterMs'>): Utterance {
+/** What is asked to be spoken, by the view or the harness. */
+type Asked = Pick<Utterance, 'requestId' | 'text' | 'participant' | 'voice'> & { readonly pauseAfterMs?: number };
+
+function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: Asked): Utterance {
   const cancelling = withResolvers<void>();
   const ending = withResolvers<Ending>();
   let cancelled = false;
   return {
     requestId,
     text,
+    participant,
+    ...(voice ? { voice } : {}),
     pauseAfterMs,
     get cancelled() { return cancelled; },
     whenCancelled: cancelling.operation,
@@ -116,16 +134,16 @@ function utteranceOf({ requestId, text, pauseAfterMs = 0 }: Pick<Speak, 'request
   };
 }
 
-/** Speak each utterance in the order it was asked for, on one count of the track's samples. What is spoken goes on
- *  the stream's record. */
-function* speakInTurn(speech: Speech, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, record: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
+/** Speak each utterance of one participant in the order it was asked for, on one count of its track's samples.
+ *  What is spoken goes on the stream's record. */
+function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, record: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
   let position = 0;
   const sound = (pcm: Float32Array): void => {
-    say({ type: 'audio', track: AGENT, startSample: position, pcm });
+    say({ type: 'audio', track, startSample: position, pcm });
     position += pcm.length;
   };
-  function* voiced(text: string): Operation<void> {
-    for (const pcm of yield* each(speech.speak(text))) {
+  function* voiced({ text, voice }: Utterance): Operation<void> {
+    for (const pcm of yield* each(speech.speak(text, voice))) {
       sound(pcm);
       yield* each.next();
     }
@@ -141,13 +159,13 @@ function* speakInTurn(speech: Speech, asked: Queue<Utterance, never>, say: (even
     const startSample = position;
     try {
       // The race ends a cancelled utterance only once the speech service has let go of it.
-      if (!utterance.cancelled) yield* race([utterance.whenCancelled, voiced(text)]);
+      if (!utterance.cancelled) yield* race([utterance.whenCancelled, voiced(utterance)]);
       rest(utterance);
       if (utterance.cancelled) {
         say({ type: 'cancelled', requestId });
         utterance.end({ cancelled: true });
       } else {
-        const spoken: Spoken = { type: 'spoken', requestId, track: AGENT, startSample, endSample: position, text };
+        const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
         say(spoken);
         yield* record(spoken);
         utterance.end({ spoken });
@@ -208,25 +226,49 @@ export function* serveStream(
     yield* record.send(found);
   }
 
-  /** Ask for something to be spoken, in its turn. */
-  const ask = (speak: Pick<Speak, 'requestId' | 'text' | 'pauseAfterMs'>): Utterance => {
+  /** Ask for something to be spoken, in its participant's turn. */
+  const ask = (speak: Asked): Utterance => {
     const utterance = utteranceOf(speak);
     unended.set(speak.requestId, utterance);
     asked.add(utterance);
     return utterance;
   };
 
-  const refusals: readonly [applies: (command: Speak) => boolean, message: string][] = [
-    [() => !speaking, NO_VOICE],
-    [(command) => command.voice !== undefined && !speaking?.voice, 'This app speaks in its own voice.'],
-    [(command) => unended.has(command.requestId), 'That request is already being spoken.'],
+  /** Each participant the harness speaks as, in its own turn beside every other, from its first utterance. */
+  function* voices(speech: Speech): Operation<void> {
+    const turns = new Map<string, Queue<Utterance, never>>();
+    /** A participant's first utterance: its track is announced unless it is already on the stream, and its turn
+     *  begins. */
+    function* opened(participant: string): Operation<Queue<Utterance, never>> {
+      const turn = createQueue<Utterance, never>();
+      turns.set(participant, turn);
+      if (!tracks.has(participant)) {
+        const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
+        announced(track);
+        say(track);
+      }
+      yield* spawn(() => speakInTurn(speech, participant, turn, say, (fact) => record.send(fact), (ended) => unended.delete(ended.requestId)));
+      return turn;
+    }
+    for (;;) {
+      const { value: utterance } = yield* asked.next();
+      (turns.get(utterance.participant) ?? (yield* opened(utterance.participant))).add(utterance);
+    }
+  }
+
+  const refusals: readonly [applies: (command: Speak) => boolean, message: (command: Speak) => string][] = [
+    [() => !speaking, () => NO_VOICE],
+    [(command) => command.voice !== undefined && !speaking?.voice, () => 'This app speaks in its own voice.'],
+    [(command) => unended.has(command.requestId), () => 'That request is already being spoken.'],
+    [(command) => sounds.has(command.participant ?? AGENT), (command) => viewsOwn(command.participant ?? AGENT)],
   ];
   /** What the stream does with each thing a view may send. One that throws ends the stream with its sentence. */
   const commands: { [K in LiveStreamCommand['type']]: (command: Extract<LiveStreamCommand, { type: K }>) => Operation<void> } = {
     *speak(command) {
-      const refused = refusals.find(([applies]) => applies(command))?.[1];
+      const refused = refusals.find(([applies]) => applies(command))?.[1](command);
       if (refused !== undefined) return say({ type: 'error', requestId: command.requestId, message: refused });
-      ask(command);
+      const { requestId, text, participant = AGENT, pauseAfterMs } = command;
+      ask({ requestId, text, participant, pauseAfterMs });
     },
     *cancel({ requestId }) {
       unended.get(requestId)?.cancel();
@@ -264,9 +306,10 @@ export function* serveStream(
   const stream: Omit<LiveStream, 'facts'> = {
     ...about,
     tracks,
-    *speak(text, { pauseAfterMs } = {}) {
+    *speak(text, { participant = AGENT, voice, pauseAfterMs } = {}) {
       if (!speaking) throw new Error(NO_VOICE);
-      const utterance = ask({ requestId: randomUUID(), text, pauseAfterMs });
+      if (sounds.has(participant)) throw new Error(viewsOwn(participant));
+      const utterance = ask({ requestId: randomUUID(), text, participant, voice, pauseAfterMs });
       let ending: Ending | undefined;
       try {
         ending = yield* utterance.whenEnded;
@@ -291,6 +334,6 @@ export function* serveStream(
   }
   yield* race([
     fromView(),
-    ...(speaking ? [speakInTurn(speaking.speech, asked, say, (fact) => record.send(fact), (utterance) => unended.delete(utterance.requestId))] : []),
+    ...(speaking ? [voices(speaking.speech)] : []),
   ]);
 }

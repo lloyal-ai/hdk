@@ -48,12 +48,12 @@ function microphone() {
 
 /** The audio device the test watches: each one taken, what it was given to play, and when it was let go. */
 function speaker() {
-  const devices: { played: { samples: TrackSamples; rate: number }[]; closed: boolean }[] = [];
+  const devices: { played: { track: string; samples: TrackSamples; rate: number }[]; closed: boolean }[] = [];
   vi.mocked(livePlayback).mockImplementation(() => {
-    const device = { played: [] as { samples: TrackSamples; rate: number }[], closed: false };
+    const device = { played: [] as { track: string; samples: TrackSamples; rate: number }[], closed: false };
     devices.push(device);
     return {
-      play: (samples, rate) => { device.played.push({ samples, rate }); },
+      play: (track, samples, rate) => { device.played.push({ track, samples, rate }); },
       played: () => 0,
       onIdle: () => () => {},
       stop: () => {},
@@ -169,6 +169,18 @@ describe('listening on a page', () => {
     await act(async () => { captures[0]!.opens(); captures[0]!.opts.onSound(new Float32Array(1600), 0.1); });
     await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); streams[0]!.say(spoken(480)); });
     expect(devices[0]!.played.map(({ samples, rate }) => [samples.startSample, samples.pcm.length, rate])).toEqual([[0, 480, 24_000], [480, 480, 24_000]]);
+  });
+
+  it('plays each participant the harness speaks as on its own track, so two sound together', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => {
+      streams[0]!.say(AGENT);
+      streams[0]!.say({ type: 'track', track: 'guide', participant: 'guide', sampleRate: 24_000 });
+      streams[0]!.say(spoken(0));
+      streams[0]!.say({ type: 'audio', track: 'guide', startSample: 0, pcm: new Float32Array(240) });
+    });
+    expect(devices[0]!.played.map(({ track, samples }) => [track, samples.startSample, samples.pcm.length])).toEqual([['agent', 0, 480], ['guide', 0, 240]]);
   });
 
   it('on End: lets the audio device go with the microphone, and plays nothing the harness says after it', async () => {
