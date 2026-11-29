@@ -18,7 +18,7 @@ import { sleep } from 'effection';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import { runPool, STOP } from '../harness';
 import { I41_terminalIsLast, I42_noLeakedBranches, formatResult } from '../predicates';
 
@@ -36,14 +36,7 @@ class Slow extends Tool<Record<string, unknown>> {
   }
 }
 
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) =>
-    parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-      ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-      : { type: 'free_text_return', content: 'done' },
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('words');
 
 function cancelledAtDispatch() {
   const tool = new Slow();

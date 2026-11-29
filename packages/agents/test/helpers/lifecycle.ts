@@ -9,7 +9,7 @@ import type { Operation } from 'effection';
 import type { ChatFormat, ParseChatOutputOptions, ParseChatOutputResult } from '@lloyal-labs/sdk';
 import { Tool, ToolRetryError } from '../../src/Tool';
 import type { ToolGuard, ToolLifecycleHooks } from '../../src/Tool';
-import type { AgentPolicy } from '../../src/AgentPolicy';
+import type { AgentPolicy, ProduceAction } from '../../src/AgentPolicy';
 import type { AgentEvent, JsonSchema } from '../../src/types';
 import type { PoolRun, InstrumentedMockSessionContext } from '../invariants/harness';
 import { STOP } from '../invariants/harness';
@@ -95,6 +95,24 @@ export const literalPolicy = (overrides: Partial<AgentPolicy> = {}): AgentPolicy
       : parsed.content ? { type: 'free_text_return', content: parsed.content } : { type: 'idle', reason: 'free_text_stop' },
   shouldExit: () => false,
   onRecovery: () => ({ type: 'skip' }),
+  ...overrides,
+});
+
+/** How an agent that has made its one call ends when it next writes: its turn goes idle, or its words are what
+ *  it returns. */
+const ENDS = {
+  idle: { type: 'idle', reason: 'free_text_stop' },
+  words: { type: 'free_text_return', content: 'done' },
+} as const satisfies Record<string, ProduceAction>;
+
+/** A policy that dispatches an agent's first call and no other: what it writes after that ends it, as `ends`
+ *  says. A call to the pool's terminal, where the pool has one, is the agent's return. */
+export const callsOnce = (ends: keyof typeof ENDS, overrides: Partial<AgentPolicy> = {}): AgentPolicy => literalPolicy({
+  onProduced: (agent, parsed, _pressure, config) => {
+    const made = parsed.toolCalls[0];
+    if (made && made.name === config.terminalToolName) return { type: 'return', result: 'reported', call: made };
+    return made && agent.toolCallCount === 0 ? { type: 'tool_call', tc: made } : ENDS[ends];
+  },
   ...overrides,
 });
 

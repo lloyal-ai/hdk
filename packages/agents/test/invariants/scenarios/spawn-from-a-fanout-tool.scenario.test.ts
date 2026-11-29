@@ -16,7 +16,7 @@ import { describe, it, expect } from 'vitest';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { PoolContext } from '../../../src/orchestrators';
 import { SpawnRefused } from '../../../src/spawns';
@@ -46,14 +46,7 @@ class HandOff extends Tool<Record<string, unknown>> {
 }
 
 /** The caller calls the tool once and then ends on words; the handed-off agent only ever writes words. */
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) =>
-    parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-      ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-      : { type: 'free_text_return', content: 'done' },
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('words');
 
 async function handOff() {
   const tool = new HandOff();

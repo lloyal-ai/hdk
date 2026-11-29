@@ -14,7 +14,7 @@ import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import { CallingAgent } from '../../../src/context';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import { runPool, STOP } from '../harness';
 import { I1_nativeStoreSingleFiber, formatResult } from '../predicates';
 
@@ -49,14 +49,7 @@ class TrackingFanoutTool extends Tool<Record<string, unknown>> {
 
 // Each agent calls the tool exactly ONCE: first stop → tool_call, any later
 // stop → idle. Gating on toolCallCount keeps agents from looping the tool.
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) =>
-    parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-      ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-      : { type: 'idle', reason: 'free_text_stop' },
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('idle');
 
 describe('scenario: fan-out concurrency cap', () => {
   it('>cap agents calling a tool at once → at most cap run concurrently; all run; single-fiber holds', async () => {
