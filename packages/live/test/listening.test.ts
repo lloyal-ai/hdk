@@ -9,7 +9,7 @@ import type { Operation } from 'effection';
 import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { Listener } from '../src/listening';
 import type { LiveFact } from '../src/stream';
-import { has, listeningTranscriber, quiet, session, spoken } from './harness';
+import { fakeTurns, has, listeningTranscriber, quiet, session, spoken } from './harness';
 import type { Session } from './harness';
 
 const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
@@ -27,8 +27,8 @@ function* say(view: ReturnType<Session['hand']>, pieces: readonly Float32Array[]
 const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
 /** What listening put on the timeline: when it started, each reading, and each thing said to the view about it. */
 const listened = (lines: string[]): string[] => lines.filter((line) => /^listening|^reads |"hearing"|"heard"/.test(line));
-const fact = (type: string, id: string, endSample: number, text: string, startSample = 3200): string =>
-  JSON.stringify({ type, id, track: 'user', startSample, endSample, text, language: 'en' });
+const fact = (type: string, id: string, endSample: number, text: string, startSample = 3200, ended?: number): string =>
+  JSON.stringify({ type, id, track: 'user', startSample, endSample, text, language: 'en', ...(ended !== undefined ? { ended } : {}) });
 
 describe('what a harness says it can hear', () => {
   const describe = (s: Session): Operation<void> => s.group.handlers['live:describe']!({ type: 'live:describe' }) as Operation<void>;
@@ -64,6 +64,37 @@ describe('hearing what is said on a stream', () => {
       fact('hearing', 'user-1', 16000, 'words 3200..16000'),
       fact('heard', 'user-1', 17600, 'words 3200..17600'),
     ]);
+  });
+
+  it('reads what was said where speech stops, so it is said the moment the quiet has lasted, and is not read again', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Half a second of speech and two tenths of quiet: the quiet has not lasted yet.
+      const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(2, quiet)]);
+      yield* s.until(() => reads.includes('reads 3200..11200'));
+      expect(listened(s.timeline.map((event) => JSON.stringify(event))).filter((line) => line.includes('"heard"'))).toEqual([]);
+      yield* say(view, times(6, quiet), at);
+      yield* s.until(has('"heard"'));
+    });
+    // One reading of the whole of it, made at the stop.
+    expect(reads.filter((line) => line === 'reads 3200..11200')).toHaveLength(1);
+    expect(listened(lines).at(-1)).toBe(fact('heard', 'user-1', 11200, 'words 3200..11200'));
+  });
+
+  it('does not say a reading made at a stop when speech goes on: what was said is read again where it next stops', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Speech, three tenths of quiet, speech again, then quiet for good.
+      yield* say(view, [...times(2, quiet), ...times(3, spoken), ...times(3, quiet), ...times(3, spoken), ...times(8, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    expect(reads).toContain('reads 3200..8000');
+    expect(reads).toContain('reads 3200..17600');
+    expect(listened(lines).filter((line) => line.includes('"heard"'))).toEqual([fact('heard', 'user-1', 17600, 'words 3200..17600')]);
   });
 
   it('keeps one piece across a pause shorter than that, and starts another after a longer one', async () => {
@@ -235,5 +266,127 @@ describe('hearing what is said on a stream', () => {
       yield* s.until(has('"error"'));
     });
     expect(lines.slice(1)).toEqual(['{"type":"error","requestId":"say-1","message":"This app does not speak."}']);
+  });
+});
+
+describe('knowing when a turn is over, with a turn detector bound', () => {
+  const asked = (lines: unknown[]): string[] => lines.filter((line): line is string => typeof line === 'string' && line.startsWith('asked'));
+  const heardLines = (lines: string[]): string[] => lines.filter((line) => line.includes('"heard"'));
+  const heardSoFar = (s: Session): string[] => heardLines(listened(s.timeline.map((event) => JSON.stringify(event))));
+
+  it('asks about the turn when speech stops, and a turn that has ended is over at once', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [0.9]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Half a second of speech and a tenth of quiet: nothing more is waited for.
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(1, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    // The turn as it was heard: the quiet before its first word, the words, and the quiet it has fallen into.
+    expect(asked(reads)).toEqual(['asked of 12800 samples, 8000 of them speech']);
+    // What was said carries how sure the detector was that the turn had ended.
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200', 3200, 0.9)]);
+  });
+
+  it('keeps a turn that has not ended open across a long pause, and asks again about the whole of it', async () => {
+    const reads: unknown[] = [];
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [0.1, 0.9]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // Speech, a second and a half of quiet, speech again: one turn, said with a pause to think.
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(15, quiet), ...times(3, spoken), ...times(1, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    expect(asked(reads)).toEqual([
+      'asked of 12800 samples, 8000 of them speech',
+      // The second asking hears the first words, the pause and the words after it.
+      'asked of 41600 samples, 12800 of them speech',
+    ]);
+    // The answer it carries is the one given where the turn last stopped.
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 40000, 'words 3200..40000', 3200, 0.9)]);
+  });
+
+  it('takes a turn as ended only when the detector is sure of it, and ends one that has not once it has been quiet for 2 s', async () => {
+    const reads: unknown[] = [];
+    // More likely ended than not, and still not sure enough.
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [0.6]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(19, quiet)]);
+      // 1.9 s of quiet: someone thinking is still thinking.
+      yield* sleep(5);
+      expect(heardSoFar(s)).toEqual([]);
+      yield* say(view, times(2, quiet), at);
+      yield* s.until(has('"heard"'));
+    });
+    // Ended by the long quiet, and said with the answer that kept it open.
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200', 3200, 0.6)]);
+  });
+
+  it('keeps a turn open when speech has started again by the time the detector says it had ended', async () => {
+    const reads: unknown[] = [];
+    const ready = withResolvers<void>();
+    const slow = function* (): Operation<number> { yield* ready.operation; return 0.9; };
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [slow, 0.9]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      // The detector is still weighing the first words when more are said.
+      const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(2, quiet), ...times(3, spoken)]);
+      ready.resolve();
+      yield* say(view, times(2, quiet), at);
+      yield* s.until(has('"heard"'));
+    });
+    // One turn, with what was said after the pause in it.
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 19200, 'words 3200..19200', 3200, 0.9)]);
+  });
+
+  it('takes speech that starts again once a turn has been judged ended as the next turn, even before the first is said', async () => {
+    const reads: unknown[] = [];
+    // Starts are noticed a tenth of a second after they begin and may be placed up to four tenths back, so the
+    // turn judged ended waits that long before it is said, and the next words are heard inside the wait.
+    const lines = await session({ transcription: listeningTranscriber(reads, undefined, 6400, 1600), turns: fakeTurns(reads, [0.9, 0.9]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(1, quiet)]);
+      yield* s.until(() => asked(reads).length === 1);
+      yield* sleep(5);
+      yield* say(view, [...times(3, spoken), ...times(6, quiet)], at);
+      yield* s.until((shown) => heardLines(shown).length === 2);
+    });
+    expect(heardLines(listened(lines))).toEqual([
+      fact('heard', 'user-1', 11200, 'words 3200..11200', 3200, 0.9),
+      fact('heard', 'user-2', 17600, 'words 12800..17600', 12800, 0.9),
+    ]);
+  });
+
+  it('goes on by the plain quiet when the detector fails, so nobody is left unanswered', async () => {
+    const reads: unknown[] = [];
+    const broken = function* (): Operation<number> { throw new Error('the engine fell over'); };
+    const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [broken]) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(8, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200')]);
+    expect(lines.some((line) => line.includes('"error"'))).toBe(false);
+  });
+
+  it('asks about the end of a turn longer than the detector hears', async () => {
+    const reads: unknown[] = [];
+    await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [0.9], { window: 4800 }) }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(1, quiet)]);
+      yield* s.until(has('"heard"'));
+    });
+    // The last 0.3 s it hears: 0.2 s of words and the 0.1 s of quiet after them.
+    expect(asked(reads)).toEqual(['asked of 4800 samples, 3200 of them speech']);
+  });
+
+  it('refuses a turn detector that hears at another rate than the transcriber', async () => {
+    await expect(session({ transcription: listeningTranscriber([]), turns: fakeTurns([], [0.9], { sampleRate: 8000 }) }, function* () { /* never served */ }))
+      .rejects.toThrow(/turn detection hears at 8000 samples a second, and its transcription at 16000/);
   });
 });

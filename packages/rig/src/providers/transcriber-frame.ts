@@ -128,6 +128,7 @@ function* listeningWith(frame: LiveFrame, line: Permits, bias: TranscriptBias | 
       return found;
     },
     read: (startSample, endSample) => line.hold(() => frame.read(track.between(startSample, endSample), bias)),
+    sound: (startSample, endSample) => track.between(startSample, endSample),
   };
 }
 

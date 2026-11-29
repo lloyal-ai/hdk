@@ -60,6 +60,9 @@ export interface LiveTranscript {
   /** The words between two positions on the track. Only the recent past is held; a stretch that began before it is
    *  read from where the held sound starts. */
   read(startSample: number, endSample: number): Operation<LiveReading>;
+  /** The sound between two positions on the track, as it is held: the stretch `read` would read the words of. A
+   *  copy, so whoever is handed it may do as they like with it. */
+  sound(startSample: number, endSample: number): Float32Array;
 }
 
 /** Parse only complete output; callers must separately establish that generation reached a stop token. */

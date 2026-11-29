@@ -10,7 +10,7 @@ import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
-import type { CommandGroup, Speech, SpeechEdge, Transcriber } from '@lloyal-labs/rig';
+import type { CommandGroup, Speech, SpeechEdge, Transcriber, TurnDetector } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
 import type { LiveCommandsOptions } from '../src/commands';
 
@@ -102,6 +102,8 @@ export async function session(
     shell?: boolean;
     /** A transcriber bound beside the speech, or none. */
     transcription?: Transcriber;
+    /** A turn detector bound beside the transcriber, or none. */
+    turns?: TurnDetector;
     /** What the harness passes the live group beyond its wire. */
     options?: Omit<LiveCommandsOptions, 'wire'>;
   },
@@ -115,6 +117,7 @@ export async function session(
     yield* Services.set({
       ...(setup.speech !== false ? { speech: fakeSpeech(timeline, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
       ...(setup.transcription ? { transcription: setup.transcription } : {}),
+      ...(setup.turns ? { 'transcription-turn-detection': setup.turns } : {}),
     });
     // The boot says where this session's stream channels arrive; a placement that can carry none says nothing.
     if (setup.shell !== false) yield* LiveChannelsCtx.set(channels);
@@ -162,11 +165,12 @@ export type Reads = (startSample: number, endSample: number) => string | Operati
 
 /**
  * A transcriber that listens. It calls a piece of sound speech when its first sample is not zero and places each
- * edge where that piece began, so a test says where speech is by what it hands over. `lead` is how late it says a
- * start: that many samples after where the start is placed, as an engine that notices speech a little after it
- * begins. A reading takes a turn of the event loop, as a native call does, and is recorded on the timeline.
+ * edge where that piece began, so a test says where speech is by what it hands over. `lead` is how late it may say
+ * a start, as an engine that notices speech a little after it begins; `noticeAfter` is how late it does, no later
+ * than `lead`, as an engine whose start is placed back from where it noticed it. A reading takes a turn of the
+ * event loop, as a native call does, and is recorded on the timeline.
  */
-export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`, lead = 0): Transcriber {
+export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`, lead = 0, noticeAfter = lead): Transcriber {
   return {
     limits: { maxBytes: 1, maxDurationSeconds: 1, maxChannels: 1, maxSampleRate: 16_000 },
     bias: 'decode',
@@ -180,13 +184,16 @@ export function listeningTranscriber(timeline: unknown[], reads: Reads = (start,
         let speaking = false;
         /** Edges found and not yet said, each with how much must have been heard before it is. */
         let unsaid: { once: number; edge: SpeechEdge }[] = [];
+        /** Every sample heard, by its position on the track. */
+        const held: number[] = [];
         return {
           hear(samples) {
+            held.push(...samples);
             const now = samples[0] !== 0;
             if (now !== speaking) {
               speaking = now;
               const edge: SpeechEdge = now ? { speaking: true, startSample: heard } : { speaking: false, endSample: heard };
-              unsaid.push({ once: Math.max(heard + (now ? lead : 0), unsaid.at(-1)?.once ?? 0), edge });
+              unsaid.push({ once: Math.max(heard + (now ? noticeAfter : 0), unsaid.at(-1)?.once ?? 0), edge });
             }
             heard += samples.length;
             const said = unsaid.filter(({ once }) => once <= heard);
@@ -199,8 +206,31 @@ export function listeningTranscriber(timeline: unknown[], reads: Reads = (start,
             const text = reads(startSample, endSample);
             return { text: typeof text === 'string' ? text : yield* text, language: 'en' };
           },
+          sound: (startSample, endSample) => Float32Array.from(held.slice(startSample, endSample)),
         };
       },
+    },
+  };
+}
+
+/** What a fake turn detector answers: how likely the turn has ended, at once or when it is ready to say. */
+export type Answer = number | (() => Operation<number>);
+
+/**
+ * A turn detector that answers what a test says, in the order it is asked, and records how much sound each asking
+ * handed it. Asked more often than it has answers, it goes on giving the last.
+ */
+export function fakeTurns(timeline: unknown[], answers: readonly Answer[], { sampleRate = 16_000, window = 128_000 } = {}): TurnDetector {
+  let asked = 0;
+  return {
+    sampleRate,
+    window,
+    *ended(sound) {
+      timeline.push(`asked of ${sound.length} samples, ${sound.filter((sample) => sample !== 0).length} of them speech`);
+      yield* sleep(0);
+      const answer = answers[Math.min(asked, answers.length - 1)]!;
+      asked += 1;
+      return typeof answer === 'number' ? answer : yield* answer();
     },
   };
 }

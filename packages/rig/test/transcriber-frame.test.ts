@@ -97,4 +97,20 @@ describe('listening live, from the frame', () => {
     expect(readings.map((reading) => reading.text)).toEqual(['200 samples, biased to lloyal', '300 samples, biased to lloyal']);
     expect(log).toEqual(['start 200', 'settled 200', 'start 300', 'settled 300']);
   });
+
+  it('hands over the sound it holds between two positions, as it reads it, and nothing it was not handed', async () => {
+    const { transcriber } = engine();
+    await run(function* () {
+      const live = yield* transcriber.live!.listen();
+      const track = sound(0, 1, 0, 1, 1);
+      for (let at = 0; at < track.length; at += 70) live.hear(track.subarray(at, at + 70));
+      // The stretch asked for, sample for sample.
+      expect([...live.sound(50, 250)]).toEqual([...track.subarray(50, 250)]);
+      // A stretch that runs past what has been heard ends where the sound ends.
+      expect(live.sound(300, 9000).length).toBe(200);
+      // What is handed over is a copy: writing to it changes nothing that is held.
+      live.sound(0, 500).fill(7);
+      expect([...live.sound(0, 500)]).toEqual([...track]);
+    });
+  });
 });
