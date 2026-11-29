@@ -57,6 +57,14 @@ describe('opening a stream', () => {
 });
 
 describe('the agent speaking on a stream', () => {
+  it('says nothing of its track before it first speaks', async () => {
+    const lines = await session({}, function* (s) {
+      s.hand(yield* s.open());
+      yield* sleep(5);
+    });
+    expect(lines.slice(1)).toEqual([]);
+  });
+
   it('announces its track before its first samples, then says where on the track the utterance sat', async () => {
     const lines = await session({ speech: { hello: [3, 2] } }, function* (s) {
       const view = s.hand(yield* s.open());
@@ -130,7 +138,7 @@ describe('the agent speaking on a stream', () => {
       view.say({ type: 'speak', requestId: 'say-1', text: 'hello', participant: 'guide' });
       yield* s.until(has('"spoken"'));
     });
-    expect(lines.slice(2)).toEqual([
+    expect(lines.slice(1)).toEqual([
       '{"type":"track","track":"guide","participant":"guide","sampleRate":24000}',
       'engine starts "hello"',
       'audio guide 0+2',
@@ -148,6 +156,23 @@ describe('the agent speaking on a stream', () => {
     });
     expect(lines).toContain('{"type":"error","requestId":"say-1","message":"\\"user\\" is a track of the view\'s, and nothing is spoken on it."}');
     expect(lines.some((line) => line.includes('engine starts'))).toBe(false);
+  });
+
+  it('ends a stream whose view announces a track under a name this app speaks as: its own voice, or one it has spoken as', async () => {
+    const own = await session({ speech: { hello: [1] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'track', track: 'agent', participant: 'user', sampleRate: 16_000 });
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(own.find((line) => line.includes('live:closed'))).toContain('"message":"\\"agent\\" is a track this app speaks on, and a view\'s track cannot take its name."');
+    const spokenAs = await session({ speech: { hello: [1] } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'hello', participant: 'guide' });
+      yield* s.until(has('"spoken"'));
+      view.say({ type: 'track', track: 'guide', participant: 'user', sampleRate: 16_000 });
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(spokenAs.find((line) => line.includes('live:closed'))).toContain('"message":"\\"guide\\" is a track this app speaks on, and a view\'s track cannot take its name."');
   });
 
   it('stops the utterance being spoken on a cancel, and says so only once the engine has let go', async () => {
@@ -221,7 +246,7 @@ describe('the agent speaking on a stream', () => {
       }
       yield* sleep(5);
     });
-    expect(lines.slice(1)).toEqual([TRACK]);
+    expect(lines.slice(1)).toEqual([]);
   });
 });
 

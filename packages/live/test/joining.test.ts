@@ -222,8 +222,13 @@ describe('a stream, as the harness holds it', () => {
   it('knows each track on it: whose it is, its rate, and when it started', async () => {
     let held: LiveStream | undefined;
     const before = Date.now();
-    await session({ transcription: listeningTranscriber([]), options: { *join(stream) { held = stream; yield* suspend(); } } }, function* (s) {
+    await session({ speech: { hello: [1] }, transcription: listeningTranscriber([]), options: { *join(stream) {
+      held = stream;
+      yield* stream.speak('hello');
+      yield* suspend();
+    } } }, function* (s) {
       const view = s.hand(yield* s.open());
+      yield* s.until(has('"spoken"'));
       view.say(USER);
       yield* s.until(() => held?.tracks.has('user') === true);
     });

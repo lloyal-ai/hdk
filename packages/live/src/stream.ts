@@ -1,12 +1,11 @@
 /**
  * One live stream, served on its own channel for as long as the view holds the other end.
  *
- * Every participant the harness speaks as has a track of its own, named for it: its own voice, `agent`, is
- * announced as the stream starts, and any other participant's before its first samples. Every frame says where on
- * its track it sits as a count of samples, and an utterance ends by saying the range it took. One participant's
- * utterances are spoken one at a time in the order they were asked for, so its track has one count; two
- * participants sound at once. The silence an utterance asks for after its words is samples like any other, inside
- * the range it took.
+ * Every participant the harness speaks as has a track of its own, named for it and announced before its first
+ * samples. Every frame says where on its track it sits as a count of samples, and an utterance ends by saying the
+ * range it took. One participant's utterances are spoken one at a time in the order they were asked for, so its
+ * track has one count; two participants sound at once. The silence an utterance asks for after its words is
+ * samples like any other, inside the range it took.
  *
  * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
  * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
@@ -24,6 +23,7 @@ import { createChannel, createQueue, each, race, spawn, withResolvers } from 'ef
 import type { Channel, Operation, Queue, Subscription } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveHeard, LiveHearing, LiveStreamCommand, LiveStreamEvent, LiveTrack } from '@lloyal-labs/binding';
+import type { Attachment } from '@lloyal-labs/media';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { reason } from './reason';
@@ -31,11 +31,10 @@ import { reason } from './reason';
 /** The participant a harness speaks as when it names none: its own voice, on a track of the same name. */
 const AGENT = 'agent';
 
-/** A recording the speech service speaks in. */
-type Voice = NonNullable<Parameters<Speech['speak']>[1]>;
-
 /** Why nothing is spoken on a track the view sends. */
 const viewsOwn = (participant: string): string => `"${participant}" is a track of the view's, and nothing is spoken on it.`;
+/** Why a view's track cannot take a name the harness speaks as. */
+const appSpeaksOn = (track: string): string => `"${track}" is a track this app speaks on, and a view's track cannot take its name.`;
 
 const NO_VOICE = 'This app does not speak.';
 
@@ -70,7 +69,7 @@ export interface LiveStream {
   /** Speak as a participant, on its track, after whatever it is already to say: the harness's own voice, `agent`,
    *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
    *  was said and where; ending the operation before then stops the utterance. */
-  speak(text: string, options?: { participant?: string; voice?: Voice; pauseAfterMs?: number }): Operation<Spoken>;
+  speak(text: string, options?: { participant?: string; voice?: Attachment; pauseAfterMs?: number }): Operation<Spoken>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
 }
@@ -100,7 +99,7 @@ interface Utterance {
   readonly requestId: string;
   readonly text: string;
   readonly participant: string;
-  readonly voice?: Voice;
+  readonly voice?: Attachment;
   readonly pauseAfterMs: number;
   readonly cancelled: boolean;
   readonly whenCancelled: Operation<void>;
@@ -237,16 +236,13 @@ export function* serveStream(
   /** Each participant the harness speaks as, in its own turn beside every other, from its first utterance. */
   function* voices(speech: Speech): Operation<void> {
     const turns = new Map<string, Queue<Utterance, never>>();
-    /** A participant's first utterance: its track is announced unless it is already on the stream, and its turn
-     *  begins. */
+    /** A participant's first utterance: its track is announced, and its turn begins. */
     function* opened(participant: string): Operation<Queue<Utterance, never>> {
       const turn = createQueue<Utterance, never>();
       turns.set(participant, turn);
-      if (!tracks.has(participant)) {
-        const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
-        announced(track);
-        say(track);
-      }
+      const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
+      announced(track);
+      say(track);
       yield* spawn(() => speakInTurn(speech, participant, turn, say, (fact) => record.send(fact), (ended) => unended.delete(ended.requestId)));
       return turn;
     }
@@ -256,25 +252,33 @@ export function* serveStream(
     }
   }
 
-  const refusals: readonly [applies: (command: Speak) => boolean, message: (command: Speak) => string][] = [
-    [() => !speaking, () => NO_VOICE],
-    [(command) => command.voice !== undefined && !speaking?.voice, () => 'This app speaks in its own voice.'],
-    [(command) => unended.has(command.requestId), () => 'That request is already being spoken.'],
-    [(command) => sounds.has(command.participant ?? AGENT), (command) => viewsOwn(command.participant ?? AGENT)],
+  /** Why a participant may not be spoken as, or nothing: there is no voice, or the track is one the view sends.
+   *  Asked of the view's requests and the harness's alike. */
+  const unspeakable = (participant: string): string | undefined =>
+    !speaking ? NO_VOICE : sounds.has(participant) ? viewsOwn(participant) : undefined;
+
+  /** Why a view's request to speak as `participant` is refused, the first that applies, or nothing. */
+  const refusals: readonly ((command: Speak, participant: string) => string | undefined)[] = [
+    (_command, participant) => unspeakable(participant),
+    ({ voice }) => (voice !== undefined && !speaking?.voice ? 'This app speaks in its own voice.' : undefined),
+    ({ requestId }) => (unended.has(requestId) ? 'That request is already being spoken.' : undefined),
   ];
   /** What the stream does with each thing a view may send. One that throws ends the stream with its sentence. */
   const commands: { [K in LiveStreamCommand['type']]: (command: Extract<LiveStreamCommand, { type: K }>) => Operation<void> } = {
     *speak(command) {
-      const refused = refusals.find(([applies]) => applies(command))?.[1](command);
-      if (refused !== undefined) return say({ type: 'error', requestId: command.requestId, message: refused });
       const { requestId, text, participant = AGENT, pauseAfterMs } = command;
+      const refused = refusals.map((refusal) => refusal(command, participant)).find((why) => why !== undefined);
+      if (refused !== undefined) return say({ type: 'error', requestId, message: refused });
       ask({ requestId, text, participant, pauseAfterMs });
     },
     *cancel({ requestId }) {
       unended.get(requestId)?.cancel();
     },
     *track({ track, participant, sampleRate }) {
-      if (tracks.has(track)) return;
+      if (sounds.has(track)) return;
+      // The names the harness speaks as are its own: its own voice's, whether or not it has spoken yet, and any
+      // it has spoken as on this stream. Its tracks are announced as it first speaks, so the rule is stated here.
+      if (tracks.has(track) || (speaking && track === AGENT)) throw new Error(appSpeaksOn(track));
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
       const sound = createChannel<Float32Array, void>();
@@ -307,8 +311,8 @@ export function* serveStream(
     ...about,
     tracks,
     *speak(text, { participant = AGENT, voice, pauseAfterMs } = {}) {
-      if (!speaking) throw new Error(NO_VOICE);
-      if (sounds.has(participant)) throw new Error(viewsOwn(participant));
+      const refused = unspeakable(participant);
+      if (refused !== undefined) throw new Error(refused);
       const utterance = ask({ requestId: randomUUID(), text, participant, voice, pauseAfterMs });
       let ending: Ending | undefined;
       try {
@@ -322,11 +326,6 @@ export function* serveStream(
     },
   };
 
-  if (speaking) {
-    const voice: LiveTrack = { type: 'track', track: AGENT, participant: AGENT, sampleRate: speaking.speech.sampleRate };
-    announced(voice);
-    say(voice);
-  }
   if (join) {
     // The harness's reading of the record starts before the harness does, so it misses nothing.
     const facts = yield* record;
