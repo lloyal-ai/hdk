@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { ensure, race, resource, useScope, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import { isRequestId, liveAddress } from '@lloyal-labs/binding';
-import type { LiveCapabilities, LiveCommand, LiveEvent } from '@lloyal-labs/binding';
+import type { LiveCapabilities, LiveCommand, LiveEvent, LiveStreamEvent } from '@lloyal-labs/binding';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup } from '@lloyal-labs/rig';
 import type { TranscriptionPolicy } from '@lloyal-labs/rig';
@@ -146,11 +146,14 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
               message = reason(error);
             } finally {
               streams.delete(stream);
+              // Why it closed is the last thing said on the stream, so it reaches whoever holds it in order with
+              // everything else said there.
+              if (message !== undefined) opened.held?.channel.send({ type: 'closed', message } satisfies LiveStreamEvent);
               // Closed here and not by whoever was serving it: a channel that arrived as the stream was ending
               // was never taken up, and is closed all the same.
               opened.held?.channel.close();
             }
-            yield* wire.send({ type: 'live:closed', stream, ...(message !== undefined ? { message } : {}) });
+            yield* wire.send({ type: 'live:closed', stream });
           });
         },
         *'live:close'({ stream }) {

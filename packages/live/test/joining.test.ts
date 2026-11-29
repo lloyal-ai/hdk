@@ -244,16 +244,29 @@ describe('a stream, as the harness holds it', () => {
     }
   });
 
+  it('says why it closed on the stream itself, the last thing said there, and on the command wire only that it closed', async () => {
+    let address = '';
+    const lines = await session({ options: { *join(stream) { stream.close('The call was ended.'); } } }, function* (s) {
+      address = yield* s.open();
+      s.hand(address);
+      yield* s.until(has('"live:closed"'));
+    });
+    const said = lines.indexOf('{"type":"closed","message":"The call was ended."}');
+    expect(said).toBeGreaterThan(-1);
+    expect(lines.indexOf('the engine closes the channel')).toBeGreaterThan(said);
+    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${address}"}`);
+  });
+
   it('ends when the harness closes it, saying why, and when what the harness was doing on it fails', async () => {
     const closed = await session({ options: { *join(stream) { stream.close('The call was ended.'); } } }, function* (s) {
       s.hand(yield* s.open());
       yield* s.until(has('"live:closed"'));
     });
-    expect(closed.find((line) => line.includes('live:closed'))).toContain('"message":"The call was ended."');
+    expect(closed.find((line) => line.includes('"type":"closed"'))).toContain('"message":"The call was ended."');
     const failed = await session({ options: { *join() { throw new Error('the stage fell over'); } } }, function* (s) {
       s.hand(yield* s.open());
       yield* s.until(has('"live:closed"'));
     });
-    expect(failed.find((line) => line.includes('live:closed'))).toContain('"message":"the stage fell over"');
+    expect(failed.find((line) => line.includes('"type":"closed"'))).toContain('"message":"the stage fell over"');
   });
 });

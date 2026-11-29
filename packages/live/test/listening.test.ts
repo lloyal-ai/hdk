@@ -301,7 +301,7 @@ describe('hearing what is said on a stream', () => {
       yield* say(view, [spoken()], at + 1600);
       yield* s.until(has('"live:closed"'));
     });
-    expect(lines.find((line) => line.includes('live:closed'))).toContain('Sound on the track \\"user\\" arrived out of place: sample 4800, where 3200 was next.');
+    expect(lines.find((line) => line.includes('"type":"closed"'))).toContain('Sound on the track \\"user\\" arrived out of place: sample 4800, where 3200 was next.');
   });
 
   it('ends a stream whose view sends a track at a rate nothing here hears at, saying the rate it does', async () => {
@@ -310,7 +310,7 @@ describe('hearing what is said on a stream', () => {
       view.say({ ...USER, sampleRate: 48_000 });
       yield* s.until(has('"live:closed"'));
     });
-    expect(lines.find((line) => line.includes('live:closed'))).toMatch(/"message":"This app hears at 16000 samples a second\."/);
+    expect(lines.find((line) => line.includes('"type":"closed"'))).toMatch(/"message":"This app hears at 16000 samples a second\."/);
   });
 
   it('opens a stream where it can only listen, and answers a request to speak there with a refusal', async () => {
@@ -425,7 +425,7 @@ describe('knowing when a turn is over, with a turn detector bound', () => {
     });
     // No turn is said as over by a quiet nobody chose.
     expect(heardLines(listened(lines))).toEqual([]);
-    expect(lines.find((line) => line.includes('live:closed'))).toContain('"message":"the engine fell over"');
+    expect(lines.find((line) => line.includes('"type":"closed"'))).toContain('"message":"the engine fell over"');
   });
 
   it('weighs what was being said when the view ends its track, and says it with that answer at once', async () => {

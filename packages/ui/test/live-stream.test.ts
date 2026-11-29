@@ -134,6 +134,32 @@ describe('a live stream a view holds', () => {
     leave();
   });
 
+  it('says why the engine closed it, in the engine\'s words, and tells nobody of that last word as a message', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    const ends: (string | undefined)[] = [];
+    const heard: string[] = [];
+    live.use({ ended: (why) => ends.push(why), closed: () => heard.push('closed') } as Parameters<typeof live.use>[0]);
+    live.send(speak('one'));
+    await turn();
+    streams[0]!.say({ type: 'closed', message: 'The call was ended.' });
+    streams[0]!.end();
+    expect(ends).toEqual(['The call was ended.']);
+    expect(heard).toEqual([]);
+  });
+
+  it('ends a track of the page\'s own on the stream, and only one it has sent there', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const user = { track: 'user', participant: 'user', sampleRate: 16_000 };
+    expect(live.end('user')).toBe(false);
+    live.sound(user, new Float32Array(1600));
+    expect(live.end('user')).toBe(true);
+    await turn();
+    expect(streams[0]!.said.map((said) => said.type)).toEqual(['track', 'audio', 'end']);
+  });
+
   it('says why when the harness refuses the stream, and drops what was waiting for it', async () => {
     const { bridge, streams } = harness({ refuses: 'Nothing live is available here.' });
     const live = liveStream(bridge);

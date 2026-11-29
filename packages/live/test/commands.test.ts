@@ -164,7 +164,7 @@ describe('the agent speaking on a stream', () => {
       view.say({ type: 'track', track: 'agent', participant: 'user', sampleRate: 16_000 });
       yield* s.until(has('"live:closed"'));
     });
-    expect(own.find((line) => line.includes('live:closed'))).toContain('"message":"\\"agent\\" is a track this app speaks on, and a view\'s track cannot take its name."');
+    expect(own.find((line) => line.includes('"type":"closed"'))).toContain('"message":"\\"agent\\" is a track this app speaks on, and a view\'s track cannot take its name."');
     const spokenAs = await session({ speech: { hello: [1] } }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say({ type: 'speak', requestId: 'say-1', text: 'hello', participant: 'guide' });
@@ -172,7 +172,7 @@ describe('the agent speaking on a stream', () => {
       view.say({ type: 'track', track: 'guide', participant: 'user', sampleRate: 16_000 });
       yield* s.until(has('"live:closed"'));
     });
-    expect(spokenAs.find((line) => line.includes('live:closed'))).toContain('"message":"\\"guide\\" is a track this app speaks on, and a view\'s track cannot take its name."');
+    expect(spokenAs.find((line) => line.includes('"type":"closed"'))).toContain('"message":"\\"guide\\" is a track this app speaks on, and a view\'s track cannot take its name."');
   });
 
   it('stops the utterance being spoken on a cancel, and says so only once the engine has let go', async () => {

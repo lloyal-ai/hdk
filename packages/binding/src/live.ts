@@ -82,8 +82,9 @@ export type LiveCapabilities =
 export type LiveEvent =
   | { type: 'live:capabilities'; capabilities: LiveCapabilities }
   | { type: 'live:opened'; requestId: string; stream: string }
-  /** `root` is the retained stream, when it was retained. `message` says why a stream closed that nobody closed. */
-  | { type: 'live:closed'; stream: string; root?: Attachment; message?: string }
+  /** `root` is the retained stream, when it was retained. Why it closed, where someone gave a reason, is said on the
+   *  stream itself. */
+  | { type: 'live:closed'; stream: string; root?: Attachment }
   | { type: 'live:error'; requestId: string; message: string };
 
 /** A track announced on a stream, by whichever end it belongs to: whose it is and its rate, said before its first
@@ -182,4 +183,6 @@ export type LiveStreamEvent =
   | { type: 'error'; requestId: string; message: string }
   | LiveHearing
   | LiveHeard
-  | LiveTrackEnd;
+  | LiveTrackEnd
+  /** Why the engine closed the stream, where it was given a reason: the last thing said on it. */
+  | { type: 'closed'; message: string };

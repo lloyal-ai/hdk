@@ -17,9 +17,12 @@ import { sentenceOf } from './sentence.js';
 
 export type LiveBridge = Bridge<LiveEvent, LiveCommand, object>;
 
+/** What the engine says of the stream itself as its last word, which its users hear as the stream's end. */
+type LastWord = 'closed';
+
 /** What a user of a stream does with each thing the engine sends on it, by kind, and with the stream ending under
- *  it: `ended` is told why when the stream could not be opened. */
-export type LiveHandlers = { [K in LiveStreamEvent['type']]?: (event: Extract<LiveStreamEvent, { type: K }>) => void } & {
+ *  it: `ended` is told why when the stream could not be opened, or when the engine closed it and said why. */
+export type LiveHandlers = { [K in Exclude<LiveStreamEvent['type'], LastWord>]?: (event: Extract<LiveStreamEvent, { type: K }>) => void } & {
   ended?(why?: string): void;
 };
 
@@ -35,6 +38,10 @@ export interface LiveStreamHandle {
   /** Send a piece of one of the view's own tracks. The track is announced on the stream before its first piece,
    *  and each piece is placed after the last; on another stream it starts again from its first sample. */
   sound(track: Omit<LiveTrack, 'type'>, pcm: Float32Array): void;
+  /** End one of the view's own tracks: nothing more of it is sent, and the engine says the track's end back once it
+   *  has said everything it heard on it. Answers whether there was a track to end: one never sent on this stream
+   *  has none. */
+  end(track: string): boolean;
 }
 
 /** A stream this view opened: its address, and the view's end of its channel. */
@@ -77,12 +84,18 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     const queued = waiting;
     waiting = undefined;
     open = stream;
+    /** Why the engine closed the stream, once it has said. */
+    let why: string | undefined;
     stream.channel.onMessage((message) => {
       const event = message as LiveStreamEvent;
+      if (event.type === 'closed') {
+        why = event.message;
+        return;
+      }
       for (const user of [...users]) (user[event.type] as ((event: LiveStreamEvent) => void) | undefined)?.(event);
     });
     stream.channel.onClose(() => {
-      if (open === stream) ended();
+      if (open === stream) ended(why);
     });
     for (const command of queued) stream.channel.send(command);
   };
@@ -130,6 +143,12 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
       if (startSample === undefined) send({ type: 'track', ...track });
       send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
       sounded.set(track.track, (startSample ?? 0) + pcm.length);
+    },
+    end(track) {
+      if (users.size === 0 || !sounded.has(track)) return false;
+      sounded.delete(track);
+      send({ type: 'end', track });
+      return true;
     },
   };
 }

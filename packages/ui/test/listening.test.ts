@@ -34,6 +34,7 @@ function Call() {
       disabled: !listening.available,
       onClick: () => (on ? listening.stop() : listening.start()),
     }),
+    createElement('button', { 'aria-label': 'Mute', 'data-muted': String(listening.muted), onClick: () => listening.mute(!listening.muted) }),
     createElement('ol', null, listening.captions.map((caption) => createElement('li', { key: caption.id, 'data-final': String(caption.final) }, caption.text))),
     listening.error && createElement('span', { role: 'alert' }, listening.error),
   );
@@ -85,6 +86,7 @@ describe('listening on a page', () => {
     return { ...harness, captures, devices };
   }
   const control = (): HTMLButtonElement => container.querySelector('button')!;
+  const muteControl = (): HTMLButtonElement => container.querySelectorAll('button')[1]!;
   const press = (): Promise<void> => act(async () => control().click());
   const captions = (): [string, string][] => [...container.querySelectorAll('li')].map((li) => [li.textContent ?? '', li.getAttribute('data-final') ?? '']);
   const sound = (stream: { said: { type: string }[] }) => stream.said.map((message) => {
@@ -137,7 +139,7 @@ describe('listening on a page', () => {
     expect(captions()).toEqual([['A latte has more milk.', 'true'], ['And', 'false']]);
   });
 
-  it('on End: lets the microphone go, sends no more sound, and still shows what was said, the last of it included', async () => {
+  it('on End: lets the microphone go and ends its track, shows the last of what was said, then lets the stream go', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.say(said('user-1', 'Goodbye')));
@@ -145,20 +147,65 @@ describe('listening on a page', () => {
     expect(captures[0]!.opts.signal.aborted).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('idle');
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
-    expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600']);
-    await act(async () => streams[0]!.say(said('user-1', 'Goodbye.', 'heard')));
+    expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'end']);
+    // The harness has the last of what was being said to say before the call's track is over.
+    expect(streams[0]!.closed).toBe(false);
+    await act(async () => { streams[0]!.say(said('user-1', 'Goodbye.', 'heard')); streams[0]!.say({ type: 'end', track: 'user' }); });
     expect(captions()).toEqual([['Goodbye.', 'true']]);
+    expect(streams[0]!.closed).toBe(true);
   });
 
-  it('on the next call: starts with nothing shown, and goes on with the same track where it left off', async () => {
+  it('on the next call: starts with nothing shown, on a stream of its own, its track from its first sample', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.say(said('user-1', 'First call.', 'heard')));
     await press();
+    await act(async () => streams[0]!.say({ type: 'end', track: 'user' }));
     await press();
     expect(captions()).toEqual([]);
     await act(async () => { captures[1]!.opens(); captures[1]!.opts.onSound(new Float32Array(800), 0.1); });
-    expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'audio 1600+800']);
+    expect(streams).toHaveLength(2);
+    expect(sound(streams[1]!)).toEqual(['track', 'audio 0+800']);
+  });
+
+  it('a call started before the last one has finished lets the last one go', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await press();
+    expect(streams[0]!.closed).toBe(false);
+    await press();
+    expect(streams[0]!.closed).toBe(true);
+    await act(async () => { captures[1]!.opens(); captures[1]!.opts.onSound(new Float32Array(800), 0.1); });
+    expect(sound(streams[1]!)).toEqual(['track', 'audio 0+800']);
+  });
+
+  it('a call that never sent a sound opens no stream to end', async () => {
+    const { sent } = await calling();
+    await press();
+    expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(0);
+  });
+
+  it('while muted, sends silence in place of what the microphone hears, so the harness still counts the time, and shows no level', async () => {
+    const { captures, streams } = await calling();
+    expect(muteControl().getAttribute('data-muted')).toBe('false');
+    await act(async () => muteControl().click());
+    expect(muteControl().getAttribute('data-muted')).toBe('true');
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600).fill(0.5), 0.5));
+    expect(control().getAttribute('data-level')).toBe('0');
+    await act(async () => muteControl().click());
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600).fill(0.5), 0.5));
+    const pieces = streams[0]!.said.filter((message): message is Extract<typeof message, { type: 'audio' }> => message.type === 'audio');
+    expect(pieces.map(({ startSample, pcm }) => [startSample, pcm.every((sample) => sample === 0)])).toEqual([[0, true], [1600, false]]);
+    expect(control().getAttribute('data-level')).toBe('0.5');
+  });
+
+  it('starts a new call unmuted', async () => {
+    const { captures } = await calling();
+    await act(async () => muteControl().click());
+    await press();
+    await press();
+    await act(async () => captures[1]!.opens());
+    expect(muteControl().getAttribute('data-muted')).toBe('false');
   });
 
   it('plays what the harness says on the call\'s stream, on an audio device taken by the press that started the call', async () => {
@@ -191,10 +238,12 @@ describe('listening on a page', () => {
     expect(devices[0]!.closed).toBe(true);
     await act(async () => streams[0]!.say(spoken(480)));
     expect(devices[0]!.played).toHaveLength(1);
+    // The next call takes a device of its own, and hears what is said on its own stream.
     await press();
     expect(devices).toHaveLength(2);
-    await act(async () => streams[0]!.say(spoken(960)));
-    expect(devices[1]!.played.map(({ samples }) => samples.startSample)).toEqual([960]);
+    await act(async () => { captures[1]!.opens(); captures[1]!.opts.onSound(new Float32Array(1600), 0.1); });
+    await act(async () => { streams[1]!.say(AGENT); streams[1]!.say(spoken(0)); });
+    expect(devices[1]!.played.map(({ samples }) => samples.startSample)).toEqual([0]);
   });
 
   it('lets the audio device go when the stream ends under the call', async () => {
@@ -215,6 +264,14 @@ describe('listening on a page', () => {
     expect(container.querySelector('[role=alert]')).toBeNull();
     await act(async () => captures[1]!.opts.onLost(new Error('The microphone disconnected.')));
     expect(container.querySelector('[role=alert]')?.textContent).toBe('The microphone disconnected.');
+  });
+
+  it('says in the engine\'s words why the stream ended under the call', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => { streams[0]!.say({ type: 'closed', message: 'A call can start once the run settles.' }); streams[0]!.end(); });
+    expect(control().getAttribute('data-phase')).toBe('error');
+    expect(container.querySelector('[role=alert]')?.textContent).toBe('A call can start once the run settles.');
   });
 
   it('lets the microphone go and says so when the stream ends under the call', async () => {
