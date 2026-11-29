@@ -9,7 +9,7 @@ import type { Operation } from 'effection';
 import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { Listener } from '../src/listening';
 import type { LiveFact } from '../src/stream';
-import { fakeTurns, has, listeningTranscriber, quiet, session, spoken } from './harness';
+import { factLine, fakeTurns, has, listeningTranscriber, quiet, session, spoken } from './harness';
 import type { Session } from './harness';
 
 const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
@@ -244,7 +244,7 @@ describe('hearing what is said on a stream', () => {
     const record: string[] = [];
     const lines = await session({ transcription: listeningTranscriber(reads), options: { *join(stream) {
       for (const found of yield* each(stream.facts)) {
-        record.push(found.type === 'hearing' || found.type === 'heard' ? `${found.type} ${found.endSample}` : `${found.type} ${found.track}`);
+        record.push(factLine(found));
         yield* each.next();
       }
     } } }, function* (s) {

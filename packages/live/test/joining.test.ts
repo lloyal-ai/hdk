@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { all, each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
 import type { Speech } from '@lloyal-labs/rig';
 import type { LiveFact, LiveStream } from '../src/stream';
-import { has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
+import { factLine, has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
 
 const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
 const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
@@ -38,7 +38,7 @@ describe('a stream, as the harness holds it', () => {
       const record: string[] = [];
       records.set(stream.address, record);
       for (const fact of yield* each(stream.facts)) {
-        record.push(fact.type === 'spoken' ? `spoken ${fact.startSample}..${fact.endSample}` : `${fact.type} ${fact.track}`);
+        record.push(factLine(fact));
         yield* each.next();
       }
     } } }, function* (s) {
@@ -48,8 +48,8 @@ describe('a stream, as the harness holds it', () => {
       a.say({ type: 'speak', requestId: 'say-a', text: 'one' });
       b.say({ type: 'speak', requestId: 'say-b', text: 'two' });
       yield* s.until((shown) => shown.filter((line) => line.includes('"spoken"')).length === 2);
-      expect(records.get(first)).toEqual(['track agent', 'spoken 0..2']);
-      expect(records.get(second)).toEqual(['track agent', 'spoken 0..4']);
+      expect(records.get(first)).toEqual(['track agent', 'spoken 2']);
+      expect(records.get(second)).toEqual(['track agent', 'spoken 4']);
     });
     expect(lines.filter((line) => line.startsWith('audio')).sort()).toEqual(['audio agent 0+2', 'audio agent 0+4']);
   });
@@ -90,7 +90,7 @@ describe('a stream, as the harness holds it', () => {
     await session({ transcription: listeningTranscriber(reads), options: { *join(stream) {
       yield* ready.operation;
       for (const fact of yield* each(stream.facts)) {
-        record.push(fact.type === 'hearing' || fact.type === 'heard' ? `${fact.type} ${fact.endSample}` : `${fact.type} ${fact.track}`);
+        record.push(factLine(fact));
         yield* each.next();
       }
     } } }, function* (s) {

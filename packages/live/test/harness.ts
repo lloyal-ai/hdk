@@ -12,6 +12,7 @@ import type { LiveChannels } from '@lloyal-labs/binding/node';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup, Speech, SpeechEdge, Transcriber, TurnDetector } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
+import type { LiveFact } from '../src/stream';
 import type { LiveCommandsOptions } from '../src/commands';
 
 export type Plan = readonly number[] | 'endless' | Error;
@@ -158,6 +159,11 @@ export async function session(
 }
 
 export const has = (needle: string) => (lines: string[]): boolean => lines.some((line) => line.includes(needle));
+
+/** A fact on a stream's record as one line: which track joined or ended, or what was found or said and where on its
+ *  track it ended. */
+export const factLine = (fact: LiveFact): string =>
+  fact.type === 'track' || fact.type === 'end' ? `${fact.type} ${fact.track}` : `${fact.type} ${fact.endSample}`;
 export const TRACK = '{"type":"track","track":"agent","participant":"agent","sampleRate":24000}';
 
 
