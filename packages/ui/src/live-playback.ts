@@ -41,11 +41,16 @@ export interface LivePlayback {
   play(track: string, samples: TrackSamples, sampleRate: number): void;
   /** The position on a track that has sounded so far, as a count of its samples. */
   played(track: string): number;
+  /** Whether anything it was given has yet to sound, on any track. */
+  sounding(): boolean;
+  /** Told as each chunk of a track ends, with how far that track has sounded. Returns the detach. */
+  onPlayed(listener: (track: string, sample: number) => void): () => void;
   /** Told each time nothing is left queued on any track: the last chunk has ended and nothing follows. Returns the
    *  detach. */
   onIdle(listener: () => void): () => void;
-  /** Stop sounding every track at once and drop what is queued. Each position stays where it had reached. */
-  stop(): void;
+  /** Stop sounding at once and drop what is queued: on one track, or on every track. Each position stays where it
+   *  had reached. */
+  stop(track?: string): void;
   /** Stop, and let go of the audio device. */
   close(): void;
 }
@@ -74,6 +79,7 @@ interface Lane {
 export function livePlayback(context: PlaybackContext = new AudioContext() as unknown as PlaybackContext): LivePlayback {
   const lanes = new Map<string, Lane>();
   const idle = new Set<() => void>();
+  const heard = new Set<(track: string, sample: number) => void>();
   void context.resume().catch(() => {});
 
   const laneOf = (track: string): Lane => lanes.get(track) ?? lanes.set(track, { queued: new Set(), next: 0, reached: 0 }).get(track)!;
@@ -119,6 +125,7 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       source.onended = () => {
         lane.reached = chunk.startSample + pcm.length;
         lane.queued.delete(chunk);
+        for (const listener of [...heard]) listener(track, lane.reached);
         if (quiet()) for (const listener of [...idle]) listener();
       };
       lane.next = chunk.at + chunk.seconds;
@@ -129,12 +136,17 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       const lane = lanes.get(track);
       return lane ? played(lane) : 0;
     },
+    sounding: () => !quiet(),
+    onPlayed(listener) {
+      heard.add(listener);
+      return () => heard.delete(listener);
+    },
     onIdle(listener) {
       idle.add(listener);
       return () => idle.delete(listener);
     },
-    stop() {
-      for (const lane of lanes.values()) drop(lane);
+    stop(track) {
+      for (const [name, lane] of lanes) if (track === undefined || name === track) drop(lane);
     },
     close() {
       for (const lane of lanes.values()) drop(lane);

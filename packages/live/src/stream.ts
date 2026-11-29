@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
-import type { EngineChannel, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
+import type { EngineChannel, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
@@ -48,9 +48,10 @@ export interface StreamSpeech {
 }
 
 /** Something on a stream's record: each track as it joins, by either end, and as it ends; what was heard on a
- *  track as it was said and once it was; and what a participant the harness speaks as said. Each is what one end
- *  sent the other, so the record and the stream say one thing. */
-export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' }>;
+ *  track as it was said and once it was; what a participant the harness speaks as said, and when it was hushed; and
+ *  how far the view has sounded each of the app's tracks. Each is what one end sent the other, so the record and the
+ *  stream say one thing. */
+export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed;
 
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
@@ -72,6 +73,10 @@ export interface LiveStream {
    *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
    *  was said and where; ending the operation before then stops the utterance. */
   speak(text: string, options?: { participant?: string; voice?: Attachment; pauseAfterMs?: number }): Operation<Spoken>;
+  /** Hush a participant the harness speaks as, its own voice unless `participant` names another: everything it was
+   *  saying or was to say is stopped, and once nothing more of it will be sent, the view is told to drop what of
+   *  its track it has not sounded. Returns then. A participant that has never spoken has nothing to hush. */
+  hush(participant?: string): Operation<void>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
 }
@@ -226,7 +231,7 @@ export function* serveStream(
 
   /** What the engine has to say of the stream is said to the view and goes on the record, so the two say one thing:
    *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
-  function* report(fact: LiveFact): Operation<void> {
+  function* report(fact: Extract<LiveFact, LiveStreamEvent>): Operation<void> {
     say(fact);
     yield* record.send(fact);
   }
@@ -308,6 +313,10 @@ export function* serveStream(
       // On the record and not said back: the view sent it.
       yield* record.send(joined);
     },
+    *played(played) {
+      // Of the app's own tracks only: how far a view has played its own sound is nobody's business here.
+      if (ownerOf(played.track) === 'app' && tracks.has(played.track)) yield* record.send(played);
+    },
     *end({ track }) {
       const heard = sounds.get(track);
       if (!heard || heard.ended) return;
@@ -354,6 +363,13 @@ export function* serveStream(
       }
       if ('spoken' in ending) return ending.spoken;
       throw 'failed' in ending ? ending.failed : new Error('What was being said was stopped.');
+    },
+    *hush(participant = AGENT) {
+      if (ownerOf(participant) !== 'app' || !tracks.has(participant)) return;
+      const saying = [...unended.values()].filter((utterance) => utterance.participant === participant);
+      for (const utterance of saying) utterance.cancel();
+      for (const utterance of saying) yield* utterance.whenEnded;
+      yield* report({ type: 'hushed', track: participant });
     },
   };
 

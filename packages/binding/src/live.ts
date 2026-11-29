@@ -111,6 +111,14 @@ export interface LiveTrackEnd {
   track: string;
 }
 
+/** How far a view has sounded one of the engine's tracks, as a count of its samples: said as it sounds, and when a
+ *  track is hushed. */
+export interface LivePlayed {
+  type: 'played';
+  track: string;
+  sample: number;
+}
+
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
   /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
@@ -121,7 +129,8 @@ export type LiveStreamCommand =
   /** The view's own sound: a microphone's track, to be heard, and its end. */
   | LiveTrack
   | LiveAudio
-  | LiveTrackEnd;
+  | LiveTrackEnd
+  | LivePlayed;
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
@@ -142,6 +151,7 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
   track: (message) => isName(message.track) && isName(message.participant) && isCount(message.sampleRate, 1),
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
   end: (message) => isName(message.track),
+  played: (message) => isName(message.track) && isCount(message.sample, 0),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */
@@ -184,5 +194,8 @@ export type LiveStreamEvent =
   | LiveHearing
   | LiveHeard
   | LiveTrackEnd
+  /** A participant the harness speaks as has been hushed: whatever of its track the view has not sounded is dropped.
+   *  Nothing of what it was saying follows. */
+  | { type: 'hushed'; track: string }
   /** Why the engine closed the stream, where it was given a reason: the last thing said on it. */
   | { type: 'closed'; message: string };

@@ -160,10 +160,12 @@ export async function session(
 
 export const has = (needle: string) => (lines: string[]): boolean => lines.some((line) => line.includes(needle));
 
-/** A fact on a stream's record as one line: which track joined or ended, or what was found or said and where on its
- *  track it ended. */
+/** A fact on a stream's record as one line: which track joined, ended or was hushed, how far a track was played, or
+ *  what was found or said and where on its track it ended. */
 export const factLine = (fact: LiveFact): string =>
-  fact.type === 'track' || fact.type === 'end' ? `${fact.type} ${fact.track}` : `${fact.type} ${fact.endSample}`;
+  fact.type === 'track' || fact.type === 'end' || fact.type === 'hushed' ? `${fact.type} ${fact.track}`
+  : fact.type === 'played' ? `played ${fact.track} ${fact.sample}`
+  : `${fact.type} ${fact.endSample}`;
 export const TRACK = '{"type":"track","track":"agent","participant":"agent","sampleRate":24000}';
 
 

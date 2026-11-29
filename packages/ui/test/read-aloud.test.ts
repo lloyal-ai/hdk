@@ -46,14 +46,18 @@ function player() {
   const playedChunks: { samples: TrackSamples; rate: number }[] = [];
   const idle = new Set<() => void>();
   const calls = { stops: 0, closes: 0 };
+  /** How many chunks it was given that have yet to sound. */
+  let queued = 0;
   vi.mocked(livePlayback).mockImplementation(() => ({
-    play: (_track, samples, rate) => { playedChunks.push({ samples, rate }); },
+    play: (_track, samples, rate) => { playedChunks.push({ samples, rate }); queued += 1; },
     played: () => 0,
+    sounding: () => queued > 0,
+    onPlayed: () => () => {},
     onIdle: (listener) => { idle.add(listener); return () => { idle.delete(listener); }; },
-    stop: () => { calls.stops += 1; },
-    close: () => { calls.closes += 1; },
+    stop: () => { calls.stops += 1; queued = 0; },
+    close: () => { calls.closes += 1; queued = 0; },
   }));
-  return { playedChunks, calls, runsOut: () => idle.forEach((cb) => cb()) };
+  return { playedChunks, calls, runsOut: () => { queued = 0; idle.forEach((cb) => cb()); } };
 }
 
 const audio = (startSample: number): LiveStreamEvent => ({ type: 'audio', track: 'agent', startSample, pcm: new Float32Array(4) });

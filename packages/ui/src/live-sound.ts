@@ -22,12 +22,14 @@ export interface LiveSoundOptions {
   onSound?(): void;
   /** Told each time everything given to the audio device has sounded. */
   onIdle?(): void;
+  /** Told how far a track has sounded: as each piece of it ends, and when it is hushed. */
+  played?(track: string, sample: number): void;
 }
 
 export interface LiveSound {
-  /** What it does as a user of the stream: it learns each track's rate, plays the samples that are wanted, and
-   *  forgets the tracks of a stream that has ended. */
-  readonly heard: Pick<LiveHandlers, 'track' | 'audio' | 'ended'>;
+  /** What it does as a user of the stream: it learns each track's rate, plays the samples that are wanted, drops
+   *  what it has not sounded of a track the engine hushes, and forgets the tracks of a stream that has ended. */
+  readonly heard: Pick<LiveHandlers, 'track' | 'audio' | 'hushed' | 'ended'>;
   /** Take the audio device. A page calls this from the gesture that asked for sound, where a browser lets one
    *  start. Nothing sounds before it; with a device already held it changes nothing. */
   open(): void;
@@ -39,11 +41,10 @@ export interface LiveSound {
   close(): void;
 }
 
-export function liveSound({ wanted = () => true, onSound, onIdle }: LiveSoundOptions = {}): LiveSound {
+export function liveSound({ wanted = () => true, onSound, onIdle, played }: LiveSoundOptions = {}): LiveSound {
   let playback: LivePlayback | undefined;
   /** The sample rate each track of the stream announced. */
   const rates = new Map<string, number>();
-  let sounding = false;
 
   return {
     heard: {
@@ -52,28 +53,28 @@ export function liveSound({ wanted = () => true, onSound, onIdle }: LiveSoundOpt
         const rate = rates.get(audio.track);
         if (!playback || rate === undefined || !wanted(audio)) return;
         playback.play(audio.track, { startSample: audio.startSample, pcm: audio.pcm }, rate);
-        sounding = true;
         onSound?.();
+      },
+      hushed({ track }) {
+        if (!playback) return;
+        playback.stop(track);
+        played?.(track, playback.played(track));
       },
       ended: () => { rates.clear(); },
     },
     open() {
       if (playback) return;
       playback = livePlayback();
-      playback.onIdle(() => {
-        sounding = false;
-        onIdle?.();
-      });
+      playback.onIdle(() => onIdle?.());
+      if (played) playback.onPlayed(played);
     },
-    sounding: () => sounding,
+    sounding: () => playback?.sounding() ?? false,
     stop() {
       playback?.stop();
-      sounding = false;
     },
     close() {
       playback?.close();
       playback = undefined;
-      sounding = false;
     },
   };
 }

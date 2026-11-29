@@ -137,6 +137,47 @@ describe('playing a live stream\'s tracks', () => {
     expect(playback.played(AGENT)).toBe(48_000 + 6_000);
   });
 
+  it('stops one track at once and lets the others sound on', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play('guide', chunk(0, 0.5), RATE);
+    audio.context.currentTime = audio.started[0]!.at + 0.25;
+
+    playback.stop(AGENT);
+
+    expect(audio.started.map((s) => s.stopped)).toEqual([true, false]);
+    expect(playback.played(AGENT)).toBe(6_000);
+    expect(playback.sounding()).toBe(true);
+    audio.started[1]!.ended();
+    expect(playback.sounding()).toBe(false);
+  });
+
+  it('says how far a track has sounded as each of its chunks ends', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    const heard: [string, number][] = [];
+    playback.onPlayed((track, sample) => heard.push([track, sample]));
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play('guide', chunk(0, 0.25), RATE);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
+
+    audio.started[1]!.ended();
+    audio.started[0]!.ended();
+    audio.started[2]!.ended();
+    expect(heard).toEqual([['guide', 6_000], [AGENT, 12_000], [AGENT, 24_000]]);
+  });
+
+  it('knows whether anything given to it is yet to sound', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    expect(playback.sounding()).toBe(false);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    expect(playback.sounding()).toBe(true);
+    playback.stop();
+    expect(playback.sounding()).toBe(false);
+  });
+
   it('says it has gone quiet when the last queued chunk ends, and not between chunks', () => {
     const audio = device();
     const playback = livePlayback(audio.context);

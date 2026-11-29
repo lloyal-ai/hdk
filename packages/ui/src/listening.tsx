@@ -110,7 +110,8 @@ function listenerOver(live: LiveStreamHandle): Listener {
    *  told is about itself, so nothing it does needs to ask which call is in hand. */
   function calling(workletUrl: string, sampleRate: number): Call {
     const capture = new AbortController();
-    const sound = liveSound();
+    // How far the harness's voice has sounded here is what tells the harness what was heard.
+    const sound = liveSound({ played: (track, sample) => live.send({ type: 'played', track, sample }) });
     /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
     let phase: 'live' | 'finishing' | 'gone' = 'live';
 

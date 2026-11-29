@@ -49,15 +49,29 @@ function microphone() {
 
 /** The audio device the test watches: each one taken, what it was given to play, and when it was let go. */
 function speaker() {
-  const devices: { played: { track: string; samples: TrackSamples; rate: number }[]; closed: boolean }[] = [];
+  const devices: {
+    played: { track: string; samples: TrackSamples; rate: number }[];
+    stopped: (string | undefined)[];
+    closed: boolean;
+    /** Where each track has sounded to, as the test says. */
+    at: Map<string, number>;
+    /** A piece of a track ends, having sounded to `sample`. */
+    sounds(track: string, sample: number): void;
+  }[] = [];
   vi.mocked(livePlayback).mockImplementation(() => {
-    const device = { played: [] as { track: string; samples: TrackSamples; rate: number }[], closed: false };
+    const listeners = new Set<(track: string, sample: number) => void>();
+    const device: (typeof devices)[number] = {
+      played: [], stopped: [], closed: false, at: new Map(),
+      sounds(track, sample) { device.at.set(track, sample); listeners.forEach((listener) => listener(track, sample)); },
+    };
     devices.push(device);
     return {
       play: (track, samples, rate) => { device.played.push({ track, samples, rate }); },
-      played: () => 0,
+      played: (track) => device.at.get(track) ?? 0,
+      sounding: () => false,
+      onPlayed: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       onIdle: () => () => {},
-      stop: () => {},
+      stop: (track) => { device.stopped.push(track); },
       close: () => { device.closed = true; },
     };
   });
@@ -247,6 +261,29 @@ describe('listening on a page', () => {
       streams[0]!.say({ type: 'audio', track: 'guide', startSample: 0, pcm: new Float32Array(240) });
     });
     expect(devices[0]!.played.map(({ track, samples }) => [track, samples.startSample, samples.pcm.length])).toEqual([['agent', 0, 480], ['guide', 0, 240]]);
+  });
+
+  it('says how far it has sounded what the harness says, as each piece of it ends', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); streams[0]!.say(spoken(480)); });
+    await act(async () => { devices[0]!.sounds('agent', 480); devices[0]!.sounds('agent', 960); });
+    expect(streams[0]!.said.filter((message) => message.type === 'played')).toEqual([
+      { type: 'played', track: 'agent', sample: 480 },
+      { type: 'played', track: 'agent', sample: 960 },
+    ]);
+  });
+
+  it('stops sounding a track the harness hushes, at once, and says how far it had sounded', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); streams[0]!.say(spoken(480)); });
+    await act(async () => devices[0]!.sounds('agent', 480));
+    // Hushed partway through the second piece.
+    devices[0]!.at.set('agent', 600);
+    await act(async () => streams[0]!.say({ type: 'hushed', track: 'agent' }));
+    expect(devices[0]!.stopped).toEqual(['agent']);
+    expect(streams[0]!.said.filter((message) => message.type === 'played').at(-1)).toEqual({ type: 'played', track: 'agent', sample: 600 });
   });
 
   it('on End: lets the audio device go with the microphone, and plays nothing the harness says after it', async () => {

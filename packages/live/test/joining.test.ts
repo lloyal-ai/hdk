@@ -210,6 +210,70 @@ describe('a stream, as the harness holds it', () => {
     expect(at('engine starts "next"')).toBeGreaterThan(at('"cancelled"'));
   });
 
+  it('hushes a participant: what it was saying is stopped, and once nothing more of it will be sent the view drops what it has not sounded', async () => {
+    let hushed = false;
+    const started = withResolvers<void>();
+    const lines = await session({ speech: { long: 'endless', queued: [5] }, options: { *join(stream) {
+      yield* spawn(() => stream.speak('long'));
+      yield* spawn(() => stream.speak('queued'));
+      yield* started.operation;
+      yield* stream.hush();
+      hushed = true;
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(has('audio agent 0+1'));
+      started.resolve();
+      yield* s.until(() => hushed);
+    });
+    const at = (needle: string): number => lines.findIndex((line) => line.includes(needle));
+    expect(at('engine lets go of "long"')).toBeGreaterThan(-1);
+    expect(lines.some((line) => line.includes('engine starts "queued"'))).toBe(false);
+    expect(lines.filter((line) => line.includes('"cancelled"'))).toHaveLength(2);
+    // Said once both have ended, so no sound of either follows it.
+    expect(at('{"type":"hushed","track":"agent"}')).toBeGreaterThan(at('engine lets go of "long"'));
+    expect(lines.slice(at('"hushed"') + 1).some((line) => line.startsWith('audio'))).toBe(false);
+  });
+
+  it('hushes a participant that has finished speaking too, since the view may still have its sound to play, and one that never spoke not at all', async () => {
+    const record: string[] = [];
+    let done = false;
+    const lines = await session({ speech: { hello: [2] }, options: { *join(stream) {
+      yield* spawn(function* () { for (const fact of yield* each(stream.facts)) { record.push(factLine(fact)); yield* each.next(); } });
+      yield* stream.speak('hello');
+      yield* stream.hush();
+      yield* stream.hush('guide');
+      done = true;
+      // Still holding the stream, so its reading of the record goes on.
+      yield* suspend();
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => done && record.includes('hushed agent'));
+    });
+    expect(lines.filter((line) => line.includes('"hushed"'))).toEqual(['{"type":"hushed","track":"agent"}']);
+    expect(record).toContain('hushed agent');
+  });
+
+  it('puts how far the view has played a track of the app\'s on the record, and nothing of a track that is not the app\'s', async () => {
+    const record: string[] = [];
+    await session({ speech: { hello: [4] }, transcription: listeningTranscriber([]), options: { *join(stream) {
+      for (const fact of yield* each(stream.facts)) {
+        record.push(factLine(fact));
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say({ type: 'speak', requestId: 'say-1', text: 'hello' });
+      yield* s.until(has('"spoken"'));
+      view.say(USER);
+      view.say({ type: 'played', track: 'agent', sample: 3 });
+      view.say({ type: 'played', track: 'user', sample: 3 });
+      view.say({ type: 'played', track: 'guide', sample: 3 });
+      view.say({ type: 'played', track: 'agent', sample: 4 });
+      yield* s.until(() => record.includes('played agent 4'));
+    });
+    expect(record).toEqual(['track agent', 'spoken 4', 'track user', 'played agent 3', 'played agent 4']);
+  });
+
   it('refuses to speak for the harness where no voice is bound', async () => {
     let refused = '';
     await session({ speech: false, transcription: listeningTranscriber([]), options: { *join(stream) {
