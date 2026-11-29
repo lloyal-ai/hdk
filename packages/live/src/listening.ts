@@ -17,7 +17,7 @@
  * turn it is sure has ended is over at once; one it is not sure of stays open through a longer quiet, and speech
  * that starts again inside it goes on with the same turn, which is asked about again, whole, when it stops. How
  * patient that is with someone who speaks in several sentences is how sure the detector must be, not a second
- * wait. A detector that fails is not waited on: the turn is over after the plain quiet, as with none bound.
+ * wait. A detector that fails ends the stream with its reason, as a transcriber that fails does.
  * It is handed the turn as it was heard, with the quiet before its first word and the quiet since its last: where
  * a detector of speech places a start and a stop is not where a voice rises and falls away. What was said carries
  * the answer given where the turn last stopped.
@@ -108,7 +108,7 @@ function afterEdge(piece: Piece | undefined, edge: SpeechEdge, timing: Timing, f
   const begun = (): Piece => ({ id: fresh(), startSample: edge.startSample, readTo: edge.startSample });
   if (!piece) return { piece: begun() };
   const { stop, ...speaking } = piece;
-  if (!stop || edge.startSample - stop.at < (stop.overAfter ?? quietAfter(stop, timing, { speakingAgain: true }))) return { piece: speaking };
+  if (!stop || edge.startSample - stop.at < quietAfter(stop, timing, { speakingAgain: true })) return { piece: speaking };
   return { piece: begun(), heard: piece };
 }
 
@@ -120,14 +120,16 @@ function afterSound(piece: Piece | undefined, heard: number, timing: Timing): St
   const { stop } = piece;
   if (!stop) return heard - piece.readTo >= timing.readEvery ? { piece: { ...piece, readTo: heard }, hearing: { piece, endSample: heard } } : { piece };
   // Sound is weighed once every edge before it has been taken, so the stop's quiet is settled here.
-  const settled: Piece = { ...piece, stop: { ...stop, overAfter: stop.overAfter ?? quietAfter(stop, timing) } };
-  return heard - timing.lead - stop.at >= settled.stop!.overAfter! ? { piece: undefined, heard: settled } : { piece: settled };
+  const overAfter = quietAfter(stop, timing);
+  const settled: Piece = { ...piece, stop: { ...stop, overAfter } };
+  return heard - timing.lead - stop.at >= overAfter ? { piece: undefined, heard: settled } : { piece: settled };
 }
 
-/** The quiet that ends a piece where it stopped: none after a turn the detector is sure has ended, the longer one
- *  after a turn it is not sure of or that is already being spoken again, and the plain one where no detector
- *  answered. */
-function quietAfter({ ended }: Stop, { overAfter, asks }: Timing, { speakingAgain = false } = {}): number {
+/** The quiet that ends a piece where it stopped, which once settled stays as it was: none after a turn the
+ *  detector is sure has ended, the longer one after a turn it is not sure of or that is already being spoken
+ *  again, and the plain one where no detector is bound. */
+function quietAfter({ ended, overAfter: settled }: Stop, { overAfter, asks }: Timing, { speakingAgain = false } = {}): number {
+  if (settled !== undefined) return settled;
   if (ended === undefined || !asks) return overAfter;
   return ended >= POLICY.turns.endedFrom && !speakingAgain ? 0 : asks.unended;
 }
@@ -174,16 +176,11 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
           return text.trim() === '' ? undefined : { text: text.trim(), ...(language ? { language } : {}) };
         }
         /** How likely the turn that began at `startSample` and has just stopped is to have ended, where a turn
-         *  detector is bound and answers. It is handed the turn so far, from a little before its first word to the
-         *  quiet it has fallen into, as much of its end as it hears, from the sound the transcriber holds. */
+         *  detector is bound. It is handed the turn so far, from a little before its first word to the quiet it
+         *  has fallen into, as much of its end as it hears, from the sound the transcriber holds. */
         function* weighed(startSample: number): Operation<Pick<Stop, 'ended'>> {
           if (!turns) return {};
-          try {
-            return { ended: yield* turns.ended(live.sound(Math.max(startSample - heardBefore, heard - turns.window, 0), heard)) };
-          } catch {
-            // A detector that cannot answer is not waited on: the turn ends as it would with none bound.
-            return {};
-          }
+          return { ended: yield* turns.ended(live.sound(Math.max(startSample - heardBefore, heard - turns.window, 0), heard)) };
         }
         /** Take a step: what is being said moves on, and what the step asks for is done. Nothing is said of a
          *  stretch with no words in it. */

@@ -155,8 +155,8 @@ export interface LiveHearing {
 /** What was said on a track, once it has stopped: the last word on the stretch its `hearing`s were about. */
 export interface LiveHeard extends Omit<LiveHearing, 'type'> {
   type: 'heard';
-  /** Where the app weighs whether a turn is over: how likely it judged this one to have ended where it stopped,
-   *  from 0 to 1. A turn it was not sure of was said only after a longer quiet. */
+  /** How likely the app's turn detector judged this turn to have ended where it stopped, from 0 to 1, where one is
+   *  bound. A turn it was not sure had ended was said only after a longer quiet. */
   ended?: number;
 }
 

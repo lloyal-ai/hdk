@@ -163,14 +163,22 @@ export const TRACK = '{"type":"track","track":"agent","participant":"agent","sam
 /** How a fake transcriber reads a stretch of a track: the words, at once or when it is ready to say them. */
 export type Reads = (startSample: number, endSample: number) => string | Operation<string>;
 
+/** How the fake transcriber hears, where a test needs it to hear otherwise than at once. */
+export interface Hears {
+  /** The words it reads a stretch as. */
+  readonly reads?: Reads;
+  /** How late it may say a start, as an engine that notices speech a little after it begins. */
+  readonly lead?: number;
+  /** How late it does, no later than `lead`, as an engine whose start is placed back from where it noticed it. */
+  readonly noticeAfter?: number;
+}
+
 /**
  * A transcriber that listens. It calls a piece of sound speech when its first sample is not zero and places each
- * edge where that piece began, so a test says where speech is by what it hands over. `lead` is how late it may say
- * a start, as an engine that notices speech a little after it begins; `noticeAfter` is how late it does, no later
- * than `lead`, as an engine whose start is placed back from where it noticed it. A reading takes a turn of the
+ * edge where that piece began, so a test says where speech is by what it hands over. A reading takes a turn of the
  * event loop, as a native call does, and is recorded on the timeline.
  */
-export function listeningTranscriber(timeline: unknown[], reads: Reads = (start, end) => `words ${start}..${end}`, lead = 0, noticeAfter = lead): Transcriber {
+export function listeningTranscriber(timeline: unknown[], { reads = (start, end) => `words ${start}..${end}`, lead = 0, noticeAfter = lead }: Hears = {}): Transcriber {
   return {
     limits: { maxBytes: 1, maxDurationSeconds: 1, maxChannels: 1, maxSampleRate: 16_000 },
     bias: 'decode',

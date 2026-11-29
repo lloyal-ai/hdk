@@ -115,7 +115,7 @@ describe('hearing what is said on a stream', () => {
 
   it('keeps one piece across a short pause however late the speech after it is said to have started', async () => {
     // An engine that says a start 0.4 s after where it places it, as one that notices speech a little late does.
-    const lines = await session({ transcription: listeningTranscriber([], undefined, 6400) }, function* (s) {
+    const lines = await session({ transcription: listeningTranscriber([], { lead: 6400 }) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(USER);
       // Speech, half a second of quiet, speech again: the second start is said 0.9 s after the first stop.
@@ -129,7 +129,7 @@ describe('hearing what is said on a stream', () => {
     const ready = withResolvers<void>();
     // The first reading takes its time, so the stop and the start after it are both waiting when it is done.
     const reads = (start: number, end: number) => (end === 9600 ? (function* () { yield* ready.operation; return `words ${start}..${end}`; })() : `words ${start}..${end}`);
-    const lines = await session({ transcription: listeningTranscriber([], reads) }, function* (s) {
+    const lines = await session({ transcription: listeningTranscriber([], { reads }) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(USER);
       const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(10, quiet), ...times(5, spoken)]);
@@ -146,7 +146,7 @@ describe('hearing what is said on a stream', () => {
   it('reads under the harness\'s transcription policy: its bias, and its own spelling of what is being said and what was said', async () => {
     const reads: unknown[] = [];
     const lines = await session({
-      transcription: listeningTranscriber(reads, (start, end) => `loyal ${end - start}`),
+      transcription: listeningTranscriber(reads, { reads: (start, end) => `loyal ${end - start}` }),
       options: {
         bias: () => ({ terms: ['lloyal'], strength: 'hint' }),
         transcript: function* (heard) { return { ...heard, text: heard.text.replace('loyal', 'Lloyal') }; },
@@ -166,7 +166,7 @@ describe('hearing what is said on a stream', () => {
 
   it('says nothing of a stretch with no words in it', async () => {
     const reads: unknown[] = [];
-    const lines = await session({ transcription: listeningTranscriber(reads, () => '  ') }, function* (s) {
+    const lines = await session({ transcription: listeningTranscriber(reads, { reads: () => '  ' }) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(USER);
       yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(7, quiet)]);
@@ -345,7 +345,7 @@ describe('knowing when a turn is over, with a turn detector bound', () => {
     const reads: unknown[] = [];
     // Starts are noticed a tenth of a second after they begin and may be placed up to four tenths back, so the
     // turn judged ended waits that long before it is said, and the next words are heard inside the wait.
-    const lines = await session({ transcription: listeningTranscriber(reads, undefined, 6400, 1600), turns: fakeTurns(reads, [0.9, 0.9]) }, function* (s) {
+    const lines = await session({ transcription: listeningTranscriber(reads, { lead: 6400, noticeAfter: 1600 }), turns: fakeTurns(reads, [0.9, 0.9]) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(USER);
       const at = yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(1, quiet)]);
@@ -360,17 +360,18 @@ describe('knowing when a turn is over, with a turn detector bound', () => {
     ]);
   });
 
-  it('goes on by the plain quiet when the detector fails, so nobody is left unanswered', async () => {
+  it('ends the stream with the detector\'s reason when it fails, as a listener that fails does', async () => {
     const reads: unknown[] = [];
     const broken = function* (): Operation<number> { throw new Error('the engine fell over'); };
     const lines = await session({ transcription: listeningTranscriber(reads), turns: fakeTurns(reads, [broken]) }, function* (s) {
       const view = s.hand(yield* s.open());
       view.say(USER);
-      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(8, quiet)]);
-      yield* s.until(has('"heard"'));
+      yield* say(view, [...times(2, quiet), ...times(5, spoken), ...times(1, quiet)]);
+      yield* s.until(has('"live:closed"'));
     });
-    expect(heardLines(listened(lines))).toEqual([fact('heard', 'user-1', 11200, 'words 3200..11200')]);
-    expect(lines.some((line) => line.includes('"error"'))).toBe(false);
+    // No turn is said as over by a quiet nobody chose.
+    expect(heardLines(listened(lines))).toEqual([]);
+    expect(lines.find((line) => line.includes('live:closed'))).toContain('"message":"the engine fell over"');
   });
 
   it('asks about the end of a turn longer than the detector hears', async () => {
