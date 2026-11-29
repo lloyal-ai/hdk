@@ -36,7 +36,7 @@ const AGENT = 'agent';
 /** Why nothing is spoken on a track the view sends. */
 const viewsOwn = (participant: string): string => `"${participant}" is a track of the view's, and nothing is spoken on it.`;
 /** Why a view's track cannot take a name the harness speaks as. */
-const appSpeaksOn = (track: string): string => `"${track}" is a track this app speaks on, and a view's track cannot take its name.`;
+const appsOwn = (track: string): string => `"${track}" is a track this app speaks on, and a view's track cannot take its name.`;
 
 const NO_VOICE = 'This app does not speak.';
 
@@ -303,7 +303,7 @@ export function* serveStream(
     *track({ track, participant, sampleRate }) {
       const owner = ownerOf(track);
       if (owner === 'view') return;
-      if (owner === 'app') throw new Error(appSpeaksOn(track));
+      if (owner === 'app') throw new Error(appsOwn(track));
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
       const sound = createChannel<Float32Array, void>();
