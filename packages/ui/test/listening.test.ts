@@ -35,7 +35,7 @@ function Call() {
       onClick: () => (on ? listening.stop() : listening.start()),
     }),
     createElement('button', { 'aria-label': 'Mute', 'data-muted': String(listening.muted), onClick: () => listening.mute(!listening.muted) }),
-    createElement('ol', null, listening.captions.map((caption) => createElement('li', { key: caption.id, 'data-final': String(caption.final) }, caption.text))),
+    createElement('ol', null, listening.captions.map((caption) => createElement('li', { key: caption.id, 'data-final': String(caption.final), 'data-participant': caption.participant }, caption.text))),
     listening.error && createElement('span', { role: 'alert' }, listening.error),
   );
 }
@@ -103,6 +103,8 @@ describe('listening on a page', () => {
   const muteControl = (): HTMLButtonElement => container.querySelectorAll('button')[1]!;
   const press = (): Promise<void> => act(async () => control().click());
   const captions = (): [string, string][] => [...container.querySelectorAll('li')].map((li) => [li.textContent ?? '', li.getAttribute('data-final') ?? '']);
+  /** Who said each caption, in order. */
+  const sayers = (): string[] => [...container.querySelectorAll('li')].map((li) => li.getAttribute('data-participant') ?? '');
   const sound = (stream: { said: { type: string }[] }) => stream.said.map((message) => {
     const m = message as { type: string; startSample?: number; pcm?: Float32Array };
     return m.type === 'audio' ? `audio ${m.startSample}+${m.pcm!.length}` : m.type;
@@ -151,6 +153,19 @@ describe('listening on a page', () => {
     expect(captions()).toEqual([['A latte has more', 'false']]);
     await act(async () => { streams[0]!.say(said('user-1', 'A latte has more milk.', 'heard')); streams[0]!.say(said('user-2', 'And')); });
     expect(captions()).toEqual([['A latte has more milk.', 'true'], ['And', 'false']]);
+  });
+
+  it('captions what the harness says on the call too, once each thing is said, by the participant who said it', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => streams[0]!.say(said('user-1', 'What is the weather?', 'heard')));
+    await act(async () => {
+      // A track is named by its stream, and whose it is by its announcement.
+      streams[0]!.say({ type: 'track', track: 'second', participant: 'guide', sampleRate: 24_000 });
+      streams[0]!.say({ type: 'spoken', requestId: 'r-1', track: 'second', startSample: 0, endSample: 4800, text: 'Let me look.' });
+    });
+    expect(captions()).toEqual([['What is the weather?', 'true'], ['Let me look.', 'true']]);
+    expect(sayers()).toEqual(['user', 'guide']);
   });
 
   it('on End: lets the microphone go and ends its track, shows the last of what was said, then lets the stream go', async () => {

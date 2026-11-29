@@ -11,7 +11,7 @@
  * @category UI
  */
 import type { LiveAudio } from '@lloyal-labs/binding';
-import type { LiveHandlers } from './live-stream.js';
+import type { LiveHandlers, LiveStreamHandle } from './live-stream.js';
 import { livePlayback } from './live-playback.js';
 import type { LivePlayback } from './live-playback.js';
 
@@ -27,9 +27,9 @@ export interface LiveSoundOptions {
 }
 
 export interface LiveSound {
-  /** What it does as a user of the stream: it learns each track's rate, plays the samples that are wanted, drops
-   *  what it has not sounded of a track the engine hushes, and forgets the tracks of a stream that has ended. */
-  readonly heard: Pick<LiveHandlers, 'track' | 'audio' | 'hushed' | 'ended'>;
+  /** What it does as a user of the stream: it plays the samples that are wanted, at the rate their track was
+   *  announced at on the stream, and drops what it has not sounded of a track the engine hushes. */
+  readonly heard: Pick<LiveHandlers, 'audio' | 'hushed'>;
   /** Take the audio device. A page calls this from the gesture that asked for sound, where a browser lets one
    *  start. Nothing sounds before it; with a device already held it changes nothing. */
   open(): void;
@@ -41,16 +41,14 @@ export interface LiveSound {
   close(): void;
 }
 
-export function liveSound({ wanted = () => true, onSound, onIdle, played }: LiveSoundOptions = {}): LiveSound {
+/** The sound of a stream: `live` is the stream it is heard on, which knows each track's rate. */
+export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () => true, onSound, onIdle, played }: LiveSoundOptions = {}): LiveSound {
   let playback: LivePlayback | undefined;
-  /** The sample rate each track of the stream announced. */
-  const rates = new Map<string, number>();
 
   return {
     heard: {
-      track: ({ track, sampleRate }) => { rates.set(track, sampleRate); },
       audio(audio) {
-        const rate = rates.get(audio.track);
+        const rate = live.track(audio.track)?.sampleRate;
         if (!playback || rate === undefined || !wanted(audio)) return;
         playback.play(audio.track, { startSample: audio.startSample, pcm: audio.pcm }, rate);
         onSound?.();
@@ -60,7 +58,6 @@ export function liveSound({ wanted = () => true, onSound, onIdle, played }: Live
         playback.stop(track);
         played?.(track, playback.played(track));
       },
-      ended: () => { rates.clear(); },
     },
     open() {
       if (playback) return;

@@ -160,6 +160,21 @@ describe('a live stream a view holds', () => {
     expect(streams[0]!.said.map((said) => said.type)).toEqual(['track', 'audio', 'end']);
   });
 
+  it('knows each track on it, the page\'s own and the engine\'s, and none once it has ended', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    live.sound({ track: 'mic', participant: 'user', sampleRate: 16_000 }, new Float32Array(1600));
+    await turn();
+    streams[0]!.say({ type: 'track', track: 'voice', participant: 'agent', sampleRate: 24_000 });
+    expect(live.track('mic')).toEqual({ type: 'track', track: 'mic', participant: 'user', sampleRate: 16_000 });
+    expect(live.track('voice')).toEqual({ type: 'track', track: 'voice', participant: 'agent', sampleRate: 24_000 });
+    expect(live.track('nobody')).toBeUndefined();
+    streams[0]!.end();
+    expect(live.track('mic')).toBeUndefined();
+    expect(live.track('voice')).toBeUndefined();
+  });
+
   it('says why when the harness refuses the stream, and drops what was waiting for it', async () => {
     const { bridge, streams } = harness({ refuses: 'Nothing live is available here.' });
     const live = liveStream(bridge);

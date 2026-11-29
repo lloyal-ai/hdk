@@ -40,6 +40,9 @@ export interface LiveStreamHandle {
    *  has said everything it heard on it. Answers whether there was a track to end: one never sent on this stream
    *  has none. */
   end(track: string): boolean;
+  /** A track on the stream as it is, by name, with whose it is and its rate: the view's own from when it announces
+   *  them, the engine's from when the engine does. Nothing is on a stream that has ended. */
+  track(name: string): LiveTrack | undefined;
 }
 
 /** A stream this view opened: its address, and the view's end of its channel. */
@@ -57,6 +60,8 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
   let waiting: LiveStreamCommand[] | undefined;
   /** The view's own tracks on the stream as it is: how many samples of each have been sent. */
   const sounded = new Map<string, number>();
+  /** Every track on the stream as it is, by either end, by name. */
+  const roster = new Map<string, LiveTrack>();
 
   const close = (stream: Stream): void => {
     stream.channel.close();
@@ -68,6 +73,7 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     open = undefined;
     waiting = undefined;
     sounded.clear();
+    roster.clear();
   };
 
   /** The stream is not there any more: whoever was using it is told, with why when it never opened. */
@@ -90,6 +96,7 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
         why = event.message;
         return;
       }
+      if (event.type === 'track') roster.set(event.track, event);
       for (const user of [...users]) (user[event.type] as ((event: LiveStreamEvent) => void) | undefined)?.(event);
     });
     stream.channel.onClose(() => {
@@ -138,7 +145,11 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     sound(track, pcm) {
       if (users.size === 0) return;
       const startSample = sounded.get(track.track);
-      if (startSample === undefined) send({ type: 'track', ...track });
+      if (startSample === undefined) {
+        const announced: LiveTrack = { type: 'track', ...track };
+        roster.set(track.track, announced);
+        send(announced);
+      }
       send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
       sounded.set(track.track, (startSample ?? 0) + pcm.length);
     },
@@ -148,6 +159,7 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
       send({ type: 'end', track });
       return true;
     },
+    track: (name) => roster.get(name),
   };
 }
 

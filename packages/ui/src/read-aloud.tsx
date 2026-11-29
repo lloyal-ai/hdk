@@ -62,7 +62,7 @@ function readerOver(live: LiveStreamHandle): Reader {
 
   /** The stream's sound. Utterances are spoken one at a time in the order asked, so the samples arriving are the
    *  oldest's that has not ended, and they are heard only while that one belongs to the reading in hand. */
-  const sound = liveSound({
+  const sound = liveSound(live, {
     wanted: () => asked[0]?.turn === turn,
     onSound: () => { if (state.get().phase === 'starting') set({ ...state.get(), phase: 'reading' }); },
     onIdle: () => settle(),

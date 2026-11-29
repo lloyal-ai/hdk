@@ -6,6 +6,9 @@
  * in a view shares one listening: one microphone, one stream, one track, one set of captions. What the harness
  * says on that stream is heard for as long as the microphone is open.
  *
+ * Its captions are everyone's on the call: the person's as the harness hears them, and each participant's the harness
+ * speaks as once it is said, each with whose it is, by its track on the stream.
+ *
  * A call is a stream: it opens with the call's first sound and is held until the call is over, so a harness holding
  * it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
  * harness has said the last of what was being said on it, so that is still shown.
@@ -14,7 +17,6 @@
  *
  * @category UI
  */
-import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
@@ -24,10 +26,13 @@ import { sentenceOf } from './sentence.js';
 
 export type ListeningPhase = 'idle' | 'starting' | 'listening' | 'error';
 
-/** A stretch of what was said, as the harness heard it. While it is still being said its text is replaced as more
- *  is heard; once `final`, it stands. */
+/** A stretch of what was said on the call: the person's as the harness heard it, and a participant's of the
+ *  harness's as it was spoken. While the person is still saying it its text is replaced as more is heard; once
+ *  `final`, it stands. */
 export interface Caption {
   id: string;
+  /** Who said it: the person, or a participant the harness speaks as. */
+  participant: string;
   text: string;
   final: boolean;
 }
@@ -45,7 +50,7 @@ export interface Listening {
   /** The harness hears and can be asked right now. */
   available: boolean;
   phase: ListeningPhase;
-  /** What has been said since listening last started, in the order it began. */
+  /** What has been said on the call since it started, by everyone on it, in the order it began. */
   captions: readonly Caption[];
   /** How loud the microphone is now, from 0 to 1. */
   level: number;
@@ -97,10 +102,9 @@ function listenerOver(live: LiveStreamHandle): Listener {
   let call: Call | undefined;
 
   /** A telling of what is being said takes the place of the last under its id. */
-  const captioned = ({ id, track, text }: LiveHearing | LiveHeard, final: boolean): void => {
-    if (track !== USER.track) return;
+  const captioned = (caption: Caption): void => {
     const { captions } = state.get();
-    const caption: Caption = { id, text, final };
+    const { id } = caption;
     const known = captions.some((existing) => existing.id === id);
     state.set({ ...state.get(), captions: known ? captions.map((existing) => (existing.id === id ? caption : existing)) : [...captions, caption] });
   };
@@ -111,14 +115,19 @@ function listenerOver(live: LiveStreamHandle): Listener {
   function calling(workletUrl: string, sampleRate: number): Call {
     const capture = new AbortController();
     // How far the harness's voice has sounded here is what tells the harness what was heard.
-    const sound = liveSound({ played: (track, sample) => live.send({ type: 'played', track, sample }) });
+    const sound = liveSound(live, { played: (track, sample) => live.send({ type: 'played', track, sample }) });
     /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
     let phase: 'live' | 'finishing' | 'gone' = 'live';
+    /** What someone on the call said, as a caption: whose it is is whose its track is on the stream. */
+    const said = (track: string, id: string, text: string, final: boolean): void =>
+      captioned({ id, participant: live.track(track)?.participant ?? track, text, final });
 
     const leaveSound = live.use(sound.heard);
     const leaveStream = live.use({
-      hearing: (event) => captioned(event, false),
-      heard: (event) => captioned(event, true),
+      hearing: ({ id, track, text }) => said(track, id, text, false),
+      heard: ({ id, track, text }) => said(track, id, text, true),
+      // What a participant the harness speaks as said is captioned once it is said.
+      spoken: ({ requestId, track, text }) => said(track, requestId, text, true),
       // The harness has said the last of the call's track.
       end: ({ track }) => { if (track === USER.track) over(); },
       // The stream going from under an open microphone is something the person is told.
