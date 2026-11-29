@@ -1,4 +1,4 @@
-import { call, ensure, spawn, scoped } from 'effection';
+import { call, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
@@ -215,10 +215,12 @@ export class Executor {
     const out: Outputs = { tokenRail: null, mediaRail: [], produced: [], spawnRefused: [], commit: null, fatal: null };
     const d = this.d;
 
-    // 0. Halts — a cancelled agent's in-flight tool is aborted.
+    // 0. Halts — a cancelled agent's in-flight tool is aborted. Its in-flight mark goes with the halt: a child
+    // halted before its body has run has no cleanup of its own to clear it.
     for (const a of S.halts) {
       const t = d.inflight.get(a.id);
       if (t) yield* t.halt();
+      d.inflight.delete(a.id);
     }
     if (S.hold) return out;
 
@@ -649,11 +651,12 @@ export class Executor {
 
     if (tool?.fanout) {
       // Off the loop fiber. The child runs ONLY execute(); its completion is
-      // interpreted on this fiber when the loop next observes.
+      // interpreted on this fiber when the loop next observes. The in-flight mark
+      // is the loop's own: set here, cleared where the loop learns the call is over
+      // (`intake`, or a halt), never by the child.
       const fanoutTool = tool;
       d.inflight.set(agent.id, yield* spawn(function*() {
         try {
-          yield* ensure(() => { d.inflight.delete(agent.id); });
           const result: unknown = yield* d.permits.hold(function*() {
             yield* TraceParent.set(dispatchTraceId);
             yield* CallingAgent.set(agent);
@@ -662,7 +665,7 @@ export class Executor {
           });
           d.completed.push(completed({ kind: 'returned', value: result }));
         } catch (err) {
-          // A halt unwinds via ensure, not catch: a halted child pushes nothing.
+          // A halt runs `finally`, never `catch`: a halted child pushes nothing.
           d.completed.push(completed({ kind: 'threw', error: toError(err) }));
         } finally {
           d.wake.add();
@@ -705,6 +708,8 @@ export class Executor {
    * inline path and the fan-out drain.
    */
   *intake(c: ToolCompletion): Operation<void> {
+    // The call is over, however it ended and whatever has become of its agent: its in-flight mark goes first.
+    this.d.inflight.delete(c.agent.id);
     try {
       yield* this.intakeInner(c);
     } catch (err) {

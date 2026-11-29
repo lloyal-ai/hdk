@@ -110,7 +110,8 @@ a spawn, admitted or refused by fit like any other. Nobody waits for a heal.
 An **inline** tool runs on the coordinator's own operation, which is what a tool that needs the model context
 requires. A **fan-out** tool runs in an Effection child task; its completion lands in a mailbox and wakes the loop,
 which takes it in at the next observe. Cancelling an agent halts its fan-out task; the halt is the first thing the
-executor does.
+executor does. Which agents have a tool out is the loop's own record, set at dispatch and cleared where the loop learns
+the call is over: when it takes the completion in, or when it halts the task.
 
 ## Invariants, and the test that holds each
 
@@ -125,6 +126,7 @@ executor does.
 | the stall-break counts actionable progress only                             | `pressure-exit-via-stall-break`, `scheduler.test.ts`            |
 | an extracting agent finishes at its budget or at critical                   | `recovery-never-stops-finishes-at-critical`                     |
 | no bare `call()` or `until()` around a decode, no `yield*` inside `finally` | `native-await-invariant.test.ts`, `effection-contract.test.ts`  |
+| a cancel halts the tool its agent has out, and nothing stays in flight      | `fanout-cancel-at-dispatch`                                     |
 
 The scenarios live in `test/invariants/scenarios`; each runs the real pool over an instrumented mock store and
 checks predicates over the trace.
