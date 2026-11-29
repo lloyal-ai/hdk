@@ -119,10 +119,12 @@ describe('replay primitives — round-trip', () => {
     );
     expect(checkpoint.turns).toHaveLength(2);
     expect(checkpoint.turns[0]).toEqual({
+      kind: 'extend',
       userContent: 'Research task 0: What is X?',
       assistantContent: 'X is the first finding.',
     });
     expect(checkpoint.turns[1]).toEqual({
+      kind: 'extend',
       userContent: 'Research task 1: What is Y?',
       assistantContent: 'Y is the second finding.',
     });
@@ -174,9 +176,9 @@ describe('replay primitives — round-trip', () => {
     const checkpoint = extractSpineCheckpoint(events);
 
     expect(checkpoint.turns).toEqual([
-      { userContent: 'Research task 0: What is X?', assistantContent: 'X is the first finding.' },
-      { prompt: KEPT_PROMPT, enableThinking: false, records: KEPT_RECORDS },
-      { userContent: 'Research task 1: What is Y?', assistantContent: 'Y is the second finding.' },
+      { kind: 'extend', userContent: 'Research task 0: What is X?', assistantContent: 'X is the first finding.' },
+      { kind: 'fastForward', prompt: KEPT_PROMPT, enableThinking: false, records: KEPT_RECORDS },
+      { kind: 'extend', userContent: 'Research task 1: What is Y?', assistantContent: 'Y is the second finding.' },
     ]);
   });
 

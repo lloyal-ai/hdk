@@ -340,7 +340,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       },
 
       *keep(agent) {
-        if (!agent.spec?.speculative) throw new Error(`useAgentPool: agent ${agent.id} is not speculative`);
+        if (!agent.speculative) throw new Error(`useAgentPool: agent ${agent.id} is not speculative`);
         return yield* fastForward(agent, 'branch');
       },
 
@@ -566,8 +566,8 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           exitReason: a.exitReason,
           toolCallCount: a.toolCallCount,
           tokenCount: a.tokenCount,
-          ppl: a.branch.disposed ? (a.finalPpl ?? 0) : a.branch.perplexity,
-          samplingPpl: a.branch.disposed ? (a.finalSamplingPpl ?? 0) : a.branch.samplingPerplexity,
+          ppl: a.ppl,
+          samplingPpl: a.samplingPpl,
           trace: trace ? a.traceBuffer : undefined,
           nestedResults: [...a.nestedResults],
         })),

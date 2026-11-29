@@ -386,7 +386,7 @@ export function leases(req: SpawnRequest): number {
  * keep what it writes. Such an agent waits where its policy says a stretch ends, and is not stepped while it waits.
  */
 export function keepsStretches(a: Agent, orchestratorDone: boolean): boolean {
-  return a.fork !== null && !a.extracting && !orchestratorDone;
+  return a.speculative && !a.extracting && !orchestratorDone;
 }
 
 /**

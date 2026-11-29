@@ -107,7 +107,6 @@ const agentDone = (agent: Agent, reason?: DropReason | null): Emission[] => [
 ];
 
 /** Branch metrics for the close record: the pre-prune harvest once the branch is gone. */
-const pplOf = (a: Agent): number => a.branch.disposed ? (a.finalPpl ?? 0) : a.branch.perplexity;
 
 export function project(t: Transition): Emission[] {
   switch (t.kind) {
@@ -288,7 +287,7 @@ export function project(t: Transition): Emission[] {
     case 'closed':
       return [{ trace: {
         type: 'pool:close',
-        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: pplOf(a) })),
+        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: a.ppl })),
         totalTokens: t.agents.reduce((s, a) => s + a.tokenCount, 0),
         steps: t.steps, durationMs: t.durationMs,
       } }];

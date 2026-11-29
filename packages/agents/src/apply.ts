@@ -428,7 +428,7 @@ export class Applier {
     // is dropped so the replacement regenerates it and drives the tool itself.
     const attempt = a.healAttempt + 1;
     // A speculative agent is not healed: what its orchestrator kept of it cannot be carried to a replacement.
-    if (!this.d.ladder.backendSuspect && attempt <= MAX_HEAL_ATTEMPTS && a.spec && !a.spec.speculative) {
+    if (!this.d.ladder.backendSuspect && attempt <= MAX_HEAL_ATTEMPTS && a.spec && !a.speculative) {
       // A nudge is on the record because it is on the branch; the lineage leaves it out, as the attended
       // history below does.
       const records = a.records.filter((r) => r.kind !== 'nudge');

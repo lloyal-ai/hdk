@@ -134,6 +134,13 @@ export function argsOf(entries: readonly ToolHistoryEntry[], tool: string): Reco
  * that gives meaning to what's in the branch and makes decisions about
  * what to do next.
  *
+ * A speculative agent ({@link speculative}) holds two branches: its own, which
+ * holds only what its orchestrator has kept, and a fork of it, where the pool
+ * writes everything else ({@link working}). Its record runs ahead of its
+ * branch, so the agent also keeps how much of the record its branch holds as
+ * of the last keep; {@link held} reads the two together, and {@link markKept}
+ * moves that mark each time the fork is kept.
+ *
  * Agents are plain classes — not Effection resources, not spawned
  * concurrently. The pool creates agents, manages their scope, and runs
  * the tick loop. The agent encapsulates state, policy, and findings.
@@ -510,12 +517,23 @@ export class Agent {
   finalPpl: number | null = null;
   finalSamplingPpl: number | null = null;
 
-  /** Capture branch metrics ahead of a prune — no-op once the branch is gone. */
+  /** Capture the metrics of the branch it samples on ahead of a prune — no-op once that branch is gone. */
   harvestMetrics(): void {
-    if (this.branch.disposed) return;
-    this.finalPpl = this.branch.perplexity;
-    this.finalSamplingPpl = this.branch.samplingPerplexity;
+    const sampled = this.working;
+    if (sampled.disposed) return;
+    this.finalPpl = sampled.perplexity;
+    this.finalSamplingPpl = sampled.samplingPerplexity;
   }
+
+  /** Perplexity over everything this agent sampled, from the model's raw logits: read from the branch it samples
+   *  on while that lives, and from the harvest once it is gone. */
+  get ppl(): number { return this.working.disposed ? (this.finalPpl ?? 0) : this.working.perplexity; }
+
+  /** The same, over the distribution it actually sampled from, after its sampler's filters. */
+  get samplingPpl(): number { return this.working.disposed ? (this.finalSamplingPpl ?? 0) : this.working.samplingPerplexity; }
+
+  /** Whether it was spawned to work on a fork of its own branch, kept by its orchestrator a stretch at a time. */
+  get speculative(): boolean { return this.spec?.speculative === true; }
 
   /** The branch the pool samples from and writes on: a speculative agent's fork, else its own branch. */
   get working(): Branch { return this.fork ?? this.branch; }

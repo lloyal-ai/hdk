@@ -19,8 +19,8 @@ import { materialize, ContentLost } from '@lloyal-labs/media';
  * @category Agents
  */
 export type SpineTurn =
-  | { userContent: string; assistantContent: string }
-  | { prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean };
+  | { kind: 'extend'; userContent: string; assistantContent: string }
+  | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean };
 
 /**
  * Serialized state needed to reconstruct a Branch deterministically.
@@ -119,8 +119,8 @@ export function extractSpineCheckpoint(
     if (e.type !== 'spine:extend' && e.type !== 'spine:fastForward') continue;
     if (opts.poolTraceId != null && e.parentTraceId !== opts.poolTraceId) continue;
     turns.push(e.type === 'spine:extend'
-      ? { userContent: e.userContent, assistantContent: e.assistantContent }
-      : { prompt: e.prompt, records: e.records, enableThinking: e.enableThinking });
+      ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
+      : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking });
   }
   return {
     seedPrompt: seed.seedPrompt,
@@ -274,7 +274,7 @@ export function* replayTurns(
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   for (const turn of turns) {
-    if ('records' in turn) {
+    if (turn.kind === 'fastForward') {
       // An agent's branch the spine was fast-forwarded to: its suffix as a spawn tokenizes it, then its own
       // record, by the replay a heal uses.
       const suffix = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(turn.prompt, false)];

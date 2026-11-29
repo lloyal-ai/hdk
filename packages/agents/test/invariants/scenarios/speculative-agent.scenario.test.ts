@@ -447,6 +447,58 @@ describe('scenario: a speculative agent', () => {
     expect(run.traceEvents.some((e) => e.type === 'pool:close')).toBe(true);
   }, 4000);
 
+  it('reports the perplexity of everything it sampled: the stretch it never had kept included', async () => {
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      // Nothing is kept: every token it samples is on its fork when it returns.
+      scripts: [{ tokens: [1, 2, 3, STOP], speculative: true }],
+      policy: callsOnce('words'),
+      // Each branch's perplexity is its own handle, so what was read says which branch it was read from.
+      instrument: (c) => {
+        c._branchGetPerplexity = (handle) => handle;
+        c._branchGetSamplingPerplexity = (handle) => handle + 0.5;
+      },
+      orchestrate: function* (pool) {
+        const agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        yield* pool.waitFor(agent);
+      },
+    });
+
+    const fork = ofType(run, 'branch:create').find((e) => e.role === 'speculativeFork')!.branchHandle;
+    const [result] = run.result.agents;
+    expect(result!.ppl).toBe(fork);
+    expect(result!.samplingPpl).toBe(fork + 0.5);
+    // The pool's close says the same of it.
+    expect(ofType(run, 'pool:close')[0]!.agents[0]!.ppl).toBe(fork);
+  }, 4000);
+
+  it('keeps that perplexity when its branches are freed before the pool closes', async () => {
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      // It hands in through the terminal, so the pool frees both of its branches as soon as it has returned.
+      scripts: [{ tokens: [1, 2, STOP], toolCall: { name: 'report', arguments: '{"result":"reported"}', id: 'r1' }, speculative: true }],
+      policy: callsOnce('words'),
+      terminalToolName: 'report',
+      pruneOnReturn: true,
+      instrument: (c) => {
+        c._branchGetPerplexity = (handle) => handle;
+        c._branchGetSamplingPerplexity = (handle) => handle + 0.5;
+      },
+      orchestrate: function* (pool) {
+        const agent = yield* pool.spawn({ content: 'a turn that reports', systemPrompt: SYSTEM, speculative: true });
+        yield* pool.waitFor(agent);
+      },
+    });
+
+    const fork = ofType(run, 'branch:create').find((e) => e.role === 'speculativeFork')!.branchHandle;
+    // Both were freed before the pool closed: what it reports was taken from its fork as they were.
+    expect(ofType(run, 'branch:prune')).toHaveLength(2);
+    expect(run.result.agents[0]!.ppl).toBe(fork);
+    expect(run.result.agents[0]!.samplingPpl).toBe(fork + 0.5);
+  }, 4000);
+
   it('a return through the terminal where the pool prunes on return frees both branches', async () => {
     let agent: Agent | null = null;
     const run = await runPool({
