@@ -19,7 +19,6 @@ import type { Operation } from 'effection';
 import { call } from 'effection';
 import type { JsonSchema } from '../../../src/types';
 import { DefaultAgentPolicy } from '../../../src/AgentPolicy';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
 import { callsOnce } from '../../helpers/lifecycle';
 import { I32_pauseHoldsNative, I41_terminalIsLast, I42_noLeakedBranches, formatResult } from '../predicates';
 import { runPool, STOP } from '../harness';
@@ -54,8 +53,6 @@ const toolSpec = {
 
 /** An agent that only writes: long enough to still be writing when a hold begins. */
 const writes = (n: number) => ({ tokens: [...Array.from({ length: n }, (_, i) => i + 1), STOP] });
-
-/** One call, then words are the answer: the only business such an agent has with a hold is the tool it has out. */
 
 describe('scenario: pause/play', () => {
   it('holds native work while paused (I32) and completes after play', async () => {

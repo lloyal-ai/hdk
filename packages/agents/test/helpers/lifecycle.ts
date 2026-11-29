@@ -106,7 +106,8 @@ const ENDS = {
 } as const satisfies Record<string, ProduceAction>;
 
 /** A policy that dispatches an agent's first call and no other: what it writes after that ends it, as `ends`
- *  says. A call to the pool's terminal, where the pool has one, is the agent's return. */
+ *  says. A call to the pool's terminal, where the pool has one, is the agent's return, with the result
+ *  `reported` whatever the call's arguments say. */
 export const callsOnce = (ends: keyof typeof ENDS, overrides: Partial<AgentPolicy> = {}): AgentPolicy => literalPolicy({
   onProduced: (agent, parsed, _pressure, config) => {
     const made = parsed.toolCalls[0];

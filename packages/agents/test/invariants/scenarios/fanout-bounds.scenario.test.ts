@@ -47,8 +47,6 @@ class TrackingFanoutTool extends Tool<Record<string, unknown>> {
   }
 }
 
-// Each agent calls the tool exactly ONCE: first stop → tool_call, any later
-// stop → idle. Gating on toolCallCount keeps agents from looping the tool.
 const policy = callsOnce('idle');
 
 describe('scenario: fan-out concurrency cap', () => {
