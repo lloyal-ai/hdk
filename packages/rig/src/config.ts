@@ -236,6 +236,8 @@ export const modelSettings = defineConfig({
   'model.transcription.maxDurationSeconds': { yml: 'model.transcription.maxDurationSeconds', integer: true, default: DEFAULT_AUDIO_ADMISSION.maxDurationSeconds, applies: 'boot', describe: 'The maximum recording duration.' },
   'model.transcription.maxChannels': { yml: 'model.transcription.maxChannels', integer: true, default: DEFAULT_AUDIO_ADMISSION.maxChannels, applies: 'boot', describe: 'The maximum number of channels in a recording.' },
   'model.transcription.maxSampleRate': { yml: 'model.transcription.maxSampleRate', integer: true, default: DEFAULT_AUDIO_ADMISSION.maxSampleRate, applies: 'boot', describe: 'The maximum input sample rate before native resampling.' },
+  'model.transcription-turn-detection.id': { yml: 'model.transcription-turn-detection.id', applies: 'reload', describe: 'The catalog id of the turn detection model: what says, when someone stops speaking, whether they have finished or only paused.' },
+  'model.transcription-turn-detection.path': { yml: 'model.transcription-turn-detection.path', path: true, applies: 'reload', describe: 'A local turn detection model bundle; outranks the catalog id.' },
   'model.speech.id': { yml: 'model.speech.id', applies: 'reload', describe: 'The catalog id of the speech model: what a harness answers aloud with.' },
   'model.speech.path': { yml: 'model.speech.path', path: true, applies: 'reload', describe: 'A local speech model bundle; outranks the catalog id.' },
   'model.speech.voice.path': { yml: 'model.speech.voice.path', path: true, applies: 'reload', describe: 'A recording of the voice to speak in, in place of the one the model ships with. The speaker must have agreed to it.' },

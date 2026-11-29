@@ -27,6 +27,8 @@ import { createCactusTranscriber, cactusNeeds } from './cactus-transcription';
 import { sherpaNeeds } from './sherpa';
 import { createSherpaTranscriber } from './sherpa-transcription';
 import { createSherpaSpeech } from './sherpa-speech';
+import { createOnnxTurnDetector } from './onnx-turn-detection';
+import { onnxNeeds } from './onnx';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
 export type ModelBlock<K extends Service> = NonNullable<ModelFamily[K]>;
@@ -165,6 +167,18 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         refuse: unread('projector', 'detector'),
       },
     } satisfies Record<TranscriptionRunner, Runtime<'transcription'>>,
+  },
+  'transcription-turn-detection': {
+    name: 'turn detection model',
+    // One engine serves it: the model is published as ONNX and no other engine here loads it. Its addon is a peer
+    // dependency, so the machine step says so when it is missing, before anything is fetched.
+    runtimes: {
+      onnx: {
+        archive: 'bundle',
+        needs: onnxNeeds,
+        bind: (artifact, block, _companion, env) => createOnnxTurnDetector(artifact, block, { env }),
+      },
+    },
   },
   speech: {
     name: 'speech model',

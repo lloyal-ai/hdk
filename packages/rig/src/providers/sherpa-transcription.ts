@@ -22,11 +22,12 @@ import type { Operation } from 'effection';
 import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import { normalizeBiasTerms } from '@lloyal-labs/binding';
 import type { BiasMechanism, TranscriptBias } from '@lloyal-labs/binding';
-import { readManifest } from '../model-files';
+import { at, readManifest } from '../model-files';
 import type { FamilyServing, Manifest } from '../model-files';
 import { audioFile } from './audio-file';
-import { at, sherpaModule } from './sherpa';
-import type { SherpaDeps, SherpaReadWave } from './sherpa';
+import { sherpaModule } from './sherpa';
+import type { AddonDeps } from './addon';
+import type { SherpaReadWave } from './sherpa';
 import { transcriberOf } from './transcriber-frame';
 import type { LiveFrame } from './transcriber-frame';
 import type { Transcriber } from '../transcription';
@@ -110,7 +111,7 @@ const ENGINE_FAMILIES: Record<FamilyServing<'transcription'>, {
 export function createSherpaTranscriber(
   modelDir: string,
   opts: SherpaTranscriberLoadOpts = {},
-  deps: SherpaDeps<SherpaModule> = {},
+  deps: AddonDeps<SherpaModule> = {},
   /** A materialised bundle of the detector that finds speech in live sound. With it, the transcriber listens live. */
   detectorDir?: string,
 ): Operation<Transcriber> {

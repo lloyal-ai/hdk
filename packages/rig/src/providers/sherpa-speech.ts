@@ -16,10 +16,11 @@ import type { Operation, Queue, Subscription } from 'effection';
 import { audioAdmission, resolveAudio } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { Attachments, waitUntilSettled } from '@lloyal-labs/lloyal-agents';
-import { readManifest } from '../model-files';
+import { at, readManifest } from '../model-files';
 import { audioFile } from './audio-file';
-import { at, sherpaModule } from './sherpa';
-import type { SherpaDeps, SherpaReadWave, SherpaWave } from './sherpa';
+import { sherpaModule } from './sherpa';
+import type { AddonDeps } from './addon';
+import type { SherpaReadWave, SherpaWave } from './sherpa';
 import type { Speech } from '../speech';
 import type { ModelBlock } from './index';
 
@@ -80,7 +81,7 @@ interface Utterance {
 export function createSherpaSpeech(
   modelDir: string,
   opts: SherpaSpeechLoadOpts = {},
-  deps: SherpaDeps<SherpaSpeechModule> = {},
+  deps: AddonDeps<SherpaSpeechModule> = {},
 ): Operation<Speech> {
   return resource<Speech>(function* (provide) {
     const manifest = readManifest(modelDir, 'speech');

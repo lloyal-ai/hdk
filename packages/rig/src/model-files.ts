@@ -48,6 +48,7 @@ const FAMILIES = {
   whisper: { serves: 'transcription', files: ['encoder', 'decoder', 'tokens'] },
   pocket: { serves: 'speech', files: ['lmFlow', 'lmMain', 'encoder', 'decoder', 'textConditioner', 'vocabJson', 'tokenScoresJson', 'voice', 'licence'] },
   silero: { serves: 'transcription.detector', files: ['model', 'licence'] },
+  'smart-turn': { serves: 'transcription-turn-detection', files: ['model', 'licence'] },
 } as const satisfies Record<string, { serves: Served; files: readonly string[] }>;
 
 /** A family a bundle may say it is. */
@@ -146,6 +147,12 @@ function seenMarker(dir: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** A role's file in a materialised bundle, as an absolute path. {@link readManifest} has already refused a bundle
+ *  that lacks a role its family requires, so there is nothing left to check here. */
+export function at(dir: string, files: Manifest['files'], role: string): string {
+  return join(dir, files[role]!);
 }
 
 /** What a materialised directory claims to be, or nothing when it is not one. A provider asks this, naming what

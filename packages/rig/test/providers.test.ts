@@ -37,7 +37,7 @@ describe('the provider table', () => {
   it('every row names what it acquires, in a reader\'s words — the install\'s step label is made of it', () => {
     expect(Object.fromEntries(Object.entries(providers).map(([k, row]) => [k, row.name]))).toEqual({
       reranker: 'reranker', vision: 'vision projector', embedding: 'embedding model', transcription: 'transcription model',
-      speech: 'speech model',
+      'transcription-turn-detection': 'turn detection model', speech: 'speech model',
     });
   });
 
@@ -97,6 +97,19 @@ describe('the provider table', () => {
       .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
     // One runtime, so no key chooses among them.
     expect(modelSettings['model.speech.runner' as keyof typeof modelSettings]).toBeUndefined();
+  });
+
+  it('the turn detection row has one runtime, ONNX over a bundle, which says what this machine needs', () => {
+    const runtimes = (providers['transcription-turn-detection'] as unknown as {
+      runtimes: Record<string, { archive?: string; companion?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+    }).runtimes;
+    expect(Object.keys(runtimes)).toEqual(['onnx']);
+    expect(runtimes.onnx?.archive).toBe('bundle');
+    // A service of its own beside transcription: nothing pairs it, and it pairs nothing.
+    expect(runtimes.onnx?.companion).toBeUndefined();
+    expect(runtimes.onnx?.needs?.({ env: { LLOYAL_ONNX_MODULE: '/nowhere/onnxruntime-node' } }))
+      .toMatch(/onnx: no-addon \(LLOYAL_ONNX_MODULE names \/nowhere\/onnxruntime-node, which does not resolve as onnxruntime-node\)/);
+    expect(modelSettings['model.transcription-turn-detection.runner' as keyof typeof modelSettings]).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

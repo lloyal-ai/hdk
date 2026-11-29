@@ -19,6 +19,7 @@ import type { Operation } from 'effection';
 import type { Embedder, Reranker } from './retrieval';
 import type { Transcriber } from './transcription';
 import type { Speech } from './speech';
+import type { TurnDetector } from './turn-detection';
 
 export interface ServiceMap {
   /** The pointwise judge the abilities score with. */
@@ -29,6 +30,9 @@ export interface ServiceMap {
   /** The encoder a harness indexes with, one vector per text. */
   embedding: Embedder;
   transcription: Transcriber;
+  /** What says whether someone has finished their turn, from how it sounded. Beside transcription, and named
+   *  for it: a harness that listens live asks it when speech stops. */
+  'transcription-turn-detection': TurnDetector;
   /** The voice a harness answers aloud with: text in, sound out as it is made. */
   speech: Speech;
 }
@@ -43,7 +47,7 @@ export interface Trunk {
 export type Service = keyof ServiceMap;
 
 /** The names, as a runtime list, for what parses a manifest. Exhaustive against {@link ServiceMap}. */
-export const SERVICES = ['reranker', 'vision', 'embedding', 'transcription', 'speech'] as const satisfies readonly Service[];
+export const SERVICES = ['reranker', 'vision', 'embedding', 'transcription', 'transcription-turn-detection', 'speech'] as const satisfies readonly Service[];
 const _everyServiceNamed: Exclude<Service, (typeof SERVICES)[number]> extends never ? true : never = true;
 void _everyServiceNamed;
 

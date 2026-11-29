@@ -156,6 +156,20 @@ describe('a model that is several files', () => {
       .rejects.toThrow(/a pocket bundle is missing: voice, licence/);
   });
 
+  it('a turn detection bundle carries its model and the licence it is shared under', async () => {
+    const root = project();
+    const whole = bundle(root, 'smart-turn', [
+      ['manifest.json', manifest({ model: 'smart-turn.onnx', licence: 'LICENSE' }, 'smart-turn')],
+      ['smart-turn.onnx', 'WEIGHTS'], ['LICENSE', 'BSD 2-Clause'],
+    ]);
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription-turn-detection', spec: spec(whole), format: 'bundle' });
+    expect(readFileSync(join(dir, 'LICENSE'), 'utf8')).toBe('BSD 2-Clause');
+
+    const unlicensed = bundle(root, 'unlicensed', [['manifest.json', manifest({ model: 'smart-turn.onnx' }, 'smart-turn')], ['smart-turn.onnx', 'WEIGHTS']]);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription-turn-detection', spec: spec(unlicensed), format: 'bundle' }))
+      .rejects.toThrow(/a smart-turn bundle is missing: licence/);
+  });
+
   it('refuses an entry that would escape the directory it is extracted into', async () => {
     const root = project();
     const archive = rawBundle(root, 'escape', [

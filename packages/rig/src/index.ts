@@ -162,6 +162,7 @@ export { bufferedCommandSignal } from './buffered-command-signal';
 export { HarnessExit } from './harness-exit';
 export type { AppliedBias, BiasMechanism, LiveReading, LiveTranscript, SpeechEdge, Transcriber, Transcription, TranscriptBias, TranscriptionPolicy } from './transcription';
 export type { Speech } from './speech';
+export type { TurnDetector } from './turn-detection';
 export { useVoiceCommands } from './voice';
 export { useVideoCommands } from './video';
 export type { VideoCommandsOptions, VideoSettings } from './video';
