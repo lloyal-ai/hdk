@@ -158,6 +158,10 @@ export class Agent {
   /** The task text this agent was assigned — used by echo detection guard */
   readonly task: string;
 
+  /** The formatted prompt this agent's suffix was tokenized from: its own turn as its branch was given it,
+   *  kept so that what the branch holds can be said again without formatting it a second time. */
+  readonly prompt: string;
+
   /**
    * Optional non-enforcing label naming the Ability a spawn nominally belongs
    * to (`SpawnSpec.assignedAbility`), or `null` for harness-internal spawns.
@@ -250,6 +254,16 @@ export class Agent {
   returnsRejected = 0;
   /** Serial recovery: the report is uncapped and one runs at a time. */
   recoverySerial = false;
+  /**
+   * A speculative agent's fork: where everything the pool writes for it lands until its orchestrator keeps it.
+   * Its branch is then written only by fast-forward. Null for an agent that writes on its own branch.
+   */
+  fork: Branch | null = null;
+  /** A speculative agent has reached the end of a stretch, and is not stepped until that stretch is kept. */
+  waiting = false;
+  /** What a speculative agent's branch holds of its record, as of the last keep: how many records, and the
+   *  raw text and the words of a turn that had not stopped. */
+  private _kept = { records: 0, text: '', said: '' };
 
   // ── Constructor ─────────────────────────────────────────
 
@@ -260,6 +274,7 @@ export class Agent {
     fmt: FormatConfig;
     parent?: Agent | null;
     task?: string;
+    prompt?: string;
     /** Optional non-enforcing ability label — see {@link assignedAbility}. */
     assignedAbility?: string | null;
     /** The clock `startedAt` stamps through — the pool passes its run clock
@@ -272,6 +287,7 @@ export class Agent {
     this.branch = opts.branch;
     this.fmt = opts.fmt;
     this.task = opts.task ?? '';
+    this.prompt = opts.prompt ?? '';
     this.parent = opts.parent ?? null;
     this.assignedAbility = opts.assignedAbility ?? null;
     this._clock = opts.clock ?? (() => performance.now());
@@ -499,6 +515,36 @@ export class Agent {
     if (this.branch.disposed) return;
     this.finalPpl = this.branch.perplexity;
     this.finalSamplingPpl = this.branch.samplingPerplexity;
+  }
+
+  /** The branch the pool samples from and writes on: a speculative agent's fork, else its own branch. */
+  get working(): Branch { return this.fork ?? this.branch; }
+
+  /** Whether a speculative agent's fork holds something not yet kept: anything written there since the last keep. */
+  get unkept(): boolean { return this.fork !== null && this.fork.position !== this.branch.position; }
+
+  /** A turn that has not stopped: its raw text so far, and the words in it. */
+  private _unfinished(): { text: string; said: string } {
+    return this._status === 'active'
+      ? { text: this._rawOutput, said: this._parsed?.content ?? '' }
+      : { text: '', said: '' };
+  }
+
+  /** A speculative agent's fork has just been kept: everything written so far is on its branch. */
+  markKept(): void {
+    this._kept = { records: this.records.length, ...this._unfinished() };
+  }
+
+  /**
+   * What the agent's BRANCH holds: its record so far, ending with the raw text of a turn that had not
+   * stopped, and that turn's words. For a speculative agent this is what was kept, which its record, written
+   * as the fork is written, may run ahead of.
+   */
+  held(): { records: AgentTurnRecord[]; said: string } {
+    const kept = this.fork ? this._kept : { records: this.records.length, ...this._unfinished() };
+    const records = this.records.slice(0, kept.records);
+    if (kept.text !== '') records.push({ kind: 'assistant', text: kept.text });
+    return { records, said: kept.said };
   }
 
   get position(): number { return this.branch.position; }

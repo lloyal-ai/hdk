@@ -1,0 +1,158 @@
+/**
+ * A pool's fast-forwards against a real model: work kept by fast-forward leaves the model where decoding the same
+ * exchange in place would have left it.
+ *
+ * One turn is written by a speculative agent and kept a few tokens at a time, and the spine is then
+ * fast-forwarded to it. The same turn is then decoded directly onto a second line: the same prompt, prefilled,
+ * and a reply sampled and committed on that line with nothing forked. Both sample greedily, so if a kept fork
+ * were anything but the state the line holds, the two would part: in the reply, in where they stand, in the
+ * next-token distribution, or in what a second turn forked from each goes on to say.
+ *
+ * SmolLM2, on the local native build:
+ *   LLOYAL_LOCAL=1 GGML_METAL_NO_RESIDENCY=1 npm run test:text -w packages/agents
+ */
+import { strict as assert } from 'node:assert';
+import { after, before, test } from 'node:test';
+import { resolve } from 'node:path';
+import { run, scoped, sleep, createChannel } from 'effection';
+import type { Channel } from 'effection';
+import { Branch, BranchStore } from '@lloyal-labs/sdk';
+import type { SessionContext } from '@lloyal-labs/sdk';
+import { createLocalContext, nativeRepo } from '../../sdk/test/local-native';
+import { useAgentPool } from '../src/agent-pool';
+import { priceSpawn } from '../src/execute';
+import { alive } from '../src/state';
+import { Ctx, Store, Events, Trace, Attachments, Ingress } from '../src/context';
+import { NullTraceWriter } from '../src/trace-writer';
+import type { AgentPolicy } from '../src/AgentPolicy';
+import type { Orchestrator } from '../src/orchestrators';
+import type { AgentEvent } from '../src/types';
+import { MemoryAttachmentStore } from './helpers/memory-store';
+import { rawIngress } from './helpers/raw-ingress';
+
+const SYSTEM = 'You are a helpful assistant. Answer in one short sentence.';
+const FIRST = 'Name the largest planet in the solar system.';
+const SECOND = 'And which planet is the smallest?';
+/** Tokens in a stretch: the agent waits to be kept each time it has written this many more. */
+const STRETCH = 4;
+const GREEDY = { temperature: 0 };
+
+let ctx: SessionContext;
+
+before(async () => {
+  ctx = await createLocalContext({
+    modelPath: process.env.LLAMA_TEST_MODEL ?? resolve(nativeRepo, 'models/SmolLM2-1.7B-Instruct-Q4_K_M.gguf'),
+    nCtx: 4096, nBatch: 256, nSeqMax: 8, nThreads: 4,
+  });
+});
+after(() => ctx?.dispose());
+
+/** The conversation's opening, as a spine carries it: the system turn alone, with no generation prompt. */
+const header = (): number[] => ctx.tokenizeSync(
+  ctx.formatChatSync(JSON.stringify([{ role: 'system', content: SYSTEM }]), { addGenerationPrompt: false, enableThinking: false }).prompt,
+  false,
+);
+
+/** What a spawn prefills for a user turn, from the pool's own pricing. */
+const suffixFor = (content: string): Promise<number[]> =>
+  run(function* () { return (yield* priceSpawn({ systemPrompt: '', content }, ctx, false)).suffixTokens; });
+
+/** Sample greedily on a branch to its stop token, committing each token where it stands. */
+async function write(branch: Branch): Promise<string> {
+  let text = '';
+  for (let n = 0; ; n++) {
+    assert.ok(n < 200, 'a one-sentence answer reaches its stop token');
+    const produced = branch.produceSync();
+    if (produced.isStop) return text;
+    await branch.commit(produced.token);
+    text += produced.text;
+  }
+}
+
+/** Words are the turn's answer; a stretch ends every `STRETCH` tokens. */
+const policy: AgentPolicy = {
+  onProduced: (_agent, parsed) => ({ type: 'free_text_return', content: parsed.content ?? '' }),
+  shouldWait: (agent) => agent.tokenCount % STRETCH === 0,
+  shouldExit: () => false,
+  onRecovery: () => ({ type: 'skip' }),
+};
+
+async function pool(spine: Branch, orchestrate: Orchestrator): Promise<void> {
+  await run(function* () {
+    yield* Ctx.set(ctx);
+    yield* Store.set(new BranchStore(ctx));
+    const events: Channel<AgentEvent, void> = createChannel();
+    yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
+    yield* Trace.set(new NullTraceWriter());
+    const content = new MemoryAttachmentStore();
+    yield* Attachments.set(content);
+    yield* Ingress.set(rawIngress(content));
+    yield* scoped(function* () {
+      const sub = yield* useAgentPool({ spine, orchestrate, toolsJson: '', tools: new Map(), policy, enableThinking: false });
+      let next = yield* sub.next();
+      while (!next.done) next = yield* sub.next();
+      assert.equal(next.value.failure, null, `the pool failed: ${next.value.failure?.message}`);
+    });
+  });
+}
+
+test('a turn kept by fast-forward leaves the spine where decoding it in place leaves a line', async () => {
+  // ── Kept: a speculative agent's turn, a stretch at a time, then the spine fast-forwarded to it. ──
+  const spine = Branch.create(ctx, 0, GREEDY);
+  await spine.prefill(header());
+  const kept: { prompt: string; reply: string; keeps: number; moved: number; position: number; logits: Float32Array; second: string } =
+    { prompt: '', reply: '', keeps: 0, moved: 0, position: 0, logits: new Float32Array(0), second: '' };
+  try {
+    await pool(spine, function* (p) {
+      const turn = yield* p.spawn({ content: FIRST, systemPrompt: '', speculative: true });
+      while (alive(turn)) {
+        if (turn.waiting) kept.keeps += (yield* p.keep(turn)) > 0 ? 1 : 0;
+        else yield* sleep(1);
+      }
+      yield* p.keep(turn);
+      kept.prompt = turn.prompt;
+      kept.reply = turn.rawOutput;
+      kept.moved = yield* p.fastForwardSpine(turn);
+      kept.position = p.spine.position;
+      kept.logits = p.spine.getLogits();
+      const next = yield* p.spawn({ content: SECOND, systemPrompt: '' });
+      yield* p.waitFor(next);
+      kept.second = next.rawOutput;
+    });
+  } finally {
+    spine.pruneSubtreeSync();
+  }
+  assert.equal(ctx._storeKvPressure().cellsUsed, 0, 'everything the kept arm decoded was given back');
+  assert.ok(kept.reply.trim().length > 0, 'the model answered');
+  assert.ok(kept.keeps >= 2, `the turn was kept in stretches (${kept.keeps} keeps)`);
+
+  // ── On the line: the same prompt prefilled and the reply written in place, nothing forked. ──
+  const line = Branch.create(ctx, 0, GREEDY);
+  try {
+    const opening = header();
+    await line.prefill(opening);
+    await line.prefill([...ctx.getTurnSeparator(), ...ctx.tokenizeSync(kept.prompt, false)]);
+    const reply = await write(line);
+    const logits = line.getLogits();
+
+    assert.equal(kept.reply, reply, 'the same reply, token for token');
+    assert.equal(kept.position, line.position, 'the spine stands where the line stands');
+    assert.equal(kept.moved, line.position - opening.length, 'and moved by exactly the turn');
+    let apart = 0;
+    for (let i = 0; i < logits.length; i++) apart = Math.max(apart, Math.abs(logits[i] - kept.logits[i]));
+    console.log(`reply: ${JSON.stringify(reply)}; ${kept.keeps} keeps; next-token logits apart by at most ${apart}`);
+    assert.equal(kept.logits.length, logits.length);
+    assert.ok(apart < 1e-3, `the next-token distribution is the same (apart by ${apart})`);
+
+    // A second turn forked from each says the same thing.
+    const fork = line.forkSync();
+    await fork.prefill(await suffixFor(SECOND));
+    const second = await write(fork);
+    console.log(`second turn: ${JSON.stringify(second)}`);
+    assert.ok(second.trim().length > 0, 'the model answered the second turn');
+    assert.equal(kept.second, second, 'a turn forked from the kept spine goes on as one forked from the line');
+  } finally {
+    line.pruneSubtreeSync();
+  }
+  assert.equal(ctx._storeKvPressure().cellsUsed, 0);
+});

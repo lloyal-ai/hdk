@@ -151,6 +151,33 @@ describe('a fork queued while the loop is held', () => {
   });
 });
 
+describe('a fork made for a speculative agent', () => {
+  it('is its branch and one fork of it: a halt of the pool before it enters the roster gives both back', async () => {
+    const { ctx, store, root, started, release } = await fixture();
+    let liveWhileHeld: number[] = [];
+    await run(function* () {
+      yield* contexts(ctx, store);
+      const task = yield* spawn(function* () {
+        const sub = yield* useAgentPool({
+          spine: root,
+          orchestrate: function* (pc: PoolContext) {
+            yield* pc.spawn({ content: 'a', systemPrompt: 'You are an agent.', seed: 0, speculative: true });
+          },
+          toolsJson: '', tools: new Map(), policy, maxTurns: 10,
+        });
+        for (;;) { const n = yield* sub.next(); if (n.done) return; }
+      });
+      yield* until(started.promise);   // its suffix holds the loop, on its fork
+      liveWhileHeld = live(ctx);
+      const halting = task.halt();
+      release.resolve();
+      yield* halting;
+    });
+    expect(liveWhileHeld, 'a speculative agent is forked as its branch and one fork of it').toHaveLength(3);   // the root, the branch, its fork
+    expect(live(ctx), 'a branch of a speculative agent that never entered the roster outlived the pool').toEqual([root.handle]);
+  });
+});
+
 describe('a pool that has closed', () => {
   it('refuses new work at once: the producer is stopped, and a spawn or extend after the partial close rejects with no fork made', async () => {
     // The exception path closes the subscription. Before this, the orchestrator

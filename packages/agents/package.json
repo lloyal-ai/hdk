@@ -31,7 +31,8 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "commonjs",
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "test:text": "tsx --tsconfig ../../tsconfig.base.json --test test/fast-forward-integration.ts"
   },
   "dependencies": {
     "@lloyal-labs/media": "^0.4.0",
