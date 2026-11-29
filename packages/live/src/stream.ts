@@ -225,8 +225,22 @@ export function* serveStream(
     yield* record.send(found);
   }
 
-  /** Ask for something to be spoken, in its participant's turn. */
+  /** The names the harness speaks as: its own voice's, from the start where it has one, and each name it has asked
+   *  to speak as, from that request on. */
+  const claimed = new Set<string>(speaking ? [AGENT] : []);
+
+  /** Whose a track's name is: the view's, for a track it sends; the app's, for a name it speaks as; or nobody's. */
+  const ownerOf = (name: string): 'view' | 'app' | undefined =>
+    sounds.has(name) ? 'view' : claimed.has(name) ? 'app' : undefined;
+
+  /** Why a participant may not be spoken as, or nothing: there is no voice, or the name is a track the view sends.
+   *  Asked of the view's requests and the harness's alike. */
+  const unspeakable = (participant: string): string | undefined =>
+    !speaking ? NO_VOICE : ownerOf(participant) === 'view' ? viewsOwn(participant) : undefined;
+
+  /** Ask for something to be spoken, in its participant's turn. The name is the app's from this request on. */
   const ask = (speak: Asked): Utterance => {
+    claimed.add(speak.participant);
     const utterance = utteranceOf(speak);
     unended.set(speak.requestId, utterance);
     asked.add(utterance);
@@ -252,11 +266,6 @@ export function* serveStream(
     }
   }
 
-  /** Why a participant may not be spoken as, or nothing: there is no voice, or the track is one the view sends.
-   *  Asked of the view's requests and the harness's alike. */
-  const unspeakable = (participant: string): string | undefined =>
-    !speaking ? NO_VOICE : sounds.has(participant) ? viewsOwn(participant) : undefined;
-
   /** Why a view's request to speak as `participant` is refused, the first that applies, or nothing. */
   const refusals: readonly ((command: Speak, participant: string) => string | undefined)[] = [
     (_command, participant) => unspeakable(participant),
@@ -275,10 +284,9 @@ export function* serveStream(
       unended.get(requestId)?.cancel();
     },
     *track({ track, participant, sampleRate }) {
-      if (sounds.has(track)) return;
-      // The names the harness speaks as are its own: its own voice's, whether or not it has spoken yet, and any
-      // it has spoken as on this stream. Its tracks are announced as it first speaks, so the rule is stated here.
-      if (tracks.has(track) || (speaking && track === AGENT)) throw new Error(appSpeaksOn(track));
+      const owner = ownerOf(track);
+      if (owner === 'view') return;
+      if (owner === 'app') throw new Error(appSpeaksOn(track));
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
       const sound = createChannel<Float32Array, void>();
