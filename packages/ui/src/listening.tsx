@@ -64,6 +64,9 @@ export interface Listening {
 
 type State = Pick<Listening, 'phase' | 'captions' | 'level' | 'muted' | 'error'>;
 
+/** Where a call leaves the listening when it hangs up. */
+type HungUp = Extract<ListeningPhase, 'idle' | 'error'>;
+
 const IDLE: State = { phase: 'idle', captions: [], level: 0, muted: false };
 
 /** The view's own track on its stream: the user's voice, named for whose it is as the agent's is. */
@@ -83,7 +86,7 @@ interface Call {
   /** Hang up: the microphone and the audio device go and the call's track ends, so the call is over once the
    *  harness has said the last of what was being said on it, or at once where it sent nothing. What was said
    *  stays. */
-  hangUp(to: 'idle' | 'error', error?: string): void;
+  hangUp(to: HungUp, error?: string): void;
   /** The call is over now: hung up if it was not, and its stream let go. */
   over(): void;
 }
@@ -131,7 +134,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
       leaveStream();
       leaveSound();
     }
-    function hangUp(to: 'idle' | 'error', error?: string): void {
+    function hangUp(to: HungUp, error?: string): void {
       if (phase !== 'live') return;
       phase = 'finishing';
       capture.abort();
