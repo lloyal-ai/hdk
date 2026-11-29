@@ -501,6 +501,8 @@ describe('scenario: a speculative agent', () => {
     expect(agent!.status).toBe('disposed');
     expect(run.result.agents[0]!.ppl).toBe(last);
     expect(run.result.agents[0]!.samplingPpl).toBe(last + 0.5);
+    // That fork had sampled the second stretch too; the spine took the first alone.
+    expect(ofType(run, 'spine:fastForward')[0]!.records).toEqual([{ kind: 'assistant', text: 't1t2' }]);
   }, 4000);
 
   it('keeps that perplexity when its branches are freed before the pool closes', async () => {
