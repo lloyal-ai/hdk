@@ -106,8 +106,6 @@ const agentDone = (agent: Agent, reason?: DropReason | null): Emission[] => [
   { bus: { type: 'agent:done', agentId: agent.id, ...(reason ? { reason } : {}) } },
 ];
 
-/** Branch metrics for the close record: the pre-prune harvest once the branch is gone. */
-
 export function project(t: Transition): Emission[] {
   switch (t.kind) {
     case 'drop': {

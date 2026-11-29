@@ -280,11 +280,9 @@ export class Executor {
         out.produced.push({ agent: a, token, text, isStop, parsed });
         continue;
       }
-      // The one verdict made here, after a sample, beside the stop token's parse above, and for the same reason:
-      // it is about the token just sampled, which no schedule can see. Everything else about an agent is decided
-      // by the schedule, which names the agents this is asked of (`waits`). A speculative agent whose policy says
-      // a stretch ends here leaves the token unwritten, a sample being an observation, and is not stepped again
-      // until its orchestrator has kept the stretch.
+      // A speculative agent whose policy says a stretch ends at this token leaves it unwritten, a sample being an
+      // observation, and is not stepped again until its orchestrator keeps the stretch. Like the stop token's
+      // parse above, it is about the token just sampled: the one thing decided here rather than in the schedule.
       if (waits.has(a) && a.unkept && d.policy.shouldWait?.(a, text)) {
         a.waiting = true;
         d.emit.trace({ kind: 'waited', agent: a, position: a.working.position });

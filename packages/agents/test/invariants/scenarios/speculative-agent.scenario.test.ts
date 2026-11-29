@@ -473,6 +473,36 @@ describe('scenario: a speculative agent', () => {
     expect(ofType(run, 'pool:close')[0]!.agents[0]!.ppl).toBe(fork);
   }, 4000);
 
+  it('keeps that perplexity when the spine takes its branch, though only what was kept goes with it', async () => {
+    let agent: Agent | null = null;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      // A stretch is kept, the next is written and never is, and then the spine takes the branch.
+      scripts: [{ tokens: [1, 2, END, 3, 4, END, 5, STOP], speculative: true }],
+      policy,
+      instrument: (c) => {
+        partialWords(c);
+        c._branchGetPerplexity = (handle) => handle;
+        c._branchGetSamplingPerplexity = (handle) => handle + 0.5;
+      },
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        while (!agent.waiting) yield* sleep(1);
+        yield* pool.keep(agent);
+        while (!agent.waiting) yield* sleep(1);
+        yield* pool.fastForwardSpine(agent);
+      },
+    });
+
+    // The fork it was sampling on when the spine took its branch: the last one made, after the keep.
+    const forks = ofType(run, 'branch:create').filter((e) => e.role === 'speculativeFork');
+    const last = forks[forks.length - 1]!.branchHandle;
+    expect(agent!.status).toBe('disposed');
+    expect(run.result.agents[0]!.ppl).toBe(last);
+    expect(run.result.agents[0]!.samplingPpl).toBe(last + 0.5);
+  }, 4000);
+
   it('keeps that perplexity when its branches are freed before the pool closes', async () => {
     const run = await runPool({
       nCtx: 4096,
