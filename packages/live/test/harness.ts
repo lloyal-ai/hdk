@@ -12,8 +12,8 @@ import type { LiveChannels } from '@lloyal-labs/binding/node';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup, Speech, SpeechEdge, Transcriber, TurnDetector } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
-import type { LiveFact } from '../src/stream';
 import type { LiveCommandsOptions } from '../src/commands';
+import type { LiveFact } from '../src/stream';
 
 export type Plan = readonly number[] | 'endless' | Error;
 
