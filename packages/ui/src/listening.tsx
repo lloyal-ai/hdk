@@ -76,32 +76,22 @@ interface Listener extends LiveFeature<State> {
   mute(muted: boolean): void;
 }
 
+/** One call, as the listening holds it. */
+interface Call {
+  /** Its microphone is still open. */
+  live(): boolean;
+  /** Hang up: the microphone and the audio device go and the call's track ends, so the call is over once the
+   *  harness has said the last of what was being said on it, or at once where it sent nothing. What was said
+   *  stays. */
+  hangUp(phase: 'idle' | 'error', error?: string): void;
+  /** The call is over now: hung up if it was not, and its stream let go. */
+  over(): void;
+}
+
 function listenerOver(live: LiveStreamHandle): Listener {
   const state = cell<State>(IDLE);
-  /** The capture in hand, by what ends it. */
-  let capturing: AbortController | undefined;
-  /** The harness's voice on the stream. */
-  const sound = liveSound();
-
-  /** The call's use of its stream, from the call's start until the harness has said the last of it. */
-  let leave: (() => void) | undefined;
-
-  /** The call lets its stream go. */
-  const letGo = (): void => {
-    leave?.();
-    leave = undefined;
-  };
-
-  /** The call is over: the microphone and the audio device go, and its track ends, so the stream is let go once the
-   *  harness has said the last of what was being said on it, or at once where the call sent nothing. What was said
-   *  stays. */
-  const end = (phase: 'idle' | 'error', error?: string): void => {
-    capturing?.abort();
-    capturing = undefined;
-    sound.close();
-    if (!live.end(USER.track)) letGo();
-    state.set({ captions: state.get().captions, level: 0, muted: false, phase, ...(error !== undefined ? { error } : {}) });
-  };
+  /** The call in hand, from its start until the next one starts or the last control leaves. */
+  let call: Call | undefined;
 
   /** A telling of what is being said takes the place of the last under its id. */
   const captioned = ({ id, track, text }: LiveHearing | LiveHeard, final: boolean): void => {
@@ -112,59 +102,90 @@ function listenerOver(live: LiveStreamHandle): Listener {
     state.set({ ...state.get(), captions: known ? captions.map((existing) => (existing.id === id ? caption : existing)) : [...captions, caption] });
   };
 
+  /** A call, from the gesture that started it: the microphone captured at the harness's rate and sent as the view's
+   *  track, the harness's voice heard on an audio device of its own, and what is said captioned. Whatever it is
+   *  told is about itself, so nothing it does needs to ask which call is in hand. */
+  function calling(workletUrl: string, sampleRate: number): Call {
+    const capture = new AbortController();
+    const sound = liveSound();
+    /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
+    let phase: 'live' | 'finishing' | 'gone' = 'live';
+
+    const leaveSound = live.use(sound.heard);
+    const leaveStream = live.use({
+      hearing: (event) => captioned(event, false),
+      heard: (event) => captioned(event, true),
+      // The harness has said the last of the call's track.
+      end: ({ track }) => { if (track === USER.track) over(); },
+      // The stream going from under an open microphone is something the person is told.
+      ended: (why) => {
+        hangUp('error', why ?? 'The live stream ended.');
+        release();
+      },
+    });
+
+    /** The call lets its stream go. */
+    function release(): void {
+      if (phase === 'gone') return;
+      phase = 'gone';
+      leaveStream();
+      leaveSound();
+    }
+    function hangUp(to: 'idle' | 'error', error?: string): void {
+      if (phase !== 'live') return;
+      phase = 'finishing';
+      capture.abort();
+      sound.close();
+      state.set({ captions: state.get().captions, level: 0, muted: false, phase: to, ...(error !== undefined ? { error } : {}) });
+      if (!live.end(USER.track)) release();
+    }
+    function over(): void {
+      hangUp('idle');
+      release();
+    }
+
+    // Taken in the gesture that started the call, which is where a browser lets an audio device start.
+    sound.open();
+    state.set({ phase: 'starting', captions: [], level: 0, muted: false });
+    /** Only a call whose microphone is open has anything to say of it. */
+    const whileLive = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (phase === 'live') act(...args); };
+    liveCapture({
+      workletUrl,
+      signal: capture.signal,
+      sampleRate,
+      onSound: whileLive((samples, level) => {
+        const { muted } = state.get();
+        live.sound({ ...USER, sampleRate }, muted ? new Float32Array(samples.length) : samples);
+        state.set({ ...state.get(), level: muted ? 0 : level });
+      }),
+      onLost: whileLive((error) => hangUp('error', error.message)),
+    }).then(
+      whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
+      whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
+    );
+    return { live: () => phase === 'live', hangUp, over };
+  }
+
   return {
     subscribe: state.subscribe,
     state: state.get,
     // The last control leaving takes the call with it, and nobody is left to see its last words.
     attach: whileUsed(() => () => {
-      end('idle');
-      letGo();
+      call?.over();
+      call = undefined;
       state.set(IDLE);
     }),
     start(workletUrl, sampleRate) {
-      if (capturing) return;
-      // A call still finishing the last one lets it go: this one is a stream of its own.
-      letGo();
-      const mine = new AbortController();
-      capturing = mine;
-      const leaveSound = live.use(sound.heard);
-      const leaveStream = live.use({
-        hearing: (event) => captioned(event, false),
-        heard: (event) => captioned(event, true),
-        // The harness has said the last of the call's track: the call is over.
-        end: ({ track }) => { if (track === USER.track && !capturing) letGo(); },
-        // The stream going from under an open microphone is something the person is told.
-        ended: (why) => {
-          if (capturing) end('error', why ?? 'The live stream ended.');
-          letGo();
-        },
-      });
-      leave = () => { leaveStream(); leaveSound(); };
-      // Taken in the gesture that started the call, which is where a browser lets an audio device start.
-      sound.open();
-      state.set({ phase: 'starting', captions: [], level: 0, muted: false });
-      /** Only the capture in hand says anything: one that was ended has nothing more to tell. */
-      const whileMine = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (capturing === mine) act(...args); };
-      liveCapture({
-        workletUrl,
-        signal: mine.signal,
-        sampleRate,
-        onSound: whileMine((samples, level) => {
-          const { muted } = state.get();
-          live.sound({ ...USER, sampleRate }, muted ? new Float32Array(samples.length) : samples);
-          state.set({ ...state.get(), level: muted ? 0 : level });
-        }),
-        onLost: whileMine((error) => end('error', error.message)),
-      }).then(
-        whileMine(() => state.set({ ...state.get(), phase: 'listening' })),
-        whileMine((error: unknown) => end('error', sentenceOf(error, 'The microphone could not be opened.'))),
-      );
+      if (call?.live()) return;
+      // A call still finishing is over: this one is a stream of its own.
+      call?.over();
+      call = calling(workletUrl, sampleRate);
     },
     stop() {
-      if (capturing) end('idle');
+      call?.hangUp('idle');
     },
     mute(muted) {
-      if (capturing) state.set({ ...state.get(), muted });
+      if (call?.live()) state.set({ ...state.get(), muted });
     },
   };
 }

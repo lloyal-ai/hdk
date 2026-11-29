@@ -179,6 +179,25 @@ describe('listening on a page', () => {
     expect(sound(streams[1]!)).toEqual(['track', 'audio 0+800']);
   });
 
+  it('an end of the call\'s track it never asked for ends the call whole: the microphone, the audio device and the stream', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => streams[0]!.say({ type: 'end', track: 'user' }));
+    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(devices[0]!.closed).toBe(true);
+    expect(streams[0]!.closed).toBe(true);
+    expect(control().getAttribute('data-phase')).toBe('idle');
+  });
+
+  it('when the last control leaves, the call goes with it: the microphone, the audio device and the stream', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    act(() => root.unmount());
+    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(devices[0]!.closed).toBe(true);
+    expect(streams[0]!.closed).toBe(true);
+  });
+
   it('a call that never sent a sound opens no stream to end', async () => {
     const { sent } = await calling();
     await press();

@@ -17,12 +17,10 @@ import { sentenceOf } from './sentence.js';
 
 export type LiveBridge = Bridge<LiveEvent, LiveCommand, object>;
 
-/** What the engine says of the stream itself as its last word, which its users hear as the stream's end. */
-type LastWord = 'closed';
-
 /** What a user of a stream does with each thing the engine sends on it, by kind, and with the stream ending under
- *  it: `ended` is told why when the stream could not be opened, or when the engine closed it and said why. */
-export type LiveHandlers = { [K in Exclude<LiveStreamEvent['type'], LastWord>]?: (event: Extract<LiveStreamEvent, { type: K }>) => void } & {
+ *  it: `ended` is told why when the stream could not be opened, or when the engine closed it and said why, which is
+ *  how the engine's last word, `closed`, reaches a user. */
+export type LiveHandlers = { [K in Exclude<LiveStreamEvent['type'], 'closed'>]?: (event: Extract<LiveStreamEvent, { type: K }>) => void } & {
   ended?(why?: string): void;
 };
 
