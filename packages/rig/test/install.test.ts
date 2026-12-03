@@ -51,6 +51,20 @@ describe('a runtime that needs something this machine does not have', () => {
     expect(resolveModel).not.toHaveBeenCalled();
   });
 
+  it('says which key chooses another runtime only where there is another to choose', async () => {
+    const env = { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' };
+    const failure = (model: unknown): Promise<string> =>
+      run(() => install({ projectRoot: '/proj', model: model as never, totalBytes: 16 * GB, env, report: () => {} }))
+        .then(() => 'installed', (err: Error) => err.message);
+    // Transcription has three runtimes, so the remedy names the key that picks another.
+    expect(await failure({ transcription: { runner: 'sherpa', path: '/parakeet.tar.gz' } }))
+      .toMatch(/no-addon.*or set model\.transcription\.runner to another runtime/);
+    // Speech has one, so there is no such key to offer.
+    const speech = await failure({ speech: { path: '/pocket.tar.gz' } });
+    expect(speech).toMatch(/no-addon/);
+    expect(speech).not.toMatch(/runner/);
+  });
+
   it('asks nothing of a runtime the project ships', async () => {
     const model = { llm: { id: 'qwen3.5-4b' }, transcription: { path: '/asr.gguf', projector: { path: '/p.gguf' } } } as never;
     await run(() => install({ projectRoot: '/proj', model, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) }));
@@ -75,6 +89,39 @@ describe('a `.cact` model plans like any other', () => {
       .find(s => s.role === 'transcription');
     expect(step?.refused).toMatch(/whistle.*is a \.cact archive.*opens GGUF/s);
     expect(step?.refused).toMatch(/model\.transcription\.runner/);
+  });
+});
+
+describe('a bundle model plans like any other', () => {
+  it('a speech model named by catalog id plans as one bundle in its own slot, with nothing paired to it', () => {
+    const steps = planInstall({ speech: { id: 'pocket-tts-int8' } } as never, { lenient: true });
+    const step = steps.find(s => s.role === 'speech');
+    expect(step?.refused).toBeUndefined();
+    expect(step?.slot).toBe('models/speech/pocket-tts-int8.tar.gz');
+    expect(slotOf('speech', 'pocket-tts-int8')).toBe(step?.slot);
+    // Its voice and its licence are inside the bundle, so the plan asks for one file.
+    expect(steps.filter(s => s.role?.startsWith('speech'))).toHaveLength(1);
+  });
+});
+
+describe('a runtime that listens live pairs the detector of speech with its model', () => {
+  const stepsOf = (transcription: Record<string, unknown>) =>
+    planInstall({ transcription } as never, { lenient: true }).filter(s => s.role?.startsWith('transcription')).map(s => [s.role, s.spec, s.slot]);
+
+  it('the sherpa runtime fetches the catalog\'s detector as a bundle in a slot of its own, whatever model transcribes', () => {
+    expect(stepsOf({ runner: 'sherpa', id: 'parakeet-tdt-0.6b-v2-int8' })).toEqual([
+      ['transcription', { id: 'parakeet-tdt-0.6b-v2-int8' }, 'models/transcription/parakeet-tdt-0.6b-v2-int8.tar.gz'],
+      ['transcription.detector', { id: 'silero-vad' }, 'models/transcription.detector/silero-vad.tar.gz'],
+    ]);
+  });
+
+  it('a block may name its own detector, by id or by a file of its own', () => {
+    expect(stepsOf({ runner: 'sherpa', id: 'parakeet-tdt-0.6b-v2-int8', detector: { path: './my-detector.tar.gz' } })[1])
+      .toEqual(['transcription.detector', { path: './my-detector.tar.gz' }, './my-detector.tar.gz']);
+  });
+
+  it('a runtime that does not listen live fetches none', () => {
+    expect(stepsOf({ runner: 'cactus', path: '/w.cact' }).map(([role]) => role)).toEqual(['transcription']);
   });
 });
 

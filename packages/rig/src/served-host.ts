@@ -22,6 +22,11 @@
  * socket nobody reads. `@lloyal-labs/relay`, the other implementation of this
  * seam, has always closed on its child's exit.
  *
+ * **A live stream has a socket of its own.** A view opens one per stream, at a path naming its session and the
+ * stream; the driver hands the session that stream's channel over it. Nobody to take it, because the session is
+ * unknown, has ended or offers nothing live, and the socket is closed. The session closing the channel closes the
+ * socket, and a session that ends takes the sockets of its open streams with it.
+ *
  * @category Runtime
  */
 import { randomUUID } from 'node:crypto';
@@ -29,10 +34,10 @@ import { resource } from 'effection';
 import type { Operation, Signal } from 'effection';
 import { createModelRuntimeHost } from '@lloyal-labs/host';
 import type { Materialised, ServedHarness, SessionState } from '@lloyal-labs/host';
-import { wss } from '@lloyal-labs/binding/node';
-import type { WsServerSocket } from '@lloyal-labs/binding/node';
-import { createBus } from '@lloyal-labs/binding';
-import type { EventBus } from '@lloyal-labs/binding';
+import { liveSocketChannel, wss } from '@lloyal-labs/binding/node';
+import type { LiveChannels, WsServerSocket } from '@lloyal-labs/binding/node';
+import { createBus, readLiveSocketPath } from '@lloyal-labs/binding';
+import type { EngineChannel, EventBus } from '@lloyal-labs/binding';
 import type { SessionContext } from '@lloyal-labs/sdk';
 import { bufferedCommandSignal } from './buffered-command-signal';
 
@@ -46,12 +51,61 @@ export function createServedChannels<E, C>(): ServedChannels<E, C> {
   return { uiChannel: createBus<E>(), commands: bufferedCommandSignal<C>() };
 }
 
+/** What one Session's harness runs over, beyond its context: its channels, and where its live streams are handed
+ *  theirs. */
+export interface ServedSession<E, C> extends ServedChannels<E, C> {
+  live: LiveChannels;
+}
+
+/** A session's live streams, as the host hands them over. */
+interface StreamHandOver {
+  /** What the session is given: where its streams' channels arrive. */
+  live: LiveChannels;
+  /** Give a stream's channel to whoever in the session is listening for them. A channel nobody takes is closed. */
+  hand(stream: string, channel: EngineChannel): void;
+  /** Close every channel handed over that is still open: the session has ended. */
+  end(): void;
+}
+
+function streamHandOver(): StreamHandOver {
+  const listeners = new Set<(stream: string, channel: EngineChannel) => void>();
+  const open = new Set<EngineChannel>();
+  return {
+    live: {
+      onChannel(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    hand(stream, channel) {
+      if (listeners.size === 0) return channel.close();
+      open.add(channel);
+      channel.onClose(() => open.delete(channel));
+      for (const listener of [...listeners]) listener(stream, channel);
+    },
+    end() {
+      for (const channel of [...open]) channel.close();
+    },
+  };
+}
+
+/** One Session as the driver keeps it, from its connection until it ends. */
+interface Served<E, C> {
+  /** What its harness runs over. The host's materialise claims it, once. */
+  session: ServedSession<E, C>;
+  claimed: boolean;
+  streams: StreamHandOver;
+  /** Why its harness threw, kept for the host's log. */
+  reason?: string;
+}
+
+
 export interface ServedHostDriverOpts<E, C> {
   maxNativeSessions: number;
   /** Build the per-session context over the resident model. */
   buildContext: () => Promise<SessionContext>;
   /** Run one Session's harness over its substrate — the app's `harness`, under the runner the boot builds. */
-  run: (m: Materialised<SessionContext> & ServedChannels<E, C>, sessionId: string) => Operation<void>;
+  run: (m: Materialised<SessionContext> & ServedSession<E, C>, sessionId: string) => Operation<void>;
   /** Where a session's fate is written. Default: the console. */
   log?: (line: string) => void;
 }
@@ -66,8 +120,10 @@ export interface ServedHostDriverOpts<E, C> {
 export type OwnedConnection = WsServerSocket & { close(): void };
 
 export interface ServedHostDriver {
-  /** Bind one `ws` connection to a fresh Session. Call from `server.on("connection")`. */
-  serveConnection(socket: OwnedConnection): void;
+  /** Serve one `ws` connection. Call from `server.on("connection")` with the request's URL. A connection is a
+   *  fresh Session, unless its path names a live stream a Session opened: then it is that stream's socket, handed
+   *  to that Session as the stream's channel, and closed when nobody takes it. */
+  serveConnection(socket: OwnedConnection, url?: string): void;
   /** Live-session occupancy (the host ledger). */
   readonly occupancy: number;
 }
@@ -79,30 +135,38 @@ export interface ServedHostDriver {
 export function createServedHostDriver<E, C>(opts: ServedHostDriverOpts<E, C>): Operation<ServedHostDriver> {
   const log = opts.log ?? ((line: string) => console.error(line));
   return resource(function* (provide) {
-    // Channels a connection stashes BEFORE admission; `materialise` CLAIMS them (returns them AND removes the
-    // entry) so the socket, bound at connect time, and the harness share one bus/command pair.
-    const pending = new Map<string, ServedChannels<E, C>>();
-    const reasons = new Map<string, string>();
+    // A connection's Session is kept here BEFORE admission; `materialise` CLAIMS its channels, once, so the socket,
+    // bound at connect time, and the harness share one bus/command pair.
+    const sessions = new Map<string, Served<E, C>>();
+    /** The Session is over: nothing more is kept for it, and the streams it was handed are closed. */
+    const forget = (sessionId: string): void => {
+      const ended = sessions.get(sessionId);
+      sessions.delete(sessionId);
+      ended?.streams.end();
+    };
 
     const served: ServedHarness<SessionContext> = {
       async materialise(sessionId: string): Promise<Materialised<SessionContext>> {
-        const ch = pending.get(sessionId);
-        if (!ch) throw new Error(`serve: no channels for session ${sessionId}`);
-        pending.delete(sessionId);
+        const kept = sessions.get(sessionId);
+        if (!kept || kept.claimed) throw new Error(`serve: no channels for session ${sessionId}`);
+        kept.claimed = true;
         const context = await opts.buildContext();
-        return {
+        const session: Materialised<SessionContext> & Pick<ServedSession<E, C>, 'live'> = {
           context,
-          uiChannel: ch.uiChannel as EventBus<unknown>,
-          commands: ch.commands as Signal<unknown, void>,
+          uiChannel: kept.session.uiChannel as EventBus<unknown>,
+          commands: kept.session.commands as Signal<unknown, void>,
+          live: kept.session.live,
           dispose: () => context.dispose(),
         };
+        return session;
       },
       *run(m, sessionId) {
         // The host swallows a harness that throws (`died`); the reason is kept here so the session's log says why.
         try {
-          yield* opts.run(m as Materialised<SessionContext> & ServedChannels<E, C>, sessionId);
+          yield* opts.run(m as Materialised<SessionContext> & ServedSession<E, C>, sessionId);
         } catch (err) {
-          reasons.set(sessionId, err instanceof Error ? (err.stack ?? err.message) : String(err));
+          const kept = sessions.get(sessionId);
+          if (kept) kept.reason = err instanceof Error ? (err.stack ?? err.message) : String(err);
           throw err;
         }
       },
@@ -110,16 +174,15 @@ export function createServedHostDriver<E, C>(opts: ServedHostDriverOpts<E, C>): 
 
     const host = yield* createModelRuntimeHost<SessionContext>({ served, maxNativeSessions: opts.maxNativeSessions });
 
-    function serveConnection(socket: OwnedConnection): void {
+    function serveSession(socket: OwnedConnection): void {
       const sessionId = randomUUID();
-      // An unhandled 'error' on a Node socket throws and would take the whole process down.
-      (socket as unknown as { on?: (event: 'error', cb: () => void) => void }).on?.('error', () => {});
       try {
-        const channels = createServedChannels<E, C>();
-        pending.set(sessionId, channels);
+        const streams = streamHandOver();
+        const session: ServedSession<E, C> = { ...createServedChannels<E, C>(), live: streams.live };
+        sessions.set(sessionId, { session, claimed: false, streams });
         const postSession = wss<E, C>(socket, {
-          uiChannel: channels.uiChannel,
-          dispatch: (c) => channels.commands.send(c),
+          uiChannel: session.uiChannel,
+          dispatch: (c) => session.commands.send(c),
           bootstrap: [],
           sessionId,
         });
@@ -131,11 +194,10 @@ export function createServedHostDriver<E, C>(opts: ServedHostDriverOpts<E, C>): 
           onState: (s: SessionState) => {
             postSession(s);
             if (s.phase === 'died') {
-              log(`[serve] session ${sessionId} died: ${reasons.get(sessionId) ?? 'the context could not be built'}`);
+              log(`[serve] session ${sessionId} died: ${sessions.get(sessionId)?.reason ?? 'the context could not be built'}`);
             }
             if (s.phase === 'reaped' || s.phase === 'died') {
-              pending.delete(sessionId);
-              reasons.delete(sessionId);
+              forget(sessionId);
               // The session is over, so the connection it was for is over: the owner closes it.
               // AFTER the phase went out, never before — `wss()` stops routing on close, and a client
               // left to infer this from a silent disconnect cannot tell a session that ended from a
@@ -146,11 +208,29 @@ export function createServedHostDriver<E, C>(opts: ServedHostDriverOpts<E, C>): 
         });
       } catch (err) {
         // Contain a synchronous setup failure to THIS connection.
-        pending.delete(sessionId);
+        forget(sessionId);
         host.release(sessionId).catch(() => {});
         socket.close();
         log(`[serve] connection setup failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`);
       }
+    }
+
+    function serveStream(socket: OwnedConnection, sessionId: string, stream: string): void {
+      const kept = sessions.get(sessionId);
+      if (!kept) {
+        try { socket.close(); } catch { /* the socket died first; nothing left to close */ }
+        return;
+      }
+      // The channel owns the socket from here, so it is through the channel that the stream's socket is closed.
+      kept.streams.hand(stream, liveSocketChannel(socket));
+    }
+
+    function serveConnection(socket: OwnedConnection, url?: string): void {
+      // An unhandled 'error' on a Node socket throws and would take the whole process down.
+      (socket as unknown as { on?: (event: 'error', cb: () => void) => void }).on?.('error', () => {});
+      const live = readLiveSocketPath(url);
+      if (live) serveStream(socket, live.session, live.stream);
+      else serveSession(socket);
     }
 
     yield* provide({

@@ -65,6 +65,7 @@
   },
   "peerDependencies": {
     "@lloyal-labs/lloyal.node": "^4.2.0",
+    "onnxruntime-node": "^1.31.1",
     "sherpa-onnx-node": "^2.0.3"
   },
   "files": [
@@ -76,6 +77,9 @@
     "@types/ws": "^8.18.1"
   },
   "peerDependenciesMeta": {
+    "onnxruntime-node": {
+      "optional": true
+    },
     "sherpa-onnx-node": {
       "optional": true
     }

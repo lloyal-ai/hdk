@@ -1,4 +1,5 @@
 import type { ToolHistoryEntry } from './Agent';
+import type { AgentTurnRecord } from './replay';
 import type { Attachment } from '@lloyal-labs/media';
 
 /**
@@ -82,7 +83,9 @@ export type TraceEvent =
       branchHandle: number;
       parentHandle: number | null;
       position: number;
-      role: 'root' | 'spine' | 'agentFork';
+      /** `speculativeFork`: the fork a speculative agent works on, one at its
+       *  seat and one after each keep; `parentHandle` is the agent's own branch. */
+      role: 'root' | 'spine' | 'agentFork' | 'speculativeFork';
     }
   | TraceEventBase & {
       type: 'branch:prefill';
@@ -138,6 +141,19 @@ export type TraceEvent =
       attachments?: readonly Attachment[];
     }
   | TraceEventBase & { type: 'branch:prune'; branchHandle: number; position: number }
+  /** A speculative agent's work was kept: its branch was fast-forwarded to
+   *  the fork it had been working on, which is gone without a prune, and the
+   *  agent goes on working on a new one. No cells moved. */
+  | TraceEventBase & {
+      type: 'branch:fastForward';
+      agentId: number;
+      /** The agent's branch, which took the fork's place. */
+      branchHandle: number;
+      /** The fork that was kept. */
+      childHandle: number;
+      positionBefore: number;
+      positionAfter: number;
+    }
 
   // ── Agent pool events ───────────────────────
   | TraceEventBase & {
@@ -208,6 +224,12 @@ export type TraceEvent =
        *  declared. Absent for budget/pressure nudges. */
       guard?: string;
     }
+
+  /** A speculative agent reached the end of a stretch (its policy's
+   *  `shouldWait`): the token it had sampled was left unwritten, and it is
+   *  not stepped again until the stretch is kept. `position` is where its
+   *  fork stands. */
+  | TraceEventBase & { type: 'pool:agentWait'; agentId: number; position: number }
 
   // ── Recovery diagnostics ────────────────────
   // Emitted by the recovery path so silent failures become visible in the
@@ -351,6 +373,36 @@ export type TraceEvent =
       type: 'spine:refused';
       userContent: string;
       tokens: number;
+    }
+
+  // ── Spine fast-forward ───────────────────────
+  // Emitted by PoolContext.fastForwardSpine when the spine keeps an agent's
+  // branch: the agent is over and what its branch held is the spine's, with
+  // nothing decoded again. Like `spine:extend` it carries what the spine took,
+  // so the spine can be rebuilt without cross-referencing other events: the
+  // agent's own prompt as it was formatted, then every delta its branch held
+  // after it, in order, the text of a turn that had not stopped included.
+  | TraceEventBase & {
+      type: 'spine:fastForward';
+      /** The agent whose branch the spine took; its id is that branch's handle. */
+      agentId: number;
+      positionBefore: number;
+      positionAfter: number;
+      prompt: string;
+      /** How the agent's deltas were formatted, which a rebuild must repeat. */
+      enableThinking: boolean;
+      records: readonly AgentTurnRecord[];
+    }
+  // The spine did not take the branch, and nothing changed. `pruned`: the
+  // branch is gone, or a prune has been asked for (a return where the pool
+  // prunes on return, a drop, a failure, a cancel). `recovering`: the agent was
+  // dropped and is writing its recovery report. `retained`: other work still
+  // forks from the branch, a live child or a spawn waiting for a seat.
+  // `spine_moved`: the spine has decoded since the agent forked from it.
+  | TraceEventBase & {
+      type: 'spine:fastForwardRefused';
+      agentId: number;
+      reason: 'pruned' | 'recovering' | 'retained' | 'spine_moved';
     }
 
   // ── Tool events ─────────────────────────────

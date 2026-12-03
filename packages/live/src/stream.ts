@@ -1,0 +1,391 @@
+/**
+ * One live stream, served on its own channel for as long as the view holds the other end.
+ *
+ * Every participant the harness speaks as has a track of its own, named for it and announced before its first
+ * samples. Every frame says where on its track it sits as a count of samples, and an utterance ends by saying the
+ * range it took. One participant's utterances are spoken one at a time in the order they were asked for, so its
+ * track has one count; two participants sound at once. The silence an utterance asks for after its words is
+ * samples like any other, inside the range it took.
+ *
+ * An utterance has exactly one ending, said once it is over: `spoken`, `cancelled` or `error`. One that is
+ * cancelled while being spoken ends only when the speech service has let go of it, so nothing of it follows.
+ *
+ * The view is a participant too. A track it announces is a stream of its sound, in order with none missing, which
+ * every listener that hears at its rate is subscribed to. What a listener finds is said to the view. When the view
+ * ends a track of its own, its listeners finish with what they heard, and then the stream says the track has
+ * ended.
+ *
+ * The harness holds the stream as well. It is handed each stream that opens, for as long as it is open: its
+ * address, its tracks, its record of what was heard and what was spoken, a way to speak on it and a way to end it.
+ *
+ * @category Live
+ */
+import { randomUUID } from 'node:crypto';
+import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
+import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
+import { isLiveStreamCommand } from '@lloyal-labs/binding';
+import type { EngineChannel, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
+import type { Attachment } from '@lloyal-labs/media';
+import type { Speech } from '@lloyal-labs/rig';
+import type { Listener } from './listening';
+import { reason } from './reason';
+
+/** The participant a harness speaks as when it names none: its own voice, on a track of the same name. */
+const AGENT = 'agent';
+
+/** Why nothing is spoken on a track the view sends. */
+const viewsOwn = (participant: string): string => `"${participant}" is a track of the view's, and nothing is spoken on it.`;
+/** Why a view's track cannot take a name the harness speaks as. */
+const appsOwn = (track: string): string => `"${track}" is a track this app speaks on, and a view's track cannot take its name.`;
+
+const NO_VOICE = 'This app does not speak.';
+
+/** What a stream speaks with, and what its view may ask of that. */
+export interface StreamSpeech {
+  speech: Speech;
+  /** Whether a view may give an utterance a voice of its own. */
+  voice: boolean;
+}
+
+/** Something on a stream's record: each track as it joins, by either end, and as it ends; what was heard on a
+ *  track as it was said and once it was; what a participant the harness speaks as said, and when it was hushed; and
+ *  how far the view has sounded each of the app's tracks. Each is what one end sent the other, so the record and the
+ *  stream say one thing. */
+export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed;
+
+/** What a participant the harness speaks as said. */
+type Spoken = Extract<LiveFact, { type: 'spoken' }>;
+
+/** The record's facts that the engine says to the view: every one but the view's own word on how far it has played. */
+type Said = Extract<LiveFact, LiveStreamEvent>;
+
+/** A live stream, as the harness holds it for as long as it is open. */
+export interface LiveStream {
+  /** Its address. */
+  readonly address: string;
+  /** Whether it was opened to be kept when it closes. */
+  readonly retained: boolean;
+  /** The tracks on it so far, by name, in the order they were announced. Each has whose it is, its rate, and when
+   *  it started by the engine's clock in milliseconds: a position on a track is a count from that moment at that
+   *  rate, which is what places two tracks beside each other. */
+  readonly tracks: ReadonlyMap<string, LiveTrack & { readonly startedAt: number }>;
+  /** Its record as it happens. Held for the harness until it takes it, so reading it late loses nothing and holds
+   *  up nothing. */
+  readonly facts: Subscription<LiveFact, void>;
+  /** Speak as a participant, on its track, after whatever it is already to say: the harness's own voice, `agent`,
+   *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
+   *  was said and where; ending the operation before then stops the utterance. */
+  speak(text: string, options?: { participant?: string; voice?: Attachment; pauseAfterMs?: number }): Operation<Spoken>;
+  /** Hush a participant the harness speaks as, its own voice unless `participant` names another: everything it was
+   *  saying or was to say is stopped, and once nothing more of it will be sent, the view is told to drop what of
+   *  its track it has not sounded. Returns then. A participant that has never spoken has nothing to hush. */
+  hush(participant?: string): Operation<void>;
+  /** End the stream. With a reason, the view is told it. */
+  close(reason?: string): void;
+}
+
+/** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
+ *  the harness does on a stream it holds. */
+export interface StreamServing {
+  speaking: StreamSpeech | undefined;
+  listeners: readonly Listener[];
+  join: ((stream: LiveStream) => Operation<void>) | undefined;
+}
+
+/** One of the view's tracks: how many of its samples have arrived, and its sound, which its listeners hear. */
+interface ViewTrack {
+  samples: number;
+  readonly sound: Channel<Float32Array, void>;
+  /** Each listener hearing it, for as long as it does. */
+  readonly listening: readonly Task<void>[];
+  /** The view has ended it: nothing more of it is taken, and its end is said once. */
+  ended: boolean;
+}
+
+type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
+
+/** How an utterance ended. */
+type Ending = { spoken: Spoken } | { cancelled: true } | { failed: unknown };
+
+/** Something asked to be spoken, from the asking to its ending: who says it, and in which voice when it is not
+ *  the speech service's own. */
+interface Utterance {
+  readonly requestId: string;
+  readonly text: string;
+  readonly participant: string;
+  readonly voice?: Attachment;
+  readonly pauseAfterMs: number;
+  readonly cancelled: boolean;
+  readonly whenCancelled: Operation<void>;
+  /** Its ending, for whoever asked and waits for it. */
+  readonly whenEnded: Operation<Ending>;
+  cancel(): void;
+  end(ending: Ending): void;
+}
+
+/** What is asked to be spoken, by the view or the harness. */
+type Asked = Pick<Utterance, 'requestId' | 'text' | 'participant' | 'voice'> & { readonly pauseAfterMs?: number };
+
+function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: Asked): Utterance {
+  const cancelling = withResolvers<void>();
+  const ending = withResolvers<Ending>();
+  let cancelled = false;
+  return {
+    requestId,
+    text,
+    participant,
+    ...(voice ? { voice } : {}),
+    pauseAfterMs,
+    get cancelled() { return cancelled; },
+    whenCancelled: cancelling.operation,
+    whenEnded: ending.operation,
+    cancel() {
+      cancelled = true;
+      cancelling.resolve();
+    },
+    end: ending.resolve,
+  };
+}
+
+/** Speak each utterance of one participant in the order it was asked for, on one count of its track's samples.
+ *  What is spoken goes on the stream's record. */
+function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, report: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
+  let position = 0;
+  const sound = (pcm: Float32Array): void => {
+    say({ type: 'audio', track, startSample: position, pcm });
+    position += pcm.length;
+  };
+  function* voiced({ text, voice }: Utterance): Operation<void> {
+    for (const pcm of yield* each(speech.speak(text, voice))) {
+      sound(pcm);
+      yield* each.next();
+    }
+  }
+  /** The silence an utterance asked for after its words. One that was cancelled is over where it stopped. */
+  const rest = ({ cancelled, pauseAfterMs }: Utterance): void => {
+    const samples = cancelled ? 0 : Math.round((pauseAfterMs * speech.sampleRate) / 1000);
+    if (samples > 0) sound(new Float32Array(samples));
+  };
+  for (;;) {
+    const { value: utterance } = yield* asked.next();
+    const { requestId, text } = utterance;
+    const startSample = position;
+    try {
+      // The race ends a cancelled utterance only once the speech service has let go of it.
+      if (!utterance.cancelled) yield* race([utterance.whenCancelled, voiced(utterance)]);
+      rest(utterance);
+      if (utterance.cancelled) {
+        say({ type: 'cancelled', requestId });
+        utterance.end({ cancelled: true });
+      } else {
+        const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
+        yield* report(spoken);
+        utterance.end({ spoken });
+      }
+    } catch (error) {
+      say({ type: 'error', requestId, message: reason(error) });
+      utterance.end({ failed: error });
+    } finally {
+      ended(utterance);
+    }
+  }
+}
+
+/**
+ * A stream's channel, heard from the moment it arrived.
+ *
+ * A view may speak the instant it holds its end, which is before the stream's task has taken the channel up. So
+ * what it sends is kept from arrival, in the order it was sent, and the keeping ends when the view's end goes.
+ */
+export interface StreamChannel {
+  readonly channel: EngineChannel;
+  readonly inbox: Queue<unknown, void>;
+}
+
+/** Start hearing a channel. Called as the channel arrives, in the same turn. */
+export function heardFrom(channel: EngineChannel): StreamChannel {
+  const inbox = createQueue<unknown, void>();
+  channel.onMessage((message) => inbox.add(message));
+  channel.onClose(() => inbox.close());
+  return { channel, inbox };
+}
+
+/** Serve a stream on its channel. Returns when the view's end of the channel has gone. `about` is what whoever
+ *  opened the stream knows of it and the harness is to hold: its address, whether it is kept, how it is ended. */
+export function* serveStream(
+  { channel, inbox }: StreamChannel,
+  { speaking, listeners, join }: StreamServing,
+  about: Pick<LiveStream, 'address' | 'retained' | 'close'>,
+): Operation<void> {
+  const say = (event: LiveStreamEvent): void => channel.send(event);
+  const asked = createQueue<Utterance, never>();
+  /** Every utterance asked for whose ending has not been said. */
+  const unended = new Map<string, Utterance>();
+  /** Every track on the stream, and the sound of those the view has announced. */
+  const tracks = new Map<string, LiveTrack & { readonly startedAt: number }>();
+  const sounds = new Map<string, ViewTrack>();
+  /** Every rate something here hears at. */
+  const rates = [...new Set(listeners.map((listener) => listener.sampleRate))];
+  /** The stream's record, for the harness that holds it. With nobody reading, nothing is kept. */
+  const record = createChannel<LiveFact, void>();
+
+  /** A track is on the stream from when it is announced. */
+  const announced = (track: LiveTrack): void => { tracks.set(track.track, { ...track, startedAt: Date.now() }); };
+
+  /** What the engine has to say of the stream is said to the view and goes on the record, so the two say one thing:
+   *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
+  function* report(fact: Said): Operation<void> {
+    say(fact);
+    yield* record.send(fact);
+  }
+
+  /** The names the harness speaks as: its own voice's, from the start where it has one, and each name it has asked
+   *  to speak as, from that request on. */
+  const claimed = new Set<string>(speaking ? [AGENT] : []);
+
+  /** Whose a track's name is: the view's, for a track it sends; the app's, for a name it speaks as; or nobody's. */
+  const ownerOf = (name: string): 'view' | 'app' | undefined =>
+    sounds.has(name) ? 'view' : claimed.has(name) ? 'app' : undefined;
+
+  /** Whether a track is one the app speaks on, and is on the stream: the app has said something on it. */
+  const appSpokeOn = (name: string): boolean => ownerOf(name) === 'app' && tracks.has(name);
+
+  /** Why a participant may not be spoken as, or nothing: there is no voice, or the name is a track the view sends.
+   *  Asked of the view's requests and the harness's alike. */
+  const unspeakable = (participant: string): string | undefined =>
+    !speaking ? NO_VOICE : ownerOf(participant) === 'view' ? viewsOwn(participant) : undefined;
+
+  /** Ask for something to be spoken, in its participant's turn. The name is the app's from this request on. */
+  const ask = (speak: Asked): Utterance => {
+    claimed.add(speak.participant);
+    const utterance = utteranceOf(speak);
+    unended.set(speak.requestId, utterance);
+    asked.add(utterance);
+    return utterance;
+  };
+
+  /** Each participant the harness speaks as, in its own turn beside every other, from its first utterance. */
+  function* voices(speech: Speech): Operation<void> {
+    const turns = new Map<string, Queue<Utterance, never>>();
+    /** A participant's first utterance: its track is announced, and its turn begins. */
+    function* opened(participant: string): Operation<Queue<Utterance, never>> {
+      const turn = createQueue<Utterance, never>();
+      turns.set(participant, turn);
+      const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
+      announced(track);
+      yield* report(track);
+      yield* spawn(() => speakInTurn(speech, participant, turn, say, report, (ended) => unended.delete(ended.requestId)));
+      return turn;
+    }
+    for (;;) {
+      const { value: utterance } = yield* asked.next();
+      (turns.get(utterance.participant) ?? (yield* opened(utterance.participant))).add(utterance);
+    }
+  }
+
+  /** Why a view's request to speak as `participant` is refused, the first that applies, or nothing. */
+  const refusals: readonly ((command: Speak, participant: string) => string | undefined)[] = [
+    (_command, participant) => unspeakable(participant),
+    ({ voice }) => (voice !== undefined && !speaking?.voice ? 'This app speaks in its own voice.' : undefined),
+    ({ requestId }) => (unended.has(requestId) ? 'That request is already being spoken.' : undefined),
+  ];
+  /** What the stream does with each thing a view may send. One that throws ends the stream with its sentence. */
+  const commands: { [K in LiveStreamCommand['type']]: (command: Extract<LiveStreamCommand, { type: K }>) => Operation<void> } = {
+    *speak(command) {
+      const { requestId, text, participant = AGENT, pauseAfterMs } = command;
+      const refused = refusals.map((refusal) => refusal(command, participant)).find((why) => why !== undefined);
+      if (refused !== undefined) return say({ type: 'error', requestId, message: refused });
+      ask({ requestId, text, participant, pauseAfterMs });
+    },
+    *cancel({ requestId }) {
+      unended.get(requestId)?.cancel();
+    },
+    *track({ track, participant, sampleRate }) {
+      const owner = ownerOf(track);
+      if (owner === 'view') return;
+      if (owner === 'app') throw new Error(appsOwn(track));
+      const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
+      if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
+      const sound = createChannel<Float32Array, void>();
+      // Each listener is subscribed before it starts, so it hears the track from its first sample.
+      const listening: Task<void>[] = [];
+      for (const listener of hearing) {
+        const heard = yield* sound;
+        listening.push(yield* spawn(() => listener.listen(track, heard, report)));
+      }
+      const joined: LiveTrack = { type: 'track', track, participant, sampleRate };
+      announced(joined);
+      sounds.set(track, { samples: 0, sound, listening, ended: false });
+      // On the record and not said back: the view sent it.
+      yield* record.send(joined);
+    },
+    *played(played) {
+      // Of the app's own tracks only: how far a view has played its own sound is nobody's business here.
+      if (appSpokeOn(played.track)) yield* record.send(played);
+    },
+    *end({ track }) {
+      const heard = sounds.get(track);
+      if (!heard || heard.ended) return;
+      heard.ended = true;
+      yield* heard.sound.close();
+      // Its end is said once every listener has finished with what it heard, without holding up what the view
+      // sends meanwhile.
+      yield* spawn(function* () {
+        for (const listener of heard.listening) yield* listener;
+        const end: LiveTrackEnd = { type: 'end', track };
+        yield* report(end);
+      });
+    },
+    *audio({ track, startSample, pcm }) {
+      const heard = sounds.get(track);
+      if (!heard || heard.ended) return;
+      // A listener counts a track's samples as it takes them, so its positions are the view's only while the
+      // track's sound is sent on in order with none missing.
+      if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);
+      heard.samples += pcm.length;
+      yield* heard.sound.send(pcm);
+    },
+  };
+  /** Act on what the view sends, until its end of the channel goes. */
+  function* fromView(): Operation<void> {
+    for (const message of yield* each(inbox)) {
+      if (isLiveStreamCommand(message)) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
+      yield* each.next();
+    }
+  }
+  const stream: Omit<LiveStream, 'facts'> = {
+    ...about,
+    tracks,
+    *speak(text, { participant = AGENT, voice, pauseAfterMs } = {}) {
+      const refused = unspeakable(participant);
+      if (refused !== undefined) throw new Error(refused);
+      const utterance = ask({ requestId: randomUUID(), text, participant, voice, pauseAfterMs });
+      let ending: Ending | undefined;
+      try {
+        ending = yield* utterance.whenEnded;
+      } finally {
+        // Whoever asked has gone before it ended: nobody is left to say it to.
+        if (!ending) utterance.cancel();
+      }
+      if ('spoken' in ending) return ending.spoken;
+      throw 'failed' in ending ? ending.failed : new Error('What was being said was stopped.');
+    },
+    *hush(participant = AGENT) {
+      if (!appSpokeOn(participant)) return;
+      const saying = [...unended.values()].filter((utterance) => utterance.participant === participant);
+      for (const utterance of saying) utterance.cancel();
+      for (const utterance of saying) yield* utterance.whenEnded;
+      yield* report({ type: 'hushed', track: participant });
+    },
+  };
+
+  if (join) {
+    // The harness's reading of the record starts before the harness does, so it misses nothing.
+    const facts = yield* record;
+    yield* spawn(() => join({ ...stream, facts }));
+  }
+  yield* race([
+    fromView(),
+    ...(speaking ? [voices(speaking.speech)] : []),
+  ]);
+}

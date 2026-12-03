@@ -45,8 +45,8 @@ export interface ProvisionOpts {
 /** The artifact each resolved service binds from: the model file in its slot. */
 export type ServiceArtifacts = Partial<Record<Exclude<ModelRole, 'llm'>, string>>;
 
-/** Each independently verified file a service needs, including a companion projector when declared. `select`
- *  answers nothing for a projector the model chosen does not have. */
+/** Each independently verified file a service needs, including its runtime's companion when one is declared.
+ *  `select` answers nothing for a companion the model chosen does not have. */
 export interface ServiceRequirement {
   role: Exclude<ModelRole, 'llm'>;
   name: string;
@@ -61,12 +61,11 @@ export function serviceRequirements<K extends Service>(name: K, model: ModelFami
   const primary: ServiceRequirement = { role: name, name: row.name, format, select: family => specOf(name, family) };
   // The runtime a block chooses decides whether a companion file exists at all: the Cactus engine decodes its
   // own archive, so a block naming it asks for one file, not two.
-  const projector = runtimeOf(name, selectedBlock(name, model)).projector;
-  return projector ? [primary, {
-    role: projector.role, name: projector.name,
-    // The companion's archive is asked the same way, so the rule that a companion is GGUF lives only in `archiveFor`.
-    format: archiveFor(model, projector.role),
-    select: family => projector.select(selectedBlock(name, family)),
+  const companion = runtimeOf(name, selectedBlock(name, model)).companion;
+  return companion ? [primary, {
+    role: companion.role, name: companion.name,
+    format: companion.archive,
+    select: family => companion.select(selectedBlock(name, family)),
   }] : [primary];
 }
 
@@ -97,16 +96,22 @@ export function specOf(name: Service, model: ModelFamily): ModelSpec {
 }
 
 /** What the configured services need from this machine that it may not have — a runtime nobody supplied. One
- *  answer per service, from the runtime its block chooses; the machine step is the only place that asks. */
+ *  answer per service, from the runtime its block chooses; the machine step is the only place that asks. A service
+ *  another runtime could serve is told which key chooses one: a runtime says what it needs and never knows what
+ *  else is in its row. */
 export function machineNeeds(model: ModelFamily, env: NodeJS.ProcessEnv): string[] {
-  return configuredServices(model)
-    .map(name => runtimeOf(name, selectedBlock(name, model)).needs?.({ env }))
-    .filter((why): why is string => why !== undefined);
+  return configuredServices(model).flatMap((name) => {
+    const why = runtimeOf(name, selectedBlock(name, model)).needs?.({ env });
+    if (why === undefined) return [];
+    const alternatives = Object.keys(providers[name].runtimes).length > 1;
+    return [alternatives ? `${why}; or set model.${name}.runner to another runtime` : why];
+  });
 }
 
-/** Which archive a role opens: what the runtime its service's block chooses declares, and GGUF for a companion
- *  file, which no runtime has ever varied. The walk asks this, so it never names an engine. */
-export function archiveFor(model: ModelFamily, role: ModelRole): ArchiveFormat {
+/** Which archive a service's model is: what the runtime its block chooses declares. The reasoning model is GGUF. A
+ *  companion's archive is its runtime's to say, and {@link runtimeOf} answers it. The walk asks this, so it never
+ *  names an engine. */
+export function archiveFor(model: ModelFamily, role: Service | 'llm'): ArchiveFormat {
   const named = SERVICES.find(service => service === role);
   return named === undefined ? 'gguf' : runtimeOf(named, selectedBlock(named, model)).archive;
 }
@@ -171,7 +176,7 @@ function* bindRow<K extends Service>(bound: Partial<ServiceMap>, name: K, artifa
   const block = selectedBlock(name, model);
   const runtime = runtimeOf(name, block);
   bound[name] = runtime.bind
-    ? yield* runtime.bind(artifact, block, runtime.projector ? artifacts[runtime.projector.role] : undefined, env)
+    ? yield* runtime.bind(artifact, block, runtime.companion ? artifacts[runtime.companion.role] : undefined, env)
     : ({ artifact } as ServiceMap[K]);
 }
 

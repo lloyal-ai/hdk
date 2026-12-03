@@ -22,7 +22,7 @@ import { CapturingTraceWriter } from '../helpers/capturing-trace';
 
 const STOP = 999;
 
-export type NativeOp = 'prefill' | 'commit' | 'sample' | 'prefillMultimodal' | 'cellsMultimodal';
+export type NativeOp = 'prefill' | 'commit' | 'sample' | 'prefillMultimodal' | 'cellsMultimodal' | 'fastForward';
 
 export interface NativeCall {
   seq: number;
@@ -57,7 +57,10 @@ export interface PoolRun {
 export type GrammarEvent =
   | { seq: number; kind: 'attach'; handle: number; lazy: boolean }
   | { seq: number; kind: 'order'; handle: number; sampleFirst: boolean }
-  | { seq: number; kind: 'sample'; handle: number };
+  | { seq: number; kind: 'sample'; handle: number }
+  /** A branch took its grammar, with its order and parser position, from another: a fork from its parent, or a
+   *  parent from the child it was fast-forwarded to. */
+  | { seq: number; kind: 'inherit'; handle: number; from: number };
 
 /**
  * MockSessionContext wrapper that records every native entry point
@@ -164,6 +167,18 @@ export class InstrumentedMockSessionContext extends MockSessionContext {
     }, () => tokens.length);
   }
 
+  /** A fast-forward is synchronous, and the kernel requires that no native work be in flight while it runs:
+   *  recorded as a call of no length, so the overlap and pause checks read it against the decodes around it. */
+  override _branchFastForward(parentHandle: number, childHandle: number): void {
+    this.noteGrammar({ kind: 'inherit', handle: parentHandle, from: childHandle });
+    const at = performance.now();
+    this.nativeCalls.push({
+      seq: this._seq++, op: 'fastForward', tStart: at, tEnd: at,
+      branchCount: 2, handles: [parentHandle, childHandle], tokenCount: 0,
+    });
+    super._branchFastForward(parentHandle, childHandle);
+  }
+
   /** Handles of every branch not yet disposed — what a fork leak looks like. */
   liveHandles(): number[] {
     return [...this._branches].filter(([, b]) => !b.disposed).map(([h]) => h);
@@ -175,7 +190,7 @@ export class InstrumentedMockSessionContext extends MockSessionContext {
   }
 }
 
-function createInstrumentedMockSdk(opts: { nCtx?: number; cellsUsed?: number }) {
+function createInstrumentedMockSdk(opts: { nCtx?: number; cellsUsed?: number; nSeqMax?: number }) {
   const ctx = new InstrumentedMockSessionContext(opts);
   const store = new BranchStore(ctx);
   const root = Branch.create(ctx, 0);
@@ -196,11 +211,19 @@ export interface AgentScript {
   partialToolCall?: { name: string; arguments: string; id?: string };
   /** If set, parseChatOutput returns this content (free-text path). */
   content?: string;
+  /**
+   * The script of a speculative agent, which samples on a fork of its branch and gets a new one each time its
+   * work is kept. Those forks continue this script where the last left off; without the mark a fork of the
+   * agent's branch is taken for another agent forked from it, and given the next script.
+   */
+  speculative?: boolean;
 }
 
 export interface PoolSpec {
   nCtx?: number;
   cellsUsed?: number;
+  /** Sequences the context has, the root's included; unbudgeted when absent. */
+  nSeqMax?: number;
   /** Per-fork token script, indexed by fork order (0 = first forked agent). */
   scripts: AgentScript[];
   policy: AgentPolicy;
@@ -300,15 +323,33 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
   const { ctx, store, root } = createInstrumentedMockSdk({
     nCtx: spec.nCtx,
     cellsUsed: spec.cellsUsed,
+    nSeqMax: spec.nSeqMax,
   });
   // Wire scripted _branchSample: index by forkCount, advance per sample.
   let forkCount = 0;
   const branchForkIndex = new Map<number, number>();
   const branchSampleCount = new Map<number, number>();
 
+  // A speculative agent samples on a fork of its branch, and that fork is replaced each time its work is kept.
+  // Such a fork is the same scripted model going on, so it reads its agent's script and counts: `scripted` maps
+  // it to the agent's branch. It is told from another agent forked from that branch by there being no live
+  // fork of that kind already, which is how the pool makes them: one at a time, the next as the last is kept.
+  const scripted = new Map<number, number>();
+  const speculativeForkOf = new Map<number, number>();
+  const scriptOf = (handle: number): number => scripted.get(handle) ?? handle;
+
   const origFork = ctx._branchFork.bind(ctx);
   ctx._branchFork = (parentHandle: number): number => {
     const handle = origFork(parentHandle);
+    ctx.noteGrammar({ kind: 'inherit', handle, from: parentHandle });
+    const parentIndex = branchForkIndex.get(parentHandle);
+    const live = speculativeForkOf.get(parentHandle);
+    if (parentIndex !== undefined && spec.scripts[parentIndex]?.speculative
+        && (live === undefined || !ctx._branchIsActive(live))) {
+      scripted.set(handle, parentHandle);
+      speculativeForkOf.set(parentHandle, handle);
+      return handle;
+    }
     branchForkIndex.set(handle, forkCount++);
     branchSampleCount.set(handle, 0);
     return handle;
@@ -325,8 +366,9 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
   let lastSampledHandle = 0;
   const turnText = new Map<number, string>();
   const lastTurnText = new Map<number, string>();
-  ctx._branchSample = (handle: number): number => {
-    ctx.noteGrammar({ kind: 'sample', handle });
+  ctx._branchSample = (sampled: number): number => {
+    ctx.noteGrammar({ kind: 'sample', handle: sampled });
+    const handle = scriptOf(sampled);
     lastSampledHandle = handle;
     const fi = branchForkIndex.get(handle) ?? -1;
     const script = fi >= 0 ? spec.scripts[fi] : undefined;

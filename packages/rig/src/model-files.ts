@@ -31,12 +31,36 @@ import { z } from 'zod';
 import { extract as untar } from 'tar-stream';
 import { isStop, stopped } from './stops';
 import { stage } from './partials';
+import type { ModelRole } from './models';
+
+/** What a bundle may serve: a service, or the file a service's runtime pairs with its model. */
+type Served = Exclude<ModelRole, 'llm'>;
+
+/**
+ * What each family is: the service it serves and the files it is made of. The reader of `family`, and the reason a
+ * bundle must say which it is. A transducer without a joiner and a whisper with one are both wrong, and saying so
+ * here is better than an engine failing to load a directory that looked complete. A speech bundle carries the voice
+ * it speaks in and the licence that voice and its weights are shared under, so neither is fetched or lost apart
+ * from the model. What a family serves is a service, or the file a service's runtime pairs with its model.
+ */
+const FAMILIES = {
+  transducer: { serves: 'transcription', files: ['encoder', 'decoder', 'joiner', 'tokens', 'bpeVocab'] },
+  whisper: { serves: 'transcription', files: ['encoder', 'decoder', 'tokens'] },
+  pocket: { serves: 'speech', files: ['lmFlow', 'lmMain', 'encoder', 'decoder', 'textConditioner', 'vocabJson', 'tokenScoresJson', 'voice', 'licence'] },
+  silero: { serves: 'transcription.detector', files: ['model', 'licence'] },
+  'smart-turn': { serves: 'transcription-turn-detection', files: ['model', 'licence'] },
+} as const satisfies Record<string, { serves: Served; files: readonly string[] }>;
+
+/** A family a bundle may say it is. */
+export type Family = keyof typeof FAMILIES;
+/** The families that serve one thing: what its reader states a configuration for. */
+export type FamilyServing<S extends Served> = { [F in Family]: (typeof FAMILIES)[F]['serves'] extends S ? F : never }[Family];
 
 /** What an archive says about itself. */
 const ManifestSchema = z.object({
   version: z.literal(1),
   /** What the bundle is, and therefore which files it must hold. */
-  family: z.enum(['transducer', 'whisper']),
+  family: z.enum(Object.keys(FAMILIES) as [Family, ...Family[]]),
   /** Role → file name inside the archive. Only these are extracted. */
   files: z.record(z.string().min(1), z.string().min(1)),
 });
@@ -45,19 +69,9 @@ export type Manifest = z.infer<typeof ManifestSchema>;
 /** Written beside the files, so a materialised directory says what it is without being unpacked again. */
 const MANIFEST_FILE = 'manifest.json';
 
-/**
- * What each family is made of: the reader of `family`, and the reason a bundle must say which it is. A transducer
- * without a joiner and a whisper with one are both wrong, and saying so here is better than an engine failing to load
- * a directory that looked complete.
- */
-const FAMILY_FILES: Record<Manifest['family'], readonly string[]> = {
-  transducer: ['encoder', 'decoder', 'joiner', 'tokens', 'bpeVocab'],
-  whisper: ['encoder', 'decoder', 'tokens'],
-};
-
 /** Whether a manifest names everything its family is made of, and nothing it invents. */
 function checkFamily(manifest: Manifest): void {
-  const required = FAMILY_FILES[manifest.family];
+  const required: readonly string[] = FAMILIES[manifest.family].files;
   const missing = required.filter(role => manifest.files[role] === undefined);
   const extra = Object.keys(manifest.files).filter(role => !required.includes(role));
   if (missing.length > 0) throw new Error(`a ${manifest.family} bundle is missing: ${missing.join(', ')}`);
@@ -135,9 +149,15 @@ function seenMarker(dir: string): string | null {
   }
 }
 
-/** What a materialised directory claims to be, or nothing when it is not one. A provider asks this to learn which
- *  flags its engine takes and which files it must hand over. */
-export function readManifest(dir: string): Manifest | null {
+/** A role's file in a materialised bundle, as an absolute path. {@link readManifest} has already refused a bundle
+ *  that lacks a role its family requires, so there is nothing left to check here. */
+export function at(dir: string, files: Manifest['files'], role: string): string {
+  return join(dir, files[role]!);
+}
+
+/** What a materialised directory claims to be, or nothing when it is not one. A provider asks this, naming what
+ *  the bundle must serve, to learn which flags its engine takes and which files it must hand over. */
+export function readManifest<S extends Served>(dir: string, service: S): (Manifest & { family: FamilyServing<S> }) | null {
   let text: string;
   try {
     text = readFileSync(resolve(dir, MANIFEST_FILE), 'utf8');
@@ -148,7 +168,10 @@ export function readManifest(dir: string): Manifest | null {
   // family check says what it is missing — so a reader can trust what it is handed.
   const manifest = ManifestSchema.parse(JSON.parse(text));
   checkFamily(manifest);
-  return manifest;
+  // A bundle of another service's family is whole and still not this provider's to load.
+  const serves: Served = FAMILIES[manifest.family].serves;
+  if (serves !== service) throw new Error(`a ${manifest.family} bundle serves ${serves}, not ${service}`);
+  return manifest as Manifest & { family: FamilyServing<S> };
 }
 
 /**

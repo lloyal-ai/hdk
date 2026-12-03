@@ -24,6 +24,8 @@ import type { ReactElement, ReactNode } from 'react';
 import { connectProjection, availabilityOf } from '@lloyal-labs/binding';
 import type { Availability, Bridge, Frame, Projection, SessionState, WireStatus } from '@lloyal-labs/binding';
 import { Installer } from './installer.js';
+import { cell, perBridge } from './per-bridge.js';
+import type { Cell } from './per-bridge.js';
 import type { InstallerStep } from './installer.js';
 
 export interface Harness<E, C, S extends object> {
@@ -36,16 +38,11 @@ export interface Harness<E, C, S extends object> {
 const HarnessContext = createContext<Harness<unknown, unknown, object> | null>(null);
 
 /** One projection per bridge, for the life of the page: a React remount under the same bridge reattaches. */
-const projections = new WeakMap<object, Projection<unknown>>();
+const projections = perBridge((bridge: object, connect: () => Projection<object>): Projection<object> => connect());
 
 /** The one projection over a bridge — the provider's, shared with a consumer outside React (a history adapter). */
 export function projectionFor<E, C, S extends object>(bridge: Bridge<E, C, S>, initialState: S, reduce: (state: S, ev: E) => S): Projection<S> {
-  let projection = projections.get(bridge) as Projection<S> | undefined;
-  if (!projection) {
-    projection = connectProjection(bridge, initialState, reduce);
-    projections.set(bridge, projection);
-  }
-  return projection;
+  return projections(bridge, () => connectProjection(bridge, initialState, reduce)) as Projection<S>;
 }
 
 /**
@@ -168,37 +165,14 @@ export function useSend<C>(): (command: C) => void {
   return bridge.send;
 }
 
-interface WireStore {
-  subscribe: (notify: () => void) => () => void;
-  getSnapshot: () => WireStatus;
-}
-
-/** One status per bridge, for the life of the page. React reads `getSnapshot`
- *  during render, so the status it reads must outlive the render that reads it:
- *  the bridge is told once, here, and every renderer of it shares that one
+/** One status per bridge, for the life of the page. React reads it during render, so the status it reads must
+ *  outlive the render that reads it: the bridge is told once, here, and every renderer of it shares that one
  *  answer. A bridge without `onStatus` (in-process) never leaves 'connected'. */
-const statuses = new WeakMap<object, WireStore>();
-
-function statusFor(bridge: Bridge<unknown, unknown, unknown>): WireStore {
-  let store = statuses.get(bridge);
-  if (!store) {
-    let status: WireStatus = 'connected';
-    const listeners = new Set<() => void>();
-    bridge.onStatus?.((next) => {
-      status = next;
-      for (const notify of listeners) notify();
-    });
-    store = {
-      subscribe(notify) {
-        listeners.add(notify);
-        return () => { listeners.delete(notify); };
-      },
-      getSnapshot: () => status,
-    };
-    statuses.set(bridge, store);
-  }
-  return store;
-}
+const statusFor = perBridge((bridge: Bridge<unknown, unknown, unknown>): Cell<WireStatus> => {
+  const status = cell<WireStatus>('connected');
+  bridge.onStatus?.(status.set);
+  return status;
+});
 
 /** The status a server render reads: no wire has been asked yet. */
 const connected = (): WireStatus => 'connected';
@@ -207,51 +181,24 @@ const connected = (): WireStatus => 'connected';
 export function useConnection(): WireStatus {
   const { bridge } = useHarness();
   const wire = statusFor(bridge);
-  return useSyncExternalStore(wire.subscribe, wire.getSnapshot, connected);
-}
-
-interface AvailabilityStore {
-  subscribe: (notify: () => void) => () => void;
-  getSnapshot: () => Availability;
+  return useSyncExternalStore(wire.subscribe, wire.get, connected);
 }
 
 /** One derivation per bridge, for the life of the page — the same reason the status has one. */
-const availabilities = new WeakMap<object, AvailabilityStore>();
-
-function availabilityFor(bridge: Bridge<unknown, unknown, unknown>): AvailabilityStore {
-  let store = availabilities.get(bridge);
-  if (!store) {
-    // A bridge with no droppable link is up, and one with no session plane has a single implicit
-    // session that is live: nothing queues it and nothing reaps it, so "waiting" and "ended" are not
-    // states it can be in. This is the ONE place a placement difference is stated; the derivation
-    // itself knows no placements.
-    let wire: WireStatus = 'connected';
-    let session: SessionState | null = bridge.onSession ? null : { phase: 'live' };
-    let value: Availability;
-    const listeners = new Set<() => void>();
-    const settle = (): void => {
-      const next = availabilityOf(session, wire);
-      if (next === value) return;
-      value = next;
-      for (const notify of listeners) notify();
-    };
-    // The wire through the one status store, so a bridge is asked once however many hooks read it.
-    const status = statusFor(bridge);
-    wire = status.getSnapshot();
-    value = availabilityOf(session, wire);
-    status.subscribe(() => { wire = status.getSnapshot(); settle(); });
-    bridge.onSession?.((next) => { session = next; settle(); });
-    store = {
-      subscribe(notify) {
-        listeners.add(notify);
-        return () => { listeners.delete(notify); };
-      },
-      getSnapshot: () => value,
-    };
-    availabilities.set(bridge, store);
-  }
-  return store;
-}
+const availabilityFor = perBridge((bridge: Bridge<unknown, unknown, unknown>): Cell<Availability> => {
+  // A bridge with no droppable link is up, and one with no session plane has a single implicit
+  // session that is `ready`: nothing queues it and nothing reaps it, so "waiting" and "ended" are not
+  // states it can be in. This is the ONE place a placement difference is stated; the derivation
+  // itself knows no placements.
+  let session: SessionState | null = bridge.onSession ? null : { phase: 'ready' };
+  // The wire through the one status store, so a bridge is asked once however many hooks read it.
+  const wire = statusFor(bridge);
+  const availability = cell(availabilityOf(session, wire.get()));
+  const settle = (): void => availability.set(availabilityOf(session, wire.get()));
+  wire.subscribe(settle);
+  bridge.onSession?.((next) => { session = next; settle(); });
+  return availability;
+});
 
 /** What a server render reads: nothing has been asked of either plane yet. */
 const starting = (): Availability => 'connecting';
@@ -267,7 +214,7 @@ const starting = (): Availability => 'connecting';
 export function useAvailability(): Availability {
   const { bridge } = useHarness();
   const store = availabilityFor(bridge);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, starting);
+  return useSyncExternalStore(store.subscribe, store.get, starting);
 }
 
 /**
@@ -328,7 +275,7 @@ export function subscribeInstall(bridge: Pick<Bridge<unknown, unknown, unknown>,
   // Per life: a frame has been taken (an answer never overrides it); the engine answered that it holds no frame;
   // and whether this life is over. A null answer is an engine that has not DECIDED yet — every install ends
   // with a frame, the empty list when it acquires nothing — so the steps stay unknown until one arrives. No
-  // session phase can stand in: a placement announces its binding `live` before the install runs. Only a life
+  // session phase can stand in: a placement announces its binding `ready` before the install runs. Only a life
   // that has ended without deciding has nothing more to say, and shows the app and its own recovery.
   let pushed = false;
   let answeredNothing = false;

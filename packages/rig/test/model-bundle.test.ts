@@ -136,6 +136,40 @@ describe('a model that is several files', () => {
       .rejects.toThrow(/a transducer bundle is missing: joiner/);
   });
 
+  it('a speech bundle carries the voice it speaks in and its licence as named files, and is refused without them', async () => {
+    const root = project();
+    const model = {
+      lmFlow: 'lm_flow.onnx', lmMain: 'lm_main.onnx', encoder: 'encoder.onnx', decoder: 'decoder.onnx',
+      textConditioner: 'text_conditioner.onnx', vocabJson: 'vocab.json', tokenScoresJson: 'token_scores.json',
+    };
+    const files = Object.values(model).map(name => [name, name.toUpperCase()] as const);
+    const whole = bundle(root, 'pocket', [
+      ['manifest.json', manifest({ ...model, voice: 'voice.wav', licence: 'LICENSE' }, 'pocket')],
+      ...files, ['voice.wav', 'A VOICE'], ['LICENSE', 'CC BY 4.0'],
+    ]);
+    const dir = await resolveModel({ projectRoot: root, role: 'speech', spec: spec(whole), format: 'bundle' });
+    expect(readFileSync(join(dir, 'voice.wav'), 'utf8')).toBe('A VOICE');
+    expect(readFileSync(join(dir, 'LICENSE'), 'utf8')).toBe('CC BY 4.0');
+
+    const voiceless = bundle(root, 'voiceless', [['manifest.json', manifest(model, 'pocket')], ...files]);
+    await expect(resolveModel({ projectRoot: root, role: 'speech', spec: spec(voiceless), format: 'bundle' }))
+      .rejects.toThrow(/a pocket bundle is missing: voice, licence/);
+  });
+
+  it('a turn detection bundle carries its model and the licence it is shared under', async () => {
+    const root = project();
+    const whole = bundle(root, 'smart-turn', [
+      ['manifest.json', manifest({ model: 'smart-turn.onnx', licence: 'LICENSE' }, 'smart-turn')],
+      ['smart-turn.onnx', 'WEIGHTS'], ['LICENSE', 'BSD 2-Clause'],
+    ]);
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription-turn-detection', spec: spec(whole), format: 'bundle' });
+    expect(readFileSync(join(dir, 'LICENSE'), 'utf8')).toBe('BSD 2-Clause');
+
+    const unlicensed = bundle(root, 'unlicensed', [['manifest.json', manifest({ model: 'smart-turn.onnx' }, 'smart-turn')], ['smart-turn.onnx', 'WEIGHTS']]);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription-turn-detection', spec: spec(unlicensed), format: 'bundle' }))
+      .rejects.toThrow(/a smart-turn bundle is missing: licence/);
+  });
+
   it('refuses an entry that would escape the directory it is extracted into', async () => {
     const root = project();
     const archive = rawBundle(root, 'escape', [

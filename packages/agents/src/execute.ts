@@ -1,4 +1,4 @@
-import { call, ensure, spawn, scoped } from 'effection';
+import { call, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
@@ -18,15 +18,16 @@ import type { Emitter, Transition, SettleBatch } from './emit';
 import { ContextPressure } from './pressure';
 import { prepareBatch } from './prepare-content';
 import { runReplay, LineageLost } from './replay';
-import { failSettled } from './apply';
+import { failSettled, endInProse } from './apply';
+import { FastForwardRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest,
-  classifyRc, prunable, reclaimable, owedParents } from './state';
+  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal,
+  classifyRc, prunable, reclaimable, owedParents, alive, dependents, leases } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -143,19 +144,49 @@ export function forkSpawn(req: SpawnRequest, clock: () => number): Agent {
       : `the original's parent has moved (forked at ${req.replay.forkHead}, now at ${parent.position})`);
   }
   const branch = parent.forkSync();
-  if (task.seed != null) {
-    try { branch.reseedSampler(task.seed); } catch (e) { branch.pruneSync(); throw e; }
+  let fork: Branch | null = null;
+  try {
+    if (task.seed != null) branch.reseedSampler(task.seed);
+    // A speculative agent's fork is made now, before anything is decoded for it: its suffix lands on the fork
+    // with everything after it, so its branch is written only by fast-forward from the start.
+    if (task.speculative) fork = branch.forkSync();
+  } catch (e) {
+    branch.pruneSync();
+    throw e;
   }
-  return new Agent({
+  const agent = new Agent({
     id: branch.handle, parentId: parent.handle, branch, parent: req.caller,
-    task: task.content, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null, clock,
+    task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null, clock,
   });
+  agent.fork = fork;
+  return agent;
+}
+
+/** Free a speculative agent's fork, the one child of its branch that is its own. `emit` records the prune. */
+function releaseFork(a: Agent, emit?: Emitter): void {
+  if (a.fork && !a.fork.disposed) {
+    emit?.trace({ kind: 'pruned', agent: a, position: a.fork.position, fork: a.fork.handle });
+    a.fork.pruneSync();
+  }
+  a.fork = null;
+}
+
+/**
+ * Free an agent's branches: its speculative fork first, since a branch with a child is not pruned. The ONE
+ * place an agent's branches are pruned, whatever asked for it; `emit` records each prune of a branch that
+ * entered the roster. The spine taking an agent's branch frees its fork the same way.
+ */
+function release(a: Agent, emit?: Emitter): void {
+  releaseFork(a, emit);
+  if (a.branch.disposed) return;
+  emit?.trace({ kind: 'pruned', agent: a, position: a.branch.position });
+  a.branch.pruneSync();
 }
 
 /** Give back a fork that never entered the roster: its lease with it. */
 export function discardFork(forged: Set<Agent>, agent: Agent): void {
   forged.delete(agent);
-  if (!agent.branch.disposed) agent.branch.pruneSync();
+  release(agent);
   agent.dispose();
 }
 
@@ -216,10 +247,7 @@ export class Executor {
     const d = this.d;
 
     // 0. Halts — a cancelled agent's in-flight tool is aborted.
-    for (const a of S.halts) {
-      const t = d.inflight.get(a.id);
-      if (t) yield* t.halt();
-    }
+    for (const a of S.halts) yield* this.halt(a);
     if (S.hold) return out;
 
     // 1. Admitted prefills: the token rail, the media rail, follow-ups, re-activation.
@@ -238,11 +266,13 @@ export class Executor {
     //    tick, after the scheduler has had its say on them.
     void admitted; void born;
     const set = new Set<Agent>(S.decode);
+    const waits = new Set<Agent>(S.waits);
     const entries: [Branch, number][] = [];
     const batch: Agent[] = [];
     for (const a of d.agents) {
       if (!set.has(a) || a.status !== 'active') continue;
-      const { token, text, isStop } = a.branch.produceSync();
+      a.waiting = false;
+      const { token, text, isStop } = a.working.produceSync();
       if (isStop) {
         // The strict parse belongs to the sample: it reads the parser state the
         // sample left behind, before any sibling samples.
@@ -250,11 +280,19 @@ export class Executor {
         out.produced.push({ agent: a, token, text, isStop, parsed });
         continue;
       }
-      entries.push([a.branch, token]);
+      // A speculative agent whose policy says a stretch ends at this token leaves it unwritten, a sample being an
+      // observation, and is not stepped again until its orchestrator keeps the stretch. Like the stop token's
+      // parse above, it is about the token just sampled: the one thing decided here rather than in the schedule.
+      if (waits.has(a) && a.unkept && d.policy.shouldWait?.(a, text)) {
+        a.waiting = true;
+        d.emit.trace({ kind: 'waited', agent: a, position: a.working.position });
+        continue;
+      }
+      entries.push([a.working, token]);
       batch.push(a);
       if (d.trace) {
-        const entropy = a.branch.modelEntropy();
-        const surprisal = a.branch.modelSurprisal(token);
+        const entropy = a.working.modelEntropy();
+        const surprisal = a.working.modelSurprisal(token);
         a.accumulateTokenWithTrace(text, entropy, surprisal);
         this.observe(a);
         yield* d.emit.emit({ kind: 'produced', agent: a, text, entropy, surprisal });
@@ -281,6 +319,14 @@ export class Executor {
     return out;
   }
 
+  /** Abort an agent's in-flight fan-out tool. Its in-flight mark goes with the halt: a child halted before its
+   *  body has run has no cleanup of its own to clear it. */
+  private *halt(a: Agent): Operation<void> {
+    const t = this.d.inflight.get(a.id);
+    if (t) yield* t.halt();
+    this.d.inflight.delete(a.id);
+  }
+
   /** Prefill the admitted items; book and re-activate what was admitted. */
   private *settle(items: PrefillItem[], out: Outputs): Operation<Agent[]> {
     const d = this.d;
@@ -299,7 +345,10 @@ export class Executor {
     /** Success-only bookkeeping: the record, the tool history, the trace. */
     const book = (it: PrefillItem, cells: number, refs?: readonly Attachment[]): void => {
       const a = it.agent;
-      if (it.resultStr) {
+      // What the branch now holds goes on the agent's record as what it was: a result, or a nudge in its place.
+      if (it.kind === 'nudge' && it.resultStr) {
+        a.records.push({ kind: 'nudge', resultStr: it.resultStr, callId: it.callId });
+      } else if (it.resultStr) {
         a.records.push({ kind: 'toolResult', resultStr: it.resultStr, callId: it.callId,
           ...(refs && refs.length > 0 ? { attachments: refs } : {}) });
       }
@@ -334,7 +383,7 @@ export class Executor {
 
     if (tokenItems.length > 0) {
       try {
-        yield* prefill(d.store, tokenItems.map(t => [t.agent.branch, t.tokens] as [Branch, number[]]));
+        yield* prefill(d.store, tokenItems.map(t => [t.agent.working, t.tokens] as [Branch, number[]]));
         d.counters.warmPrefillCalls++;
         d.counters.warmPrefillBranches += tokenItems.length;
         d.ladder.consecutiveFatalRc = 0;
@@ -352,7 +401,7 @@ export class Executor {
       }
     }
     if (mediaItems.length > 0) {
-      const results = yield* prefillMultimodal(d.store, mediaItems.map(m => [m.agent.branch, m.media.delta] as [Branch, MultimodalDelta]));
+      const results = yield* prefillMultimodal(d.store, mediaItems.map(m => [m.agent.working, m.media.delta] as [Branch, MultimodalDelta]));
       d.counters.warmPrefillCalls++;
       d.counters.warmPrefillBranches += mediaItems.length;
       for (let i = 0; i < mediaItems.length; i++) {
@@ -379,7 +428,7 @@ export class Executor {
         const text = followUps.get(a.id);
         if (!text) continue;
         const tokens = d.ctx.tokenizeSync(text, false);
-        followUpPairs.push([a.branch, tokens]);
+        followUpPairs.push([a.working, tokens]);
         followUpMeta.push({ agent: a, cells: tokens.length, text });
       }
       if (followUpPairs.length > 0) {
@@ -395,9 +444,9 @@ export class Executor {
         a.transition('active');
         a.resetTurn();
         if (a.extracting && d.terminalGrammar) {
-          a.branch.setGrammar(d.terminalGrammar);
+          a.working.setGrammar(d.terminalGrammar);
           const terminal = d.terminalToolName === null ? undefined : d.tools.get(d.terminalToolName);
-          if (terminal?.grammarOrder === 'sampleFirst') a.branch.setGrammarOrder('sampleFirst');
+          if (terminal?.grammarOrder === 'sampleFirst') a.working.setGrammarOrder('sampleFirst');
         } else this.applyLazyGrammar(a);
       }
     }
@@ -427,7 +476,7 @@ export class Executor {
       // The scheduler admitted this batch against the vacancies it sampled; a fork made since
       // outside the pool (an orchestrator's own, a nested pool's) can have taken the last one.
       // Refused by name, before the fork, like the scheduler refuses.
-      if (d.store.available === 0) { out.spawnRefused.push({ req, reason: 'no_sequence' }); left.add(req); continue; }
+      if (d.store.available < leases(req)) { out.spawnRefused.push({ req, reason: 'no_sequence' }); left.add(req); continue; }
       try {
         const agent = forkSpawn(req, d.runNow);
         d.forged.add(agent);
@@ -446,7 +495,7 @@ export class Executor {
     // every admitted extend rides as ONE pair on the spine, in request order.
     const extendTokens = S.extends.flatMap(e => e.tokens);
     const pairs: [Branch, number[]][] = [
-      ...[...forked].map(([req, a]) => [a.branch, req.suffixTokens] as [Branch, number[]]),
+      ...[...forked].map(([req, a]) => [a.working, req.suffixTokens] as [Branch, number[]]),
       ...(extendTokens.length > 0 ? [[d.spine, extendTokens] as [Branch, number[]]] : []),
     ];
     try {
@@ -482,6 +531,7 @@ export class Executor {
       d.forged.delete(a);
       d.agents.push(a);   // in the roster: teardown owns it from here
       d.emit.trace({ kind: 'created', agent: a });
+      if (a.fork) d.emit.trace({ kind: 'forked', agent: a });
       d.emit.trace({ kind: 'formatted', agent: a, promptText: req.formattedPrompt, taskContent: req.task.content,
         tokenCount: req.suffixTokens.length, systemPrompt: req.task.systemPrompt, tools: req.task.tools });
       if (req.replay) {
@@ -547,8 +597,10 @@ export class Executor {
       return false;
     }
     // The replay restored the KV; restore the receipt ledger to match, so the
-    // read tools see what the branch now holds instead of re-delivering it.
+    // read tools see what the branch now holds instead of re-delivering it, and
+    // the agent's record, which is of everything its branch holds.
     for (const h of r.history) a.recordToolResult(h);
+    a.records.push(...r.records);
     d.emit.trace({ kind: 'healed', of: r.of, agent: a, rc: r.rc, attempt: r.attempt,
       pressure: new ContextPressure(d.ctx, d.pressureOpts) });
     return true;
@@ -568,7 +620,7 @@ export class Executor {
     const known = a.currentTool !== null;
     a.observe(this.d.ctx);
     if (known || a.currentTool === null) return;
-    if (this.d.tools.get(a.currentTool)?.grammarOrder === 'sampleFirst') a.branch.setGrammarOrder('sampleFirst');
+    if (this.d.tools.get(a.currentTool)?.grammarOrder === 'sampleFirst') a.working.setGrammarOrder('sampleFirst');
   }
 
   /** Eager grammar (schema agents) beats the lazy tool-call grammar; with no
@@ -577,7 +629,7 @@ export class Executor {
   applyLazyGrammar(a: Agent): void {
     const d = this.d;
     if (d.eagerGrammar) {
-      a.branch.setGrammar(d.eagerGrammar);
+      a.working.setGrammar(d.eagerGrammar);
     } else if (d.tools.size > 0 && a.fmt.grammar && a.fmt.grammarLazy && a.fmt.grammarTriggers.length > 0) {
       const triggers = a.fmt.grammarTriggers.map(t => {
         if (t.type === GrammarTriggerType.WORD) {
@@ -586,7 +638,7 @@ export class Executor {
         }
         return t;
       });
-      a.branch.setGrammarLazy(a.fmt.grammar, triggers);
+      a.working.setGrammarLazy(a.fmt.grammar, triggers);
     }
   }
 
@@ -649,11 +701,12 @@ export class Executor {
 
     if (tool?.fanout) {
       // Off the loop fiber. The child runs ONLY execute(); its completion is
-      // interpreted on this fiber when the loop next observes.
+      // interpreted on this fiber when the loop next observes. The in-flight mark
+      // is the loop's own: set here, cleared where the loop learns the call is over
+      // (`intake`, or `halt`), never by the child.
       const fanoutTool = tool;
       d.inflight.set(agent.id, yield* spawn(function*() {
         try {
-          yield* ensure(() => { d.inflight.delete(agent.id); });
           const result: unknown = yield* d.permits.hold(function*() {
             yield* TraceParent.set(dispatchTraceId);
             yield* CallingAgent.set(agent);
@@ -662,7 +715,7 @@ export class Executor {
           });
           d.completed.push(completed({ kind: 'returned', value: result }));
         } catch (err) {
-          // A halt unwinds via ensure, not catch: a halted child pushes nothing.
+          // A halt runs `finally`, never `catch`: a halted child pushes nothing.
           d.completed.push(completed({ kind: 'threw', error: toError(err) }));
         } finally {
           d.wake.add();
@@ -705,6 +758,8 @@ export class Executor {
    * inline path and the fan-out drain.
    */
   *intake(c: ToolCompletion): Operation<void> {
+    // The call is over, however it ended and whatever has become of its agent: its in-flight mark goes first.
+    this.d.inflight.delete(c.agent.id);
     try {
       yield* this.intakeInner(c);
     } catch (err) {
@@ -717,8 +772,9 @@ export class Executor {
   private *intakeInner(c: ToolCompletion): Operation<void> {
     const d = this.d;
     const { agent, tc, callId, dispatchTraceId, completion } = c;
-    // Discarded while the tool ran: a late event would contradict its terminal one.
-    if (agent.failed !== null) return;
+    // Its span ended while the tool ran, by a cancel or because the spine took its branch: a late event would
+    // contradict its terminal one.
+    if (!alive(agent)) return;
 
     const tool = d.tools.get(tc.name);
     const { decision } = decideAfterExecute(
@@ -805,6 +861,98 @@ export class Executor {
     d.pending.items.push(item);
   }
 
+  // ── The spine keeps a branch ─────────────────────────────────
+
+  /** Why the fast-forward asked for may not be carried out as things stand, or null. */
+  private fastForwardRefusal({ agent: a, into }: FastForwardRequest): FastForwardRefusal | null {
+    if (a.branch.disposed || a.pruneRequested) return 'pruned';
+    if (a.extracting) return 'recovering';
+    if (into === 'branch') return null;
+    if (dependents(a) > 0 || owedParents(this.d.pending.spawns).has(a.branch.handle)) return 'retained';
+    if (a.forkHead !== this.d.spine.position) return 'spine_moved';
+    return null;
+  }
+
+
+  /**
+   * Carry out a fast-forward an orchestrator asked for: `keep` (a speculative agent's branch takes its fork) or
+   * `fastForwardSpine` (the spine takes an agent's branch, and the agent is over).
+   *
+   * The other fate of work on a fork, beside the prune pass, and run where that pass runs: at observe, where no
+   * decode is in flight, which the kernel requires of a fast-forward and only this fiber knows. From the check
+   * to its end it is one synchronous step, so a refusal changes nothing and nothing can come between. No cells
+   * move and nothing is decoded: the cells were counted as the agent wrote them.
+   *
+   * Past the checks here the kernel refuses only a branch that something outside the loop has touched since
+   * the fork was made, which is the run's failure, as any throw that is not a named refusal is for a spawn or
+   * a spine extension.
+   */
+  *fastForward(req: FastForwardRequest): Operation<void> {
+    if (req.discarded) return;
+    const refusal = this.fastForwardRefusal(req);
+    if (refusal) {
+      this.d.emit.trace({ kind: 'fastForwardRefused', agent: req.agent, reason: refusal });
+      req.reject(new FastForwardRefused(refusal, req.agent.id));
+      return;
+    }
+    if (req.into === 'branch') this.keep(req);
+    else yield* this.fastForwardSpine(req);
+  }
+
+  /**
+   * Keep a speculative agent's work: its branch is fast-forwarded to its fork, and a new fork is made at once,
+   * so the agent holds two sequences before and after. The fork inherits everything the agent was sampling
+   * with, and the agent, if it was waiting at the end of the stretch, is stepped again from this tick. The asker
+   * hears how far its branch moved.
+   */
+  private keep(req: FastForwardRequest): void {
+    const d = this.d;
+    const a = req.agent;
+    const kept = a.fork!;
+    const positionBefore = a.branch.position;
+    try {
+      a.branch.fastForwardSync(kept);
+      a.fork = a.branch.forkSync();
+    } catch (err) {
+      req.reject(toError(err));
+      throw err;
+    }
+    a.markKept();
+    a.waiting = false;
+    d.emit.trace({ kind: 'kept', agent: a, childHandle: kept.handle, positionBefore, positionAfter: a.branch.position });
+    d.emit.trace({ kind: 'forked', agent: a });
+    req.resolve(a.branch.position - positionBefore);
+  }
+
+  /**
+   * The spine takes an agent's branch, and the agent is over. A speculative agent's unkept fork is freed first,
+   * as `release` frees it, since the spine takes what the branch holds. An agent still running ends as a return
+   * of what its turn had written there, and its fan-out tool is halted; one that had returned is only disposed.
+   * The asker hears how far the spine moved.
+   */
+  private *fastForwardSpine(req: FastForwardRequest): Operation<void> {
+    const d = this.d;
+    const a = req.agent;
+    const positionBefore = d.spine.position;
+    const { records, said } = a.held();
+    const running = alive(a);
+    a.harvestMetrics();
+    try {
+      releaseFork(a, d.emit);
+      d.spine.fastForwardSync(a.branch);
+    } catch (err) {
+      req.reject(toError(err));
+      throw err;
+    }
+    const positions = d.spine.position - positionBefore;
+    const returned = running ? endInProse(a, said) : null;
+    a.transition('disposed');
+    d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
+    yield* this.halt(a);
+    if (returned) yield* d.emit.emit(returned);
+    req.resolve(positions);
+  }
+
   // ── Reclamation ──────────────────────────────────────────────
 
   /** Prune every branch that is owed a prune and is a childless leaf, until
@@ -834,8 +982,7 @@ export class Executor {
         if (!prunable(a)) { if (a.pruneRequested && a.branch.disposed) a.pruneRequested = false; continue; }
         a.harvestMetrics();
         if (!reclaimable(a, owed)) continue;   // live children, or a pending spawn named it as parent
-        this.d.emit.trace({ kind: 'pruned', agent: a, position: a.branch.position });
-        a.branch.pruneSync();
+        release(a, this.d.emit);
         a.pruneRequested = false;
         // The status mirrors the branch. Through the table: only an idle agent
         // is ever pruned here, and a live one reaching this line is a bug that
@@ -854,10 +1001,7 @@ export function pruneAll(agents: readonly Agent[], emit: Emitter): void {
   for (let i = agents.length - 1; i >= 0; i--) {
     const a = agents[i];
     a.harvestMetrics();
-    if (!a.branch.disposed && a.branch.children.length === 0) {
-      emit.trace({ kind: 'pruned', agent: a, position: a.branch.position });
-      a.branch.pruneSync();
-    }
+    if (!a.branch.disposed && dependents(a) === 0) release(a, emit);
     // Teardown may find an agent mid-flight (a partial close); the pool is
     // ending, so the status is forced rather than transitioned.
     if (a.branch.disposed && a.status !== 'disposed') a.dispose();

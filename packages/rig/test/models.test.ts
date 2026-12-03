@@ -223,6 +223,17 @@ describe('the catalog names its projectors by the service they back', () => {
   });
 });
 
+describe('a bundle in the catalog is served under a name that carries its digest', () => {
+  it('every bundle has one address on our mirror, named for its id and the bytes it serves', () => {
+    const bundles = MODEL_CATALOG.filter((e) => e.format === 'bundle');
+    expect(bundles.length).toBeGreaterThan(0);
+    // A replaced artifact must get a new address, or an edge that kept the old bytes serves them under the new digest.
+    for (const entry of bundles) {
+      expect(entry.urls, entry.id).toEqual([`https://models.lloyal.ai/${entry.id}-${entry.sha256.slice(0, 8)}.tar.gz`]);
+    }
+  });
+});
+
 describe('the partials nobody owns', () => {
   const bytes = new TextEncoder().encode('GGUF-TEST-BYTES');
   const entry: ModelCatalogEntry = { id: 't', role: 'llm', label: 'Test Model', urls: ['mock://ok'], sha256: sha256(bytes), sizeBytes: bytes.length };

@@ -83,7 +83,7 @@ describe('useAvailability', () => {
     await painted();
     bridge.host({ phase: 'warming' });
     await painted();
-    bridge.host({ phase: 'live' });
+    bridge.host({ phase: 'ready' });
     await painted();
     w.app.unmount();
     expect(w.runs()).toEqual(['connecting', 'queued', 'warming', 'ready']);
@@ -93,7 +93,7 @@ describe('useAvailability', () => {
     const bridge = servedBridge();
     const w = watch(bridge);
     bridge.wire('connected');
-    bridge.host({ phase: 'live' });
+    bridge.host({ phase: 'ready' });
     await painted();
     // The producer announces, then closes. If the close won, every ended session would read as a
     // network failure — wrong, and it sends the reader looking for a problem that is not there.
@@ -104,11 +104,11 @@ describe('useAvailability', () => {
     expect(w.runs()).toEqual(['connecting', 'ready', 'ended']);
   });
 
-  it('a live session whose socket drops is a transport loss, not an ending', async () => {
+  it('a ready session whose socket drops is a transport loss, not an ending', async () => {
     const bridge = servedBridge();
     const w = watch(bridge);
     bridge.wire('connected');
-    bridge.host({ phase: 'live' });
+    bridge.host({ phase: 'ready' });
     await painted();
     bridge.wire('lost');
     await painted();

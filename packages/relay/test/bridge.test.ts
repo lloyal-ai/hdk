@@ -59,7 +59,7 @@ const asSocket = (s: FakeSocket): RelaySocket => s as unknown as RelaySocket;
 beforeEach(() => h.fork.mockClear());
 
 describe("bridgeConnection", () => {
-  it("authors warming→live→died and routes frames both ways", () => {
+  it("authors warming→ready→died and routes frames both ways", () => {
     const socket = new FakeSocket();
     const states: { phase: string; code?: number }[] = [];
     bridgeConnection(asSocket(socket), {
@@ -73,9 +73,9 @@ describe("bridgeConnection", () => {
     expect(states[0]).toEqual({ phase: "warming" });
     expect(h.fork).toHaveBeenCalledOnce();
 
-    // child `ready` → `live`.
+    // the child's `ready` frame → the `ready` phase.
     child.emit("message", { t: "ready" });
-    expect(states.at(-1)).toEqual({ phase: "live" });
+    expect(states.at(-1)).toEqual({ phase: "ready" });
 
     // a child event frame is wrapped + routed to the socket.
     socket.sent.length = 0;
@@ -276,10 +276,10 @@ describe("bridge ⇄ connectWss client loopback", () => {
     // the relay authored `warming` on fork → reaches the client's session plane.
     expect(sessions).toContainEqual({ phase: "warming" });
 
-    // child `ready` → `live` (session plane) + the client's run-plane onReady.
+    // the child's `ready` frame → the `ready` phase (session plane) + the client's run-plane onReady.
     child.emit("message", { t: "ready" });
     expect(ready).toBe(1);
-    expect(sessions).toContainEqual({ phase: "live" });
+    expect(sessions).toContainEqual({ phase: "ready" });
 
     // a bare child event frame → wrapped by the relay → unwrapped to onEvent.
     child.emit("message", { t: "event", payload: { hello: 1 } });

@@ -109,7 +109,7 @@ describe('the install view when the engine ends', () => {
     bridge.installNow = () => Promise.resolve({ type: 'install:step', steps: running });
     act(() => bridge.session({ phase: 'warming' }));
     await flush();
-    act(() => bridge.session({ phase: 'live' }));
+    act(() => bridge.session({ phase: 'ready' }));
     const again = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Use a file I already have') as HTMLButtonElement;
     act(() => again.click());
     await act(async () => { bridge.chosen('/weights/mine.gguf'); await Promise.resolve(); });
@@ -141,7 +141,7 @@ describe('the install view when the engine ends', () => {
     expect(container.textContent).toContain('STEP 2 OF 3');
     act(() => root.unmount());
 
-    // `live` is the binding accepting commands — BEFORE the install runs — so it decides nothing. The install's
+    // `ready` is the binding accepting commands — BEFORE the install runs — so it decides nothing. The install's
     // own decision does: an empty list, which every run publishes when it acquires nothing.
     const quiet = desktopBridge(running);
     quiet.installNow = () => Promise.resolve(null as unknown as { type: string; steps: readonly InstallerStep[] });
@@ -149,7 +149,7 @@ describe('the install view when the engine ends', () => {
     await flush();
     act(() => quiet.session({ phase: 'warming' }));
     await flush();
-    act(() => quiet.session({ phase: 'live' }));
+    act(() => quiet.session({ phase: 'ready' }));
     expect(container.textContent).toBe('');
     act(() => quiet.push([]));
     expect(container.textContent).toBe('the app');

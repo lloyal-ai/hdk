@@ -150,6 +150,8 @@ export interface AgentTaskSpec {
   assignedAbility?: string;
   /** The application's label for this spawn — see {@link SpawnSpec.key}. */
   key?: string;
+  /** Work on a fork of its own branch, kept or discarded by the orchestrator — see {@link SpawnSpec.speculative}. */
+  speculative?: boolean;
 }
 
 /**

@@ -54,7 +54,7 @@ export interface ModelRuntimeHostOpts<Ctx = unknown> {
 export interface AdmissionRequest {
   sessionId: string;
   /** The host calls this on every `SessionState` transition
-   *  (queued→warming→live→draining→reaped, or →died). The transport turns these
+   *  (queued→warming→ready→draining→reaped, or →died). The transport turns these
    *  into `session`-plane wss frames; a caller learns its Session's fate here. */
   onState?(state: SessionState): void;
 }

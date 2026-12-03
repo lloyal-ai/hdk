@@ -5,7 +5,8 @@ import type { Agent } from './Agent';
 import type { AgentEvent } from './types';
 import type { TraceEvent } from './trace-types';
 import type { TraceWriter } from './trace-writer';
-import type { DropReason, SettleFailure } from './state';
+import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
+import type { AgentTurnRecord } from './replay';
 import type { Outcome } from './Tool';
 import { type ContextPressure, finiteOrNull, pressureRecord } from './pressure';
 
@@ -46,6 +47,12 @@ export type Transition =
   /** A spawn the pool could not seat: no fork, no agent — the ledger's record. */
   | { kind: 'spawnRefused'; index: number; key?: string; reason: 'pressure_init' | 'no_sequence'; cells: number; of?: number }
   | { kind: 'created'; agent: Agent }
+  /** A speculative agent was given the fork it works on: at its seat, and again after each keep. */
+  | { kind: 'forked'; agent: Agent }
+  /** A speculative agent's branch was fast-forwarded to the fork it had been working on. */
+  | { kind: 'kept'; agent: Agent; childHandle: number; positionBefore: number; positionAfter: number }
+  /** A speculative agent reached the end of a stretch and waits for it to be kept. */
+  | { kind: 'waited'; agent: Agent; position: number }
   | { kind: 'formatted'; agent: Agent; promptText: string; taskContent: string; tokenCount: number; systemPrompt: string; tools?: string }
   | { kind: 'turn'; agent: Agent; parsed: ParseChatOutputResult }
   | { kind: 'produced'; agent: Agent; text: string; entropy?: number; surprisal?: number }
@@ -59,7 +66,8 @@ export type Transition =
   | { kind: 'healed'; of: number; agent: Agent; rc?: number; attempt: number; pressure: ContextPressure }
   | { kind: 'prefilled'; agent: Agent; cells: number; role: Outcome | 'probe'; attachments?: readonly Attachment[]; probeText?: string }
   | { kind: 'settleOrder'; batch: SettleBatch }
-  | { kind: 'pruned'; agent: Agent; position: number }
+  /** One of an agent's branches was pruned: its own, or, when `fork` names one, its speculative fork. */
+  | { kind: 'pruned'; agent: Agent; position: number; fork?: number }
   // ── nudges and guards ──
   | { kind: 'nudged'; agent: Agent; reason: 'nudge' | 'settle_reject'; message: string; tool?: string; args?: string; guard?: string }
   | { kind: 'authRejected'; agent: Agent; attemptedTool: string }
@@ -78,6 +86,9 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
+  /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
+  | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
+  | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
   | { kind: 'opened'; pressure: ContextPressure }
   | { kind: 'closed'; agents: readonly Agent[]; steps: number; durationMs: number }
   | { kind: 'tick'; activeAgents: number; pressure: ContextPressure }
@@ -94,9 +105,6 @@ const agentDone = (agent: Agent, reason?: DropReason | null): Emission[] => [
   // the stop where the text is. A return has none.
   { bus: { type: 'agent:done', agentId: agent.id, ...(reason ? { reason } : {}) } },
 ];
-
-/** Branch metrics for the close record: the pre-prune harvest once the branch is gone. */
-const pplOf = (a: Agent): number => a.branch.disposed ? (a.finalPpl ?? 0) : a.branch.perplexity;
 
 export function project(t: Transition): Emission[] {
   switch (t.kind) {
@@ -136,6 +144,18 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'created':
       return [{ trace: { type: 'branch:create', branchHandle: t.agent.id, parentHandle: t.agent.parentId, position: t.agent.forkHead, role: 'agentFork' } }];
+    case 'forked':
+      return [{ trace: {
+        type: 'branch:create', agentId: t.agent.id, branchHandle: t.agent.fork!.handle, parentHandle: t.agent.id,
+        position: t.agent.fork!.forkHead, role: 'speculativeFork',
+      } }];
+    case 'kept':
+      return [{ trace: {
+        type: 'branch:fastForward', agentId: t.agent.id, branchHandle: t.agent.id, childHandle: t.childHandle,
+        positionBefore: t.positionBefore, positionAfter: t.positionAfter,
+      } }];
+    case 'waited':
+      return [{ trace: { type: 'pool:agentWait', agentId: t.agent.id, position: t.position } }];
     case 'formatted':
       return [{ trace: {
         type: 'prompt:format', agentId: t.agent.id, promptText: t.promptText,
@@ -203,7 +223,9 @@ export function project(t: Transition): Emission[] {
     case 'settleOrder':
       return [{ trace: { type: 'tool:settle_order', batch: t.batch } }];
     case 'pruned':
-      return [{ trace: { type: 'branch:prune', branchHandle: t.agent.branch.handle, position: t.position } }];
+      return [{ trace: t.fork === undefined
+        ? { type: 'branch:prune', branchHandle: t.agent.branch.handle, position: t.position }
+        : { type: 'branch:prune', agentId: t.agent.id, branchHandle: t.fork, position: t.position } }];
     case 'nudged':
       return [{ trace: {
         type: 'pool:agentNudge', agentId: t.agent.id, reason: t.reason, message: t.message,
@@ -248,6 +270,13 @@ export function project(t: Transition): Emission[] {
       return [{ trace: { type: 'spine:extend', userContent: t.userContent, assistantContent: t.assistantContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
+    case 'fastForwarded':
+      return [{ trace: {
+        type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,
+        prompt: t.agent.prompt, enableThinking: t.agent.fmt.enableThinking, records: t.records,
+      } }];
+    case 'fastForwardRefused':
+      return [{ trace: { type: 'spine:fastForwardRefused', agentId: t.agent.id, reason: t.reason } }];
     case 'opened':
       return [{ trace: {
         type: 'pool:open', agentCount: 0, taskSuffixTokens: [],
@@ -256,7 +285,7 @@ export function project(t: Transition): Emission[] {
     case 'closed':
       return [{ trace: {
         type: 'pool:close',
-        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: pplOf(a) })),
+        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: a.ppl })),
         totalTokens: t.agents.reduce((s, a) => s + a.tokenCount, 0),
         steps: t.steps, durationMs: t.durationMs,
       } }];

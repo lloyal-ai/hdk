@@ -12,22 +12,34 @@ import type { Attachment, AttachmentStore, PreparedContent } from '@lloyal-labs/
 import { materialize, ContentLost } from '@lloyal-labs/media';
 
 /**
+ * One thing a spine was given after its seed: a user/assistant pair an orchestrator extended it with
+ * (`PoolContext.extendSpine`), or an agent's branch it was fast-forwarded to (`PoolContext.fastForwardSpine`),
+ * as the agent's own formatted prompt and every delta its branch held after it.
+ *
+ * @category Agents
+ */
+export type SpineTurn =
+  | { kind: 'extend'; userContent: string; assistantContent: string }
+  | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean };
+
+/**
  * Serialized state needed to reconstruct a Branch deterministically.
  *
  * `seedPrompt` is the tokenized prompt that initialized a spine — the
  * full formatted chat template including system prompt and any tool schemas.
  * Captured from `prompt:format` events with `role: 'spine'`.
  *
- * `turns` is an ordered list of user/assistant turn pairs that were prefilled
- * on top of the spine via {@link extendSpine}. Empty for pool-start replay
- * (any orchestration shape that doesn't extend the spine — e.g. `parallel`);
- * populated for spine-extending orchestrations (`chain`, `fanout`, `dag`).
+ * `turns` is everything the spine was given on top of that, in order
+ * ({@link SpineTurn}). Empty for pool-start replay (any orchestration shape
+ * that leaves the spine as it found it, e.g. `parallel`); populated for
+ * the shapes that extend it (`chain`, `fanout`, `dag`) and for an orchestrator
+ * that fast-forwards it to its agents' branches.
  *
  * @category Agents
  */
 export interface BranchCheckpoint {
   seedPrompt: string;
-  turns: Array<{ userContent: string; assistantContent: string }>;
+  turns: SpineTurn[];
   /** Images the spine was seeded with, in marker order — one per
    *  {@link MEDIA_MARKER} in `seedPrompt`. Absent for a text-seeded spine.
    *  These are references, not bytes: {@link reconstructBranch} resolves them
@@ -82,11 +94,12 @@ export function extractSpineSeed(events: TraceEvent[]): BranchCheckpoint {
 }
 
 /**
- * Extract a full spine checkpoint — spine seed prompt plus every
- * `spine:extend` event in emission order.
+ * Extract a full spine checkpoint — spine seed prompt plus everything the
+ * spine was given after it, in emission order: every `spine:extend` and
+ * every `spine:fastForward`.
  *
- * When `opts.poolTraceId` is set, only spine extensions under that pool's
- * scope are included (useful when a trace contains multiple nested or
+ * When `opts.poolTraceId` is set, only what was put on the spine under that
+ * pool's scope is included (useful when a trace contains multiple nested or
  * sequential pools with independent spines — a first pool and a later one
  * that consumed its findings, both extending their own spines).
  *
@@ -103,9 +116,11 @@ export function extractSpineCheckpoint(
   const seed = extractSpineSeed(events);
   const turns: BranchCheckpoint['turns'] = [];
   for (const e of events) {
-    if (e.type !== 'spine:extend') continue;
+    if (e.type !== 'spine:extend' && e.type !== 'spine:fastForward') continue;
     if (opts.poolTraceId != null && e.parentTraceId !== opts.poolTraceId) continue;
-    turns.push({ userContent: e.userContent, assistantContent: e.assistantContent });
+    turns.push(e.type === 'spine:extend'
+      ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
+      : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking });
   }
   return {
     seedPrompt: seed.seedPrompt,
@@ -259,16 +274,24 @@ export function* replayTurns(
   const ctx = yield* Ctx.expect();
   const store = yield* Store.expect();
   for (const turn of turns) {
+    if (turn.kind === 'fastForward') {
+      // An agent's branch the spine was fast-forwarded to: its suffix as a spawn tokenizes it, then its own
+      // record, by the replay a heal uses.
+      const suffix = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(turn.prompt, false)];
+      const { steps } = yield* prepareReplay(turn.records, { enableThinking: turn.enableThinking });
+      yield* runReplay(branch, [{ kind: 'tokens', tokens: suffix }, ...steps]);
+      continue;
+    }
     const delta = buildTurnDelta(ctx, turn.userContent, turn.assistantContent);
     yield* prefill(store, [[branch, delta]]);
   }
 }
 
 /**
- * One KV delta in an AGENT's life since its spawn — the heal record
- * (docs/self-healing.md). Every piece is already on the trace in its own
- * event (`agent:turn.rawOutput`, `tool:result`, `branch:prefill.probeText`);
- * this is the same data as one ordered, replayable list.
+ * One KV delta in an AGENT's life since its spawn: what its branch holds after
+ * its suffix, as one ordered, replayable list. A heal replays the attended part
+ * of it onto a replacement (docs/self-healing.md); a spine that is
+ * fast-forwarded to the agent's branch records all of it.
  */
 export type AgentTurnRecord =
   | { kind: 'assistant'; text: string }
@@ -279,6 +302,9 @@ export type AgentTurnRecord =
        *  follows what they materialize to, as it did live. */
       attachments?: readonly Attachment[];
     }
+  /** A nudge: the error an agent read in a call's place, built as a result is. It is on the branch, so it is on
+   *  the record; a heal's lineage leaves it out, as it carries only the history that was attended. */
+  | { kind: 'nudge'; resultStr: string; callId: string }
   | { kind: 'probe'; text: string };
 
 /**
@@ -340,6 +366,8 @@ export function* prepareReplay(
       tokenStep(buildAssistantDelta(ctx, r.text, opts));
     } else if (r.kind === 'probe') {
       tokenStep(ctx.tokenizeSync(r.text, false));
+    } else if (r.kind === 'nudge') {
+      tokenStep(buildToolResultDelta(ctx, r.resultStr, r.callId, opts));
     } else if (r.attachments && r.attachments.length > 0) {
       // Rail by what the roots MATERIALIZE to: a document root expands to no
       // inputs and replays as the tool text it was.

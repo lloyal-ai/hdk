@@ -1,0 +1,220 @@
+/**
+ * Listening on a page.
+ *
+ * A harness that hears offers it on a live stream. This captures the microphone at the rate the harness hears at,
+ * sends it on a stream of its own as the view's track, and keeps what the harness says is being said. Every control
+ * in a view shares one listening: one microphone, one stream, one track, one set of captions. What the harness
+ * says on that stream is heard for as long as the microphone is open.
+ *
+ * Its captions are everyone's on the call: the person's as the harness hears them, and each participant's the harness
+ * speaks as once it is said, each with whose it is, by its track on the stream.
+ *
+ * A call is a stream: it opens with the call's first sound and is held until the call is over, so a harness holding
+ * it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
+ * harness has said the last of what was being said on it, so that is still shown.
+ *
+ * The hook gives a control its state and its actions and says nothing about layout: a view draws its own call.
+ *
+ * @category UI
+ */
+import { liveStream, useLiveFeature } from './live-stream.js';
+import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
+import { liveCapture } from './live-capture.js';
+import { liveSound } from './live-sound.js';
+import { cell, perBridge, whileUsed } from './per-bridge.js';
+import { sentenceOf } from './sentence.js';
+
+export type ListeningPhase = 'idle' | 'starting' | 'listening' | 'error';
+
+/** A stretch of what was said on the call: the person's as the harness heard it, and a participant's of the
+ *  harness's as it was spoken. While the person is still saying it its text is replaced as more is heard; once
+ *  `final`, it stands. */
+export interface Caption {
+  id: string;
+  /** Who said it: the person, or a participant the harness speaks as. */
+  participant: string;
+  text: string;
+  final: boolean;
+}
+
+export interface ListeningOptions {
+  /** Bundler-resolved asset URL of the worklet, the one dictation is given. */
+  workletUrl: string;
+}
+
+/** Listening as a control sees it: one state shared by the page, and the actions on it. */
+export interface Listening {
+  /** Whether the harness hears here; undefined until it has answered, so a control can keep its place from first
+   *  paint and only switch on. */
+  enabled?: boolean;
+  /** The harness hears and can be asked right now. */
+  available: boolean;
+  phase: ListeningPhase;
+  /** What has been said on the call since it started, by everyone on it, in the order it began. */
+  captions: readonly Caption[];
+  /** How loud the microphone is now, from 0 to 1. */
+  level: number;
+  /** Whether the person is muted. The microphone stays open and the track goes on, as silence, so the harness hears
+   *  nothing and still knows how long nothing was said. */
+  muted: boolean;
+  /** One sentence for the person; the next start clears it. */
+  error?: string;
+  /** Open the microphone and listen. What the last listening heard is cleared. */
+  start(): void;
+  /** Let the microphone go. What was said stays, and what was being said is still finished. */
+  stop(): void;
+  /** Mute the person, or let them be heard again. A new call starts unmuted. */
+  mute(muted: boolean): void;
+}
+
+type State = Pick<Listening, 'phase' | 'captions' | 'level' | 'muted' | 'error'>;
+
+/** Where a call leaves the listening when it hangs up. */
+type HungUp = Extract<ListeningPhase, 'idle' | 'error'>;
+
+const IDLE: State = { phase: 'idle', captions: [], level: 0, muted: false };
+
+/** The view's own track on its stream: the user's voice, named for whose it is as the agent's is. */
+const USER = { track: 'user', participant: 'user' } as const;
+
+/** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
+interface Listener extends LiveFeature<State> {
+  start(workletUrl: string, sampleRate: number): void;
+  stop(): void;
+  mute(muted: boolean): void;
+}
+
+/** One call, as the listening holds it. */
+interface Call {
+  /** Its microphone is still open. */
+  live(): boolean;
+  /** Hang up: the microphone and the audio device go and the call's track ends, so the call is over once the
+   *  harness has said the last of what was being said on it, or at once where it sent nothing. What was said
+   *  stays. */
+  hangUp(to: HungUp, error?: string): void;
+  /** The call is over now: hung up if it was not, and its stream let go. */
+  over(): void;
+}
+
+function listenerOver(live: LiveStreamHandle): Listener {
+  const state = cell<State>(IDLE);
+  /** The call in hand, from its start until the next one starts or the last control leaves. */
+  let call: Call | undefined;
+
+  /** A telling of what is being said takes the place of the last under its id. */
+  const captioned = (caption: Caption): void => {
+    const { captions } = state.get();
+    const { id } = caption;
+    const known = captions.some((existing) => existing.id === id);
+    state.set({ ...state.get(), captions: known ? captions.map((existing) => (existing.id === id ? caption : existing)) : [...captions, caption] });
+  };
+
+  /** A call, from the gesture that started it: the microphone captured at the harness's rate and sent as the view's
+   *  track, the harness's voice heard on an audio device of its own, and what is said captioned. Whatever it is
+   *  told is about itself, so nothing it does needs to ask which call is in hand. */
+  function calling(workletUrl: string, sampleRate: number): Call {
+    const capture = new AbortController();
+    // How far the harness's voice has sounded here is what tells the harness what was heard.
+    const sound = liveSound(live, { played: (track, sample) => live.send({ type: 'played', track, sample }) });
+    /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
+    let phase: 'live' | 'finishing' | 'gone' = 'live';
+    /** What someone on the call said, as a caption: whose it is is whose its track is on the stream. */
+    const said = (track: string, id: string, text: string, final: boolean): void =>
+      captioned({ id, participant: live.track(track)?.participant ?? track, text, final });
+
+    const leaveSound = live.use(sound.heard);
+    const leaveStream = live.use({
+      hearing: ({ id, track, text }) => said(track, id, text, false),
+      heard: ({ id, track, text }) => said(track, id, text, true),
+      // What a participant the harness speaks as said is captioned once it is said.
+      spoken: ({ requestId, track, text }) => said(track, requestId, text, true),
+      // The harness has said the last of the call's track.
+      end: ({ track }) => { if (track === USER.track) over(); },
+      // The stream going from under an open microphone is something the person is told.
+      ended: (why) => {
+        hangUp('error', why ?? 'The live stream ended.');
+        release();
+      },
+    });
+
+    /** The call lets its stream go. */
+    function release(): void {
+      if (phase === 'gone') return;
+      phase = 'gone';
+      leaveStream();
+      leaveSound();
+    }
+    function hangUp(to: HungUp, error?: string): void {
+      if (phase !== 'live') return;
+      phase = 'finishing';
+      capture.abort();
+      sound.close();
+      state.set({ captions: state.get().captions, level: 0, muted: false, phase: to, ...(error !== undefined ? { error } : {}) });
+      if (!live.end(USER.track)) release();
+    }
+    function over(): void {
+      hangUp('idle');
+      release();
+    }
+
+    // Taken in the gesture that started the call, which is where a browser lets an audio device start.
+    sound.open();
+    state.set({ phase: 'starting', captions: [], level: 0, muted: false });
+    /** Only a call whose microphone is open has anything to say of it. */
+    const whileLive = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (phase === 'live') act(...args); };
+    liveCapture({
+      workletUrl,
+      signal: capture.signal,
+      sampleRate,
+      onSound: whileLive((samples, level) => {
+        const { muted } = state.get();
+        live.sound({ ...USER, sampleRate }, muted ? new Float32Array(samples.length) : samples);
+        state.set({ ...state.get(), level: muted ? 0 : level });
+      }),
+      onLost: whileLive((error) => hangUp('error', error.message)),
+    }).then(
+      whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
+      whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
+    );
+    return { live: () => phase === 'live', hangUp, over };
+  }
+
+  return {
+    subscribe: state.subscribe,
+    state: state.get,
+    // The last control leaving takes the call with it, and nobody is left to see its last words.
+    attach: whileUsed(() => () => {
+      call?.over();
+      call = undefined;
+      state.set(IDLE);
+    }),
+    start(workletUrl, sampleRate) {
+      if (call?.live()) return;
+      // A call still finishing is over: this one is a stream of its own.
+      call?.over();
+      call = calling(workletUrl, sampleRate);
+    },
+    stop() {
+      call?.hangUp('idle');
+    },
+    mute(muted) {
+      if (call?.live()) state.set({ ...state.get(), muted });
+    },
+  };
+}
+
+/** One listener for each bridge, on a stream of its own, so every control in a view shares one microphone. */
+const listenerFor = perBridge((bridge: LiveBridge): Listener => listenerOver(liveStream(bridge)));
+
+/** Listening, for a control. Every control in the view shares what is heard. */
+export function useListening({ workletUrl }: ListeningOptions): Listening {
+  const { feature: listener, state, capability, enabled, available } = useLiveFeature(listenerFor, 'transcription');
+  return {
+    enabled,
+    available,
+    ...state,
+    start: () => { if (available && capability) listener.start(workletUrl, capability.sampleRate); },
+    stop: listener.stop,
+    mute: listener.mute,
+  };
+}

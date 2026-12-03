@@ -63,6 +63,8 @@ export interface AgentLane {
   reportSource: 'voluntary' | 'recovery' | null;
   /** When the pool reclaimed the branch's KV (`branch:prune` mirror). */
   prunedAt: number | null;
+  /** When the spine took the branch (`spine:fastForward` mirror): its cells are the spine's from then. */
+  keptAt: number | null;
   /** The pool's drop reason (`pool:agentDrop` mirror) — richer than the
    *  bus `agent:failed` reason. */
   dropReason: string | null;
@@ -439,6 +441,12 @@ function ensureSpine(m: PaneModel, now: number): NonNullable<PaneModel['spine']>
   return m.spine;
 }
 
+/** The spine grew by `cells` that later forks inherit: what they inherit at their fork, and what was paid once. */
+function growSpine(s: NonNullable<PaneModel['spine']>, cells: number, now: number): void {
+  s.spineCells += cells;
+  if (cells > 0) s.growth.push({ at: now, tokens: cells });
+}
+
 /** The retrieval a mirrored trace event belongs to: by callId WITHIN the
  *  agent (callIds are per-agent counters — call_0 exists in every agent, so
  *  a global match attaches one agent's funnel to another's call), else the
@@ -603,6 +611,7 @@ export function foldEvent(
         report: null,
         reportSource: null,
         prunedAt: null,
+        keptAt: null,
         dropReason: null,
         clarify: null,
         prompt: null,
@@ -745,10 +754,18 @@ export function foldEvent(
           // A settled contribution committed onto the spine mid-run (chain
           // steps). Later forks inherit it — the growth entry is what makes
           // their inherited-at-fork snapshot and the paid-once sum honest.
-          const s = ensureSpine(m, now);
-          const grew = typeof te.deltaTokens === 'number' ? te.deltaTokens : 0;
-          s.spineCells += grew;
-          if (grew > 0) s.growth.push({ at: now, tokens: grew });
+          growSpine(ensureSpine(m, now), typeof te.deltaTokens === 'number' ? te.deltaTokens : 0, now);
+          return;
+        }
+
+        case 'spine:fastForward': {
+          // The spine took an agent's branch: it grew by what that branch held, with nothing decoded again, and
+          // later forks inherit it as they inherit an extension. The record carries positions, so a kept turn
+          // that held an image is undercounted by the cells its rows took above them.
+          growSpine(ensureSpine(m, now), typeof te.positionAfter === 'number' && typeof te.positionBefore === 'number'
+            ? te.positionAfter - te.positionBefore : 0, now);
+          const lane = m.lanes.get(typeof te.agentId === 'number' ? te.agentId : agentId);
+          if (lane) lane.keptAt = now;
           return;
         }
 

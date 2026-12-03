@@ -26,7 +26,7 @@ export { useAgent, agent } from './use-agent';
 export type { UseAgentOpts } from './use-agent';
 export { agentPool } from './create-agent-pool';
 export type { CreateAgentPoolOpts } from './create-agent-pool';
-export { ExtensionRefused, SpawnRefused } from './spawns';
+export { ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
 export type { ParallelOptions } from './orchestrators';
 export { useAgentPool } from './agent-pool';
 export { ContextPressure } from './pressure';
@@ -53,7 +53,7 @@ export { parallel, chain, fanout, dag } from './orchestrators';
 export type { SpawnSpec, ChainStep, DAGNode, Orchestrator, PoolContext } from './orchestrators';
 export { extractSpineSeed, extractSpineCheckpoint, reconstructBranch, replayTurns, replayAgentTurns } from './replay';
 export type { AgentTurnRecord } from './replay';
-export type { BranchCheckpoint } from './replay';
+export type { BranchCheckpoint, SpineTurn } from './replay';
 
 export type { Toolkit } from './toolkit';
 export type { TraceWriter } from './trace-writer';

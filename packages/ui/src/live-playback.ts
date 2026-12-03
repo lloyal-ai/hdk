@@ -1,0 +1,156 @@
+/**
+ * Playing a live stream's tracks as they arrive.
+ *
+ * A track's samples reach a view in chunks, faster than they sound. Each chunk is scheduled to start exactly where
+ * the one before it on the same track ends, so the track sounds whole, and the position that has sounded so far is
+ * known at any moment as a count of samples on that track. Each track keeps its own place on the one audio device,
+ * so two tracks sound together. Silence between chunks that arrived late is no part of the track.
+ *
+ * Framework-free. The audio device is handed in, so a page gives it an `AudioContext` and a test a clock.
+ *
+ * @category UI
+ */
+
+/** One scheduled sound, as far as playback uses one. */
+interface PlaybackSource {
+  buffer: unknown;
+  onended: (() => void) | null;
+  connect(destination: unknown): void;
+  start(when: number): void;
+  stop(): void;
+}
+
+/** The part of an `AudioContext` playback uses. */
+export interface PlaybackContext {
+  readonly currentTime: number;
+  readonly destination: unknown;
+  createBuffer(channels: number, length: number, sampleRate: number): { copyToChannel(source: Float32Array<ArrayBuffer>, channel: number): void };
+  createBufferSource(): PlaybackSource;
+  resume(): Promise<unknown>;
+  close(): Promise<unknown>;
+}
+
+/** A run of a track's samples: where it sits on the track, as a count of samples, and the samples. */
+export interface TrackSamples {
+  startSample: number;
+  pcm: Float32Array;
+}
+
+export interface LivePlayback {
+  /** Queue samples of a track to sound directly after what is already queued on that track. */
+  play(track: string, samples: TrackSamples, sampleRate: number): void;
+  /** The position on a track that has sounded so far, as a count of its samples. */
+  played(track: string): number;
+  /** Whether anything it was given has yet to sound, on any track. */
+  sounding(): boolean;
+  /** Told as each chunk of a track ends, with how far that track has sounded. Returns the detach. */
+  onPlayed(listener: (track: string, sample: number) => void): () => void;
+  /** Told each time nothing is left queued on any track: the last chunk has ended and nothing follows. Returns the
+   *  detach. */
+  onIdle(listener: () => void): () => void;
+  /** Stop sounding at once and drop what is queued: on one track, or on every track. Each position stays where it
+   *  had reached. */
+  stop(track?: string): void;
+  /** Stop, and let go of the audio device. */
+  close(): void;
+}
+
+/** How far ahead of the clock a chunk is scheduled when nothing is sounding, so its start is never in the past. */
+const LEAD_SECONDS = 0.03;
+
+/** A chunk on the device's clock and on its track. */
+interface Scheduled {
+  source: PlaybackSource;
+  at: number;
+  seconds: number;
+  startSample: number;
+  rate: number;
+}
+
+/** One track's place on the device: what is queued on it, where the next chunk starts, and how far it has sounded. */
+interface Lane {
+  readonly queued: Set<Scheduled>;
+  next: number;
+  reached: number;
+}
+
+/** Start playing on `context`. A page calls this from the gesture that asked for sound, where a browser lets an
+ *  audio device start. */
+export function livePlayback(context: PlaybackContext = new AudioContext() as unknown as PlaybackContext): LivePlayback {
+  const lanes = new Map<string, Lane>();
+  const idle = new Set<() => void>();
+  const heard = new Set<(track: string, sample: number) => void>();
+  void context.resume().catch(() => {});
+
+  const laneOf = (track: string): Lane => lanes.get(track) ?? lanes.set(track, { queued: new Set(), next: 0, reached: 0 }).get(track)!;
+
+  /** Where on its track a chunk has sounded up to, at `now`. */
+  const soundedOf = (chunk: Scheduled, now: number): number =>
+    chunk.startSample + Math.round(Math.min(Math.max(now - chunk.at, 0), chunk.seconds) * chunk.rate);
+
+  const played = (lane: Lane): number => {
+    const now = context.currentTime;
+    for (const chunk of lane.queued) if (chunk.at <= now) lane.reached = soundedOf(chunk, now);
+    return lane.reached;
+  };
+
+  const drop = (lane: Lane): void => {
+    played(lane);
+    const dropped = [...lane.queued];
+    lane.queued.clear();
+    lane.next = 0;
+    for (const chunk of dropped) {
+      chunk.source.onended = null;
+      chunk.source.stop();
+    }
+  };
+
+  const quiet = (): boolean => [...lanes.values()].every((lane) => lane.queued.size === 0);
+
+  return {
+    play(track, { startSample, pcm }, sampleRate) {
+      const lane = laneOf(track);
+      const buffer = context.createBuffer(1, pcm.length, sampleRate);
+      buffer.copyToChannel(pcm as Float32Array<ArrayBuffer>, 0);
+      const source = context.createBufferSource();
+      const chunk: Scheduled = {
+        source,
+        at: Math.max(lane.next, context.currentTime + LEAD_SECONDS),
+        seconds: pcm.length / sampleRate,
+        startSample,
+        rate: sampleRate,
+      };
+      source.buffer = buffer;
+      source.connect(context.destination);
+      source.onended = () => {
+        lane.reached = chunk.startSample + pcm.length;
+        lane.queued.delete(chunk);
+        for (const listener of [...heard]) listener(track, lane.reached);
+        if (quiet()) for (const listener of [...idle]) listener();
+      };
+      lane.next = chunk.at + chunk.seconds;
+      lane.queued.add(chunk);
+      source.start(chunk.at);
+    },
+    played: (track) => {
+      const lane = lanes.get(track);
+      return lane ? played(lane) : 0;
+    },
+    sounding: () => !quiet(),
+    onPlayed(listener) {
+      heard.add(listener);
+      return () => heard.delete(listener);
+    },
+    onIdle(listener) {
+      idle.add(listener);
+      return () => idle.delete(listener);
+    },
+    stop(track) {
+      for (const [name, lane] of lanes) if (track === undefined || name === track) drop(lane);
+    },
+    close() {
+      for (const lane of lanes.values()) drop(lane);
+      void context.close().catch(() => {});
+    },
+  };
+}

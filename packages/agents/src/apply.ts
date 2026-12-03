@@ -6,7 +6,7 @@ import type { Agent } from './Agent';
 import type { AgentPolicy, PolicyConfig } from './AgentPolicy';
 import type { Tool } from './Tool';
 import { TOOL_IMAGE_ERROR_KEY } from './Tool';
-import type { Emitter } from './emit';
+import type { Emitter, Transition } from './emit';
 import { decideBeforeDispatch, decideOnReturn, AUTH_REJECT_GUARD, type Frame, type Resolved } from './hooks';
 import { repairCapture, salvageTerminalResult } from './capture';
 import { ContextPressure } from './pressure';
@@ -287,9 +287,7 @@ export class Applier {
     const action = this.d.policy.onProduced(a, parsed, S.pressure, this.d.config);
     switch (action.type) {
       case 'free_text_return':
-        a.setResult(repairCapture(action.content, a.fmt.thinkingEndTags), 'free_text');
-        a.transition('idle');
-        yield* this.d.emit.emit({ kind: 'returned', agent: a, via: 'free_text' });
+        yield* this.d.emit.emit(endInProse(a, action.content));
         return;
       case 'idle': {
         // The span ends here, and so does the decision: every drop decides its
@@ -429,8 +427,11 @@ export class Applier {
     // the last COMPLETED transaction — the poisoned turn's own assistant text
     // is dropped so the replacement regenerates it and drives the tool itself.
     const attempt = a.healAttempt + 1;
-    if (!this.d.ladder.backendSuspect && attempt <= MAX_HEAL_ATTEMPTS && a.spec) {
-      const records = a.records.slice();
+    // A speculative agent is not healed: what its orchestrator kept of it cannot be carried to a replacement.
+    if (!this.d.ladder.backendSuspect && attempt <= MAX_HEAL_ATTEMPTS && a.spec && !a.speculative) {
+      // A nudge is on the record because it is on the branch; the lineage leaves it out, as the attended
+      // history below does.
+      const records = a.records.filter((r) => r.kind !== 'nudge');
       while (records.length > 0 && records[records.length - 1].kind === 'assistant') records.pop();
       // The ladder DECIDES the heal; the loop FORGES it at the next observe,
       // after the prune pass — a replacement forks the spine and needs the
@@ -459,6 +460,14 @@ export class Applier {
   *failSettled(a: Agent, reason: SettleFailure, detail: string, rc?: number): Operation<void> {
     yield* failSettled(this.d.emit, a, reason, detail, rc);
   }
+}
+
+/** A turn ends as the agent's answer in prose: its result, the end of its span, and the announcement the caller
+ *  sends. Shared with the executor, which ends a running agent this way when the spine takes its branch. */
+export function endInProse(a: Agent, content: string): Transition {
+  a.setResult(repairCapture(content, a.fmt.thinkingEndTags), 'free_text');
+  a.transition('idle');
+  return { kind: 'returned', agent: a, via: 'free_text' };
 }
 
 /** The ladder's bottom rung: the agent is DISCARDED — announced, pruned, never

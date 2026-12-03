@@ -13,16 +13,28 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { Bridge, Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
 import { CHANNELS } from './preload-channels';
 import { subscribeSeeded } from './seeded-subscription';
+import { pageChannels } from './page-channel';
+import type { PagePort } from './page-channel';
 
 export { CHANNELS };
 
 export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): void {
+  // Main hands the engine one end of a port pair and posts the other here. A port cannot cross the context bridge,
+  // so it stays on this side and the page is handed the channel over it.
+  const channelFor = pageChannels({
+    request: (stream) => ipcRenderer.invoke(CHANNELS.live, stream) as Promise<boolean>,
+    onPort(listener) {
+      const posted = (event: { ports: readonly unknown[] }, stream: string): void => listener(stream, event.ports[0] as PagePort);
+      ipcRenderer.on(CHANNELS.live, posted);
+      return () => { ipcRenderer.removeListener(CHANNELS.live, posted); };
+    },
+  });
   const api: Bridge<E, C, S> = {
     onEvent(cb: (frame: Frame<E>) => void): () => void {
-      // Told what it missed first: the frames main retained, then the live stream in order. A view that
+      // Told what it missed first: the frames main retained, then each frame as it arrives, in order. A view that
       // mounts once the installer has cleared has missed the harness's opening frames otherwise.
       return subscribeSeeded<Frame<E>>({
-        live: (deliver) => {
+        subscribe: (deliver) => {
           const h = (_e: unknown, frame: Frame<E>): void => deliver(frame);
           ipcRenderer.on(CHANNELS.event, h);
           return () => { ipcRenderer.removeListener(CHANNELS.event, h); };
@@ -38,7 +50,7 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     },
     onSession(cb: (state: SessionState) => void): () => void {
       // A renderer that has just loaded needs where things stand, not only what changes next: a
-      // session can sit at `live` for hours. The push wins a race with the answer, because the
+      // session can sit at `ready` for hours. The push wins a race with the answer, because the
       // answer was true when it was asked and the push is true now.
       let heard = false;
       const h = (_e: unknown, state: SessionState): void => { heard = true; cb(state); };
@@ -67,6 +79,7 @@ export function preloadBridge<E, C, S>(contentOrigin = 'attachment://store'): vo
     contentOrigin(): string {
       return contentOrigin;
     },
+    live: channelFor,
   };
   contextBridge.exposeInMainWorld('harness', api);
 }

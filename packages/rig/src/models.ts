@@ -177,6 +177,32 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 473_136_265,
   },
   {
+    id: 'silero-vad', role: 'transcription.detector', label: 'Silero VAD · v4',
+    // Our repack: the detector as sherpa-onnx distributes it (16 kHz), with the MIT licence it is shared under.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/silero-vad-fda1d14d.tar.gz'],
+    sha256: 'fda1d14dcf77c945e746a0a24abc2be4f9d8ee459fa0b6f6fe0b00107551de17',
+    sizeBytes: 510_061,
+  },
+  {
+    id: 'pocket-tts-int8', role: 'speech', label: 'Pocket TTS · int8',
+    // Our repack: Kyutai's weights as sherpa-onnx distributes them, with the voice the model speaks in (Alba MacKenna,
+    // "casual") and the licence both are shared under, CC BY 4.0, as one `.tar.gz` whose manifest names every file.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/pocket-tts-int8-fd3891ad.tar.gz'],
+    sha256: 'fd3891ad88a67783103c56c9ba23f7407a099d15f152c97b88b1d9cccb4ff4d3',
+    sizeBytes: 109_094_083,
+  },
+  {
+    id: 'pocket-tts-2026-10-int8', role: 'speech', label: 'Pocket TTS · October 2026 · int8',
+    // Our own export of Kyutai's later English weights, which read years and sentence-final numbers the earlier ones
+    // misread. Packed as the entry above is: Alba MacKenna's voice and the CC BY 4.0 licence inside one `.tar.gz`.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/pocket-tts-2026-10-int8-b4046093.tar.gz'],
+    sha256: 'b40460933030cff6da31ac19a8843f3d937d85c682c34cdcf395edb6776cd261',
+    sizeBytes: 99_967_058,
+  },
+  {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
       'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/Qwen3-ASR-0.6B-Q8_0.gguf',

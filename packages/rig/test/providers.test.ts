@@ -37,6 +37,7 @@ describe('the provider table', () => {
   it('every row names what it acquires, in a reader\'s words — the install\'s step label is made of it', () => {
     expect(Object.fromEntries(Object.entries(providers).map(([k, row]) => [k, row.name]))).toEqual({
       reranker: 'reranker', vision: 'vision projector', embedding: 'embedding model', transcription: 'transcription model',
+      'transcription-turn-detection': 'turn detection model', speech: 'speech model',
     });
   });
 
@@ -45,27 +46,37 @@ describe('the provider table', () => {
     expect(Object.keys(table)).toEqual([...TRANSCRIPTION_RUNNERS]);
   });
 
+  it('the runner key\'s description names every runtime a block may choose, so a reader is never offered fewer than exist', () => {
+    const described = ((modelSettings['model.transcription.runner'] as ConfigKey).describe ?? '').toLowerCase().replace(/[^a-z]/g, '');
+    for (const runner of TRANSCRIPTION_RUNNERS) expect(described, runner).toContain(runner);
+  });
+
   it('the transcription row names its runtimes; Cactus refuses tuning it would ignore, and llama.cpp requires a projector', () => {
     const runtimes = (providers.transcription as unknown as {
       runtimes: Record<string, {
         refuse?: (block: Record<string, unknown>) => string | undefined;
         needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined;
-        archive?: string; projector?: unknown;
+        archive?: string; companion?: unknown;
       }>;
     }).runtimes;
     expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp', 'sherpa']);
     expect(runtimes.cactus?.archive).toBe('cact');
-    expect(runtimes.llamacpp?.projector).toBeDefined();
+    expect(runtimes.llamacpp?.companion).toBeDefined();
     // Refusal is about acquisition: a projector or a catalog id would fetch a file the engine never reads. Every
     // block carries the schema's tuning defaults, so those are not a signal of intent and are not refused.
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 4096, maxTokens: 512 })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 8192, maxTokens: 1024 })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { id: 'pair' } })).toMatch(/model\.transcription\.projector\.id/);
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { path: './p.gguf' } })).toMatch(/model\.transcription\.projector\.path/);
+    // The same for a detector of speech: only a runtime that listens live reads one.
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', detector: { id: 'silero-vad' } })).toMatch(/does not listen live.*model\.transcription\.detector\.id.*runner: sherpa/);
+    expect(runtimes.llamacpp?.refuse?.({ id: 'd', detector: { path: './d.tar.gz' } })).toMatch(/does not listen live.*model\.transcription\.detector\.path/);
+    expect(runtimes.sherpa?.refuse?.({ id: 'p', detector: { id: 'silero-vad' } })).toBeUndefined();
     // A catalog id is read: it resolves a `.cact` into its own slot (models.ts), so it is not refused.
     expect(runtimes.cactus?.refuse?.({ id: 'whistle' })).toBeUndefined();
     expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
-    expect(runtimes.llamacpp?.refuse).toBeUndefined();
+    // llama.cpp reads a projector, so it refuses nothing about one.
+    expect(runtimes.llamacpp?.refuse?.({ id: 'd', projector: { id: 'pair' } })).toBeUndefined();
     // A runtime the project does not ship says what this machine needs; one that ships says nothing.
     expect(runtimes.cactus?.needs?.({ env: {} })).toMatch(/LLOYAL_CACTUS_BIN/);
     // The sherpa addon is a peer too, and its override names what a gate could not find.
@@ -73,6 +84,32 @@ describe('the provider table', () => {
     expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
       .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
     expect(runtimes.llamacpp?.needs).toBeUndefined();
+  });
+
+  it('the speech row has one runtime, sherpa over a bundle, which says what this machine needs', () => {
+    const runtimes = (providers.speech as unknown as {
+      runtimes: Record<string, { archive?: string; companion?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+    }).runtimes;
+    expect(Object.keys(runtimes)).toEqual(['sherpa']);
+    expect(runtimes.sherpa?.archive).toBe('bundle');
+    expect(runtimes.sherpa?.companion).toBeUndefined();
+    expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
+      .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
+    // One runtime, so no key chooses among them.
+    expect(modelSettings['model.speech.runner' as keyof typeof modelSettings]).toBeUndefined();
+  });
+
+  it('the turn detection row has one runtime, ONNX over a bundle, which says what this machine needs', () => {
+    const runtimes = (providers['transcription-turn-detection'] as unknown as {
+      runtimes: Record<string, { archive?: string; companion?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+    }).runtimes;
+    expect(Object.keys(runtimes)).toEqual(['onnx']);
+    expect(runtimes.onnx?.archive).toBe('bundle');
+    // A service of its own beside transcription: nothing pairs it, and it pairs nothing.
+    expect(runtimes.onnx?.companion).toBeUndefined();
+    expect(runtimes.onnx?.needs?.({ env: { LLOYAL_ONNX_MODULE: '/nowhere/onnxruntime-node' } }))
+      .toMatch(/onnx: no-addon \(LLOYAL_ONNX_MODULE names \/nowhere\/onnxruntime-node, which does not resolve as onnxruntime-node\)/);
+    expect(modelSettings['model.transcription-turn-detection.runner' as keyof typeof modelSettings]).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

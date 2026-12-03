@@ -43,6 +43,7 @@ export type { AdmitOpts, AdmitResult, AdmitSelect, AdmittedPassage } from './adm
 // The service contract, consumer side: the closed set, the bound bag, the one accessor. Node-free; the
 // providers that fulfil it are `@lloyal-labs/rig/node`'s.
 export { SERVICES, Services, service } from './services';
+export { LiveChannelsCtx } from './live-channels';
 export type { ServiceMap, Service, Trunk } from './services';
 // The ability contract: what a signed package declares and constructs, and the contexts its factory reads.
 export { AbilityRegistryCtx } from './ability-types';
@@ -159,7 +160,9 @@ export type { AbilityDescriptor } from './ability-descriptors';
 export type { HostResourcesEvent } from './host-resources';
 export { bufferedCommandSignal } from './buffered-command-signal';
 export { HarnessExit } from './harness-exit';
-export type { AppliedBias, BiasMechanism, Transcriber, Transcription, TranscriptBias } from './transcription';
+export type { AppliedBias, BiasMechanism, LiveReading, LiveTranscript, SpeechEdge, Transcriber, Transcription, TranscriptBias, TranscriptionPolicy } from './transcription';
+export type { Speech } from './speech';
+export type { TurnDetector } from './turn-detection';
 export { useVoiceCommands } from './voice';
 export { useVideoCommands } from './video';
 export type { VideoCommandsOptions, VideoSettings } from './video';

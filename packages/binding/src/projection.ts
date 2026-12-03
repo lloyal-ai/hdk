@@ -23,6 +23,7 @@
  */
 
 import type { SessionState } from "./session";
+import type { EngineChannel } from "./channel";
 
 /** The view's transport link: 'connecting' at load, 'connected' once the host
  *  is ready, 'lost' when the socket dies under a live view. An in-process
@@ -113,6 +114,11 @@ export interface Bridge<E, C, S> {
   /** The origin of the content plane — where bytes live — or absent when the
    *  bridge has no plane. */
   contentOrigin?(): string;
+  /** The channel of a live stream the engine has opened: everything addressed to
+   *  that stream, samples and control alike, travels on it. Closing it, or the
+   *  view going away, closes the stream. Absent where a placement has no way to
+   *  carry a stream, and a view offers nothing live there. */
+  live?(stream: string): Promise<EngineChannel>;
 }
 
 export interface Projection<S> {

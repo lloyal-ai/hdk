@@ -14,7 +14,7 @@
 import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Agent } from './Agent';
-import type { SpawnRefusal } from './state';
+import type { FastForwardRefusal, SpawnRefusal } from './state';
 import type { SpawnOutcome } from './types';
 
 /** A spawn the pool could not seat, and why. Thrown from `PoolContext.spawn`;
@@ -35,6 +35,15 @@ export class ExtensionRefused extends Error {
   constructor(readonly tokens: number) {
     super(`useAgentPool: cannot fit spine extension (${tokens} tokens) — nothing left to free KV`);
     this.name = 'ExtensionRefused';
+  }
+}
+
+/** A branch the spine did not take, and why. Thrown from `PoolContext.fastForwardSpine`; nothing was changed,
+ *  so the agent and its branch are as they were and the orchestrator decides what becomes of them. */
+export class FastForwardRefused extends Error {
+  constructor(readonly reason: FastForwardRefusal, readonly agentId: number) {
+    super(`useAgentPool: the spine was not fast-forwarded to agent ${agentId}: ${reason}`);
+    this.name = 'FastForwardRefused';
   }
 }
 

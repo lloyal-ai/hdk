@@ -95,7 +95,7 @@ const relay: Adapter = {
       fork: ((...args: unknown[]) => engineChildOf((forked.fork as unknown as (...a: unknown[]) => never)(...args))) as never,
     });
     const child = forked.state.child!;
-    child.emit('message', { t: 'ready' });   // the child's own ready: relay reads it as `live`
+    child.emit('message', { t: 'ready' });   // the child's own ready frame: relay reads it as the `ready` phase
     try {
       await body({ socket, endHarness: async () => { child.emit('exit', 0, null); await tick(); } });
     } finally {
