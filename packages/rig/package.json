@@ -58,12 +58,14 @@
     "ignore": "^7.0.5",
     "linkedom": "^0.18.12",
     "semver": "^7.8.1",
+    "tar-stream": "^3.3.0",
     "ws": "^8.18.0",
     "yaml": "^2.9.0",
     "zod": "^4.6.5"
   },
   "peerDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.2.0"
+    "@lloyal-labs/lloyal.node": "^4.2.0",
+    "sherpa-onnx-node": "^2.0.3"
   },
   "files": [
     "dist/",
@@ -72,5 +74,10 @@
   ],
   "devDependencies": {
     "@types/ws": "^8.18.1"
+  },
+  "peerDependenciesMeta": {
+    "sherpa-onnx-node": {
+      "optional": true
+    }
   }
 }

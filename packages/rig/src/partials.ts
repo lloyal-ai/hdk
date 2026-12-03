@@ -1,0 +1,103 @@
+/**
+ * The partials nobody owns.
+ *
+ * A download's partial is a file and a materialise's is a directory, but the naming is the same — `<dest>.<pid>.<hex>
+ * .partial` — so one sweep removes either whose writing process is gone. It lives in its own module because the
+ * resolver and the formats it opens both need it without importing each other.
+ *
+ * @category Rig
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { stopped } from './stops';
+
+/** Whether a process is alive: the zero signal probes without sending. `EPERM` is a live process we may not signal. */
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/**
+ * Remove the partials nobody owns: a download's partial is named for the process writing it, so one whose
+ * process is gone — killed mid-download, crashed, the machine off — belongs to nobody and would sit in the
+ * slot at model size for good. Swept on every resolve of the slot — the one moment it is looked at, full or
+ * not — and before every fetch into it. A partial whose process is alive is another fetch in flight and is
+ * left alone. Returns what was removed.
+ *
+ * @category Rig
+ */
+export function sweepAbandonedPartials(dest: string): string[] {
+  const dir = path.dirname(dest);
+  const base = path.basename(dest);
+  const removed: string[] = [];
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return removed; }
+  for (const name of names) {
+    const m = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(\\d+)\\.[0-9a-f]+\\.partial$`).exec(name);
+    if (!m || alive(Number(m[1]))) continue;
+    try {
+      // A download's partial is a file; a materialise's is a directory. The naming is the same, so the sweep is.
+      if (fs.lstatSync(path.join(dir, name)).isDirectory()) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      else fs.unlinkSync(path.join(dir, name));
+      removed.push(name);
+    } catch { /* gone already, or not ours to remove */ }
+  }
+  return removed;
+}
+
+
+/** A partial being written: publish it by rename, or discard it. Both are idempotent enough to call in a `finally`. */
+export interface Staging {
+  /** Where the payload is written. A file for a download, a directory for a materialise. */
+  readonly partial: string;
+  /**
+   * Move it into place, never while the caller has stopped.
+   *
+   * By default an existing destination wins: a concurrent writer may already have published a verified copy, and the
+   * download's answer is that copy rather than an error. `replace` is for a destination known to be stale — a
+   * materialised directory whose archive changed — where keeping the old bytes would be the bug.
+   */
+  publish(opts?: { replace?: boolean }): void;
+  /** Remove it: a failed attempt, or a stop. */
+  discard(): void;
+}
+
+/**
+ * Stage a write beside its destination.
+ *
+ * One primitive for the two things that acquire bytes: a download streams into a file and a materialise unpacks into
+ * a directory, but both stage under a name that says who is writing, publish by rename, clean up when they fail, and
+ * are swept when the writer dies. Sharing the primitive is what makes "the same discipline" true rather than a claim
+ * two call sites keep by hand.
+ */
+export function stage(dest: string, signal?: AbortSignal): Staging {
+  sweepAbandonedPartials(dest);
+  const partial = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.partial`;
+  return {
+    partial,
+    publish(opts: { replace?: boolean } = {}): void {
+      if (signal?.aborted) throw stopped(signal);
+      if (opts.replace === true) rm(dest);
+      // Windows `rename` fails when the destination exists, and a concurrent writer may have published a verified
+      // copy there, so a destination that appeared is kept rather than reported as an error.
+      try {
+        fs.renameSync(partial, dest);
+      } catch (err) {
+        if (!fs.existsSync(dest)) throw err;
+        rm(partial);
+      }
+    },
+    discard(): void {
+      rm(partial);
+    },
+  };
+}
+
+/** Remove a partial, file or directory, without caring which it turned out to be. */
+function rm(partial: string): void {
+  try {
+    fs.rmSync(partial, { recursive: true, force: true });
+  } catch {
+    /* best effort: gone already, or not ours to remove */
+  }
+}

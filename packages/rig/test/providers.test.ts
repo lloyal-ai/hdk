@@ -5,23 +5,32 @@ import { describe, it, expect } from 'vitest';
 import { SERVICES } from '../src/services';
 import { providers } from '../src/providers';
 import { modelSettings } from '../src/config';
+import { TRANSCRIPTION_RUNNERS } from '../src/runtimes';
 import type { ConfigKey } from '../src/config';
 
 describe('the provider table', () => {
-  it('has a row for every service, and every row binds or joins the trunk — never both, never neither', () => {
+  it('has a row for every service, and every row binds, joins the trunk, or names the runtimes that bind it — one of the three', () => {
     expect(Object.keys(providers).sort()).toEqual([...SERVICES].sort());
     for (const name of SERVICES) {
-      const row = providers[name] as { bind?: unknown; trunk?: unknown };
-      expect([typeof row.bind, typeof row.trunk].filter((t) => t === 'function'), name).toHaveLength(1);
+      // One shape: every row declares at least one runtime, and every runtime binds — unless the row joins the
+      // trunk, in which case the service contributes to the resident context instead of binding an instance.
+      const row = providers[name] as { runtimes: Record<string, { bind?: unknown }>; trunk?: unknown };
+      const joinsTrunk = typeof row.trunk === 'function';
+      expect(Object.keys(row.runtimes).length, name).toBeGreaterThan(0);
+      for (const [key, runtime] of Object.entries(row.runtimes)) {
+        expect(typeof runtime.bind, `${name}/${key}`).toBe(joinsTrunk ? 'undefined' : 'function');
+      }
     }
   });
 
   it('the vision row derives the projector the catalog pairs with the llm, and nothing under a path: llm or an unpaired id', () => {
-    const { derive, trunk } = providers.vision;
+    const { derive } = providers.vision.runtimes.llamacpp!;
+    const { trunk } = providers.vision;
     expect(derive!({ llm: { id: 'qwen3.5-4b' } })).toEqual({ id: 'qwen3.5-4b-mmproj' });
     expect(derive!({ llm: { path: '/m.gguf' } })).toBeUndefined();
     expect(derive!({ llm: { id: 'not-in-the-catalog' } })).toBeUndefined();
     expect(derive!({ llm: {} })).toBeUndefined();
+    expect(derive!({})).toBeUndefined();
     expect(trunk!('/models/vision/p.gguf', { minTokens: 64, maxTokens: 512 })).toEqual({ mmprojPath: '/models/vision/p.gguf', imageMinTokens: 64, imageMaxTokens: 512 });
   });
 
@@ -31,8 +40,43 @@ describe('the provider table', () => {
     });
   });
 
+  it('the transcription row\'s runtimes are the declared list, so neither the choices nor the default can drift', () => {
+    const table = providers.transcription.runtimes;
+    expect(Object.keys(table)).toEqual([...TRANSCRIPTION_RUNNERS]);
+  });
+
+  it('the transcription row names its runtimes; Cactus refuses tuning it would ignore, and llama.cpp requires a projector', () => {
+    const runtimes = (providers.transcription as unknown as {
+      runtimes: Record<string, {
+        refuse?: (block: Record<string, unknown>) => string | undefined;
+        needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined;
+        archive?: string; projector?: unknown;
+      }>;
+    }).runtimes;
+    expect(Object.keys(runtimes).sort()).toEqual(['cactus', 'llamacpp', 'sherpa']);
+    expect(runtimes.cactus?.archive).toBe('cact');
+    expect(runtimes.llamacpp?.projector).toBeDefined();
+    // Refusal is about acquisition: a projector or a catalog id would fetch a file the engine never reads. Every
+    // block carries the schema's tuning defaults, so those are not a signal of intent and are not refused.
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 4096, maxTokens: 512 })).toBeUndefined();
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', context: 8192, maxTokens: 1024 })).toBeUndefined();
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { id: 'pair' } })).toMatch(/model\.transcription\.projector\.id/);
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact', projector: { path: './p.gguf' } })).toMatch(/model\.transcription\.projector\.path/);
+    // A catalog id is read: it resolves a `.cact` into its own slot (models.ts), so it is not refused.
+    expect(runtimes.cactus?.refuse?.({ id: 'whistle' })).toBeUndefined();
+    expect(runtimes.cactus?.refuse?.({ path: '/w.cact' })).toBeUndefined();
+    expect(runtimes.llamacpp?.refuse).toBeUndefined();
+    // A runtime the project does not ship says what this machine needs; one that ships says nothing.
+    expect(runtimes.cactus?.needs?.({ env: {} })).toMatch(/LLOYAL_CACTUS_BIN/);
+    // The sherpa addon is a peer too, and its override names what a gate could not find.
+    expect(runtimes.sherpa?.needs?.({ env: {} })).toMatch(/sherpa-onnx-node/);
+    expect(runtimes.sherpa?.needs?.({ env: { LLOYAL_SHERPA_MODULE: '/nowhere/sherpa-onnx-node' } }))
+      .toMatch(/LLOYAL_SHERPA_MODULE names \/nowhere/);
+    expect(runtimes.llamacpp?.needs).toBeUndefined();
+  });
+
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {
-    const row = providers.embedding as unknown as { bind: (artifact: string, block: Record<string, unknown>) => unknown; refuse: (block: Record<string, unknown>) => string | undefined };
+    const row = providers.embedding.runtimes.llamacpp as unknown as { bind: (artifact: string, block: Record<string, unknown>) => unknown; refuse: (block: Record<string, unknown>) => string | undefined };
     expect(typeof row.bind).toBe('function');
     expect(row.refuse({ path: '/e.gguf', context: 2048 })).toMatch(/`model\.embedding\.pooling`/);
     expect(row.refuse({ id: 'not-in-the-catalog', context: 2048 })).toMatch(/`model\.embedding\.pooling`/);

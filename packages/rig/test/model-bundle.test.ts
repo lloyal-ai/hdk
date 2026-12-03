@@ -1,0 +1,218 @@
+/**
+ * A model that is several files, arriving as one artifact.
+ *
+ * The resolver's discipline is what is under test, not a helper beside it: a bundle is materialised as part of
+ * resolving a slot, with the same partial-then-rename and the same sweep as a download, cancellable by the same
+ * signal. Archives are built with the real `tar`, in the order our repack writes them — manifest first — so the
+ * reader meets pax/ustar headers rather than a writer invented for the test.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { Stopped, resolveModel, sweepAbandonedPartials, slotOf } from '../src/models';
+
+const roots: string[] = [];
+afterEach(() => roots.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
+
+/** A throwaway project root, with `models/transcription/` ready for an artifact. */
+const project = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'bundle-e2e-'));
+  roots.push(dir);
+  mkdirSync(join(dir, 'models', 'transcription'), { recursive: true });
+  return dir;
+};
+
+const manifest = (files: Record<string, string>, family = 'whisper'): string =>
+  JSON.stringify({ version: 1, family, files });
+
+/** What a whisper bundle is made of: the family whose file set is smallest, so each test names what it needs. */
+const WHISPER = { encoder: 'encoder.int8.onnx', decoder: 'decoder.int8.onnx', tokens: 'tokens.txt' };
+const whisperFiles = (body = 'x') => [
+  ['manifest.json', manifest(WHISPER)] as const,
+  ['encoder.int8.onnx', body] as const,
+  ['decoder.int8.onnx', body] as const,
+  ['tokens.txt', body] as const,
+];
+
+/**
+ * A `.tar.gz` written the way our repack writes one: the manifest first, then each file, in that order. `tar`
+ * takes the list in the order given, so the archive's first entry is the one a reader needs first.
+ */
+function bundle(root: string, id: string, entries: readonly (readonly [string, string])[]): string {
+  const staging = mkdtempSync(join(tmpdir(), 'bundle-stage-'));
+  roots.push(staging);
+  for (const [name, body] of entries) writeFileSync(join(staging, name.replace(/^\.\.?\//, 'x-')), body);
+  const out = join(root, 'models', 'transcription', `${id}.tar.gz`);
+  const args = ['-czf', out, '-C', staging, ...entries.map(([name]) => name.replace(/^\.\.?\//, 'x-'))];
+  // `COPYFILE_DISABLE` keeps macOS's AppleDouble `._name` sidecars out, so the archive is what a Linux repack writes.
+  const tar = spawnSync('tar', args, { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  if (tar.status !== 0) throw new Error(`tar failed: ${tar.stderr}`);
+  return out;
+}
+
+const spec = (path: string) => ({ path });
+
+/**
+ * An archive written by hand, because the task here is what a hostile one can do: `tar` sanitises `..` on the way in,
+ * so a traversal case cannot be produced by the tool whose behaviour it exercises.
+ */
+function rawBundle(root: string, id: string, entries: readonly (readonly [string, string])[]): string {
+  const block = (name: string, size: number): Buffer => {
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 'utf8');
+    header.write('0000644\0', 100, 'utf8');
+    header.write('0000000\0', 108, 'utf8');
+    header.write('0000000\0', 116, 'utf8');
+    header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'utf8');
+    header.write('00000000000\0', 136, 'utf8');
+    header.write('0', 156, 'utf8');
+    header.write('ustar\0', 257, 'utf8');
+    header.write('00', 263, 'utf8');
+    // The checksum is computed with its own field as spaces, which is what makes a hand-written header valid.
+    header.fill(0x20, 148, 156);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'utf8');
+    return header;
+  };
+  const parts: Buffer[] = [];
+  for (const [name, body] of entries) {
+    const bytes = Buffer.from(body, 'utf8');
+    parts.push(block(name, bytes.length), bytes, Buffer.alloc((512 - (bytes.length % 512)) % 512));
+  }
+  parts.push(Buffer.alloc(1024));
+  const out = join(root, 'models', 'transcription', `${id}.tar.gz`);
+  writeFileSync(out, gzipSync(Buffer.concat(parts)));
+  return out;
+}
+
+describe('a model that is several files', () => {
+  it('materialises beside its slot as part of resolving it, taking only what the manifest names', async () => {
+    const root = project();
+    const archive = bundle(root, 'parakeet', [
+      ['manifest.json', manifest(WHISPER)],
+      ['encoder.int8.onnx', 'ENCODER'],
+      ['decoder.int8.onnx', 'DECODER'],
+      ['tokens.txt', 'a 0\nb 1\n'],
+      ['unused.int8.onnx', 'CARRIED BUT NOT NAMED'],
+    ]);
+
+    const resolved = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    const dir = join(root, slotOf('transcription', 'parakeet', 'bundle').replace(/\.tar\.gz$/, ''));
+    // What the runtime opens is the directory, not the tarball.
+    expect(resolved).toBe(dir);
+    expect(readFileSync(join(dir, 'encoder.int8.onnx'), 'utf8')).toBe('ENCODER');
+    expect(readFileSync(join(dir, 'decoder.int8.onnx'), 'utf8')).toBe('DECODER');
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('a 0\nb 1\n');
+    expect(existsSync(join(dir, 'unused.int8.onnx'))).toBe(false);
+    expect(existsSync(join(dir, '.digest'))).toBe(true);
+  });
+
+  it('refuses an archive that names a file it does not hold, and leaves nothing behind', async () => {
+    const root = project();
+    // The manifest names its whole family and the archive holds only part of it.
+    const archive = bundle(root, 'partial', [
+      ['manifest.json', manifest(WHISPER)],
+      ['encoder.int8.onnx', 'ENCODER'],
+    ]);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }))
+      .rejects.toThrow(/names and does not hold: decoder\.int8\.onnx, tokens\.txt/);
+    // No directory, and no partial: a refused bundle is not a half-materialised one.
+    expect(existsSync(join(root, 'models', 'transcription', 'partial'))).toBe(false);
+    expect(existsSync(join(root, 'models', 'transcription', 'partial.tar.gz'))).toBe(true);
+  });
+
+  it('refuses a bundle whose files do not match the family it claims', async () => {
+    const root = project();
+    // A transducer without a joiner: the statement and the contents disagree, and an engine would fail to load it.
+    const archive = bundle(root, 'family', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'transducer', files: { encoder: 'e.onnx', decoder: 'd.onnx', tokens: 't.txt' } })],
+      ['e.onnx', 'E'], ['d.onnx', 'D'], ['t.txt', 'T'],
+    ]);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }))
+      .rejects.toThrow(/a transducer bundle is missing: joiner/);
+  });
+
+  it('refuses an entry that would escape the directory it is extracted into', async () => {
+    const root = project();
+    const archive = rawBundle(root, 'escape', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'whisper', files: { ...WHISPER, tokens: '../outside.txt' } })],
+      ['encoder.int8.onnx', 'E'], ['decoder.int8.onnx', 'D'], ['../outside.txt', 'ESCAPED'],
+    ]);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }))
+      .rejects.toThrow(/escapes its directory/);
+    expect(existsSync(join(root, 'models', 'transcription', 'outside.txt'))).toBe(false);
+  });
+
+  it('materialises once, and again when the archive changes underneath it', async () => {
+    const root = project();
+    const archive = bundle(root, 'model', whisperFiles('first'));
+    const dir = join(root, 'models', 'transcription', 'model');
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('first');
+
+    // Same archive, same marker: the files on disk are the answer, not a rewrite.
+    writeFileSync(join(dir, 'tokens.txt'), 'edited by hand');
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('edited by hand');
+
+    // A different archive at the same path re-materialises: a new quant must not load the old bytes.
+    bundle(root, 'model', whisperFiles('second'));
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('second');
+  });
+
+  it('carries a transducer vocabulary as a named file, replaced with the archive like everything else', async () => {
+    const root = project();
+    const files = { encoder: 'e.onnx', decoder: 'd.onnx', joiner: 'j.onnx', tokens: 'tokens.txt', bpeVocab: 'bpe.vocab' };
+    const archive = bundle(root, 'vocab', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'transducer', files })],
+      ['e.onnx', 'E'], ['d.onnx', 'D'], ['j.onnx', 'J'],
+      ['tokens.txt', 'loyal 1\nlloyal 2\n'],
+      ['bpe.vocab', 'loyal\t-1.0\nlloyal\t-1.0\n'],
+    ]);
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(dir, 'bpe.vocab'), 'utf8')).toBe('loyal\t-1.0\nlloyal\t-1.0\n');
+
+    // Different tokens at the same path: the vocabulary is materialised with them, never left over.
+    bundle(root, 'vocab', [
+      ['manifest.json', JSON.stringify({ version: 1, family: 'transducer', files })],
+      ['e.onnx', 'E2'], ['d.onnx', 'D2'], ['j.onnx', 'J2'],
+      ['tokens.txt', 'hello 1\n'], ['bpe.vocab', 'hello\t-1.0\n'],
+    ]);
+    const fresh = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(readFileSync(join(fresh, 'bpe.vocab'), 'utf8')).toBe('hello\t-1.0\n');
+    expect(readFileSync(join(fresh, 'e.onnx'), 'utf8')).toBe('E2');
+  });
+
+  it('sweeps a partial directory whose process is gone, as it does for a download', async () => {
+    const root = project();
+    const archive = bundle(root, 'swept', whisperFiles());
+    // A materialise that died mid-way: named for a process that no longer exists.
+    const dead = join(root, 'models', 'transcription', 'swept.999999.deadbeef.partial');
+    mkdirSync(dead, { recursive: true });
+    writeFileSync(join(dead, 'tokens.txt'), 'half');
+
+    expect(sweepAbandonedPartials(join(root, 'models', 'transcription', 'swept'))).toContain('swept.999999.deadbeef.partial');
+    expect(existsSync(dead)).toBe(false);
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+  });
+
+  it('stops when its caller says so, and leaves no partial behind', async () => {
+    const root = project();
+    const archive = bundle(root, 'stopped', whisperFiles());
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(resolveModel({
+      projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle', signal: controller.signal,
+    })).rejects.toBeInstanceOf(Stopped);
+
+    const dir = join(root, 'models', 'transcription', 'stopped');
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(join(root, 'models', 'transcription'))).toBe(true);
+  });
+});

@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import { connectWss } from "@lloyal-labs/binding/web";
 
-// Mock node:child_process.fork to hand back a controllable fake child, so the
-// bridge's lifecycle + routing + cleanup can be exercised without a real bin.
+// A controllable fake child, so the bridge's lifecycle, routing and cleanup are exercised without a real bin.
 const h = vi.hoisted(() => {
   // Hand-rolled fork-child fake: a hoisted factory runs BEFORE module imports,
   // so it can't reference the imported EventEmitter.
@@ -16,6 +15,10 @@ const h = vi.hoisted(() => {
       kill: vi.fn(() => {
         child.killed = true;
       }),
+      off(ev: string, cb: (...a: unknown[]) => void) {
+        listeners[ev] = (listeners[ev] ?? []).filter((l) => l !== cb);
+        return child;
+      },
       on(ev: string, cb: (...a: unknown[]) => void) {
         (listeners[ev] ??= []).push(cb);
       },
@@ -32,9 +35,11 @@ const h = vi.hoisted(() => {
   });
   return { state, fork };
 });
-vi.mock("node:child_process", () => ({ fork: h.fork }));
 
 import { bridgeConnection, type RelaySocket } from "../src/index";
+import { engineChildOf, type EngineOpener } from "@lloyal-labs/binding/node";
+
+const fakeFork = { fork: ((...args: unknown[]) => engineChildOf((h.fork as unknown as (...a: unknown[]) => never)(...args))) as unknown as EngineOpener };
 
 class FakeSocket extends EventEmitter {
   sent: string[] = [];
@@ -59,6 +64,7 @@ describe("bridgeConnection", () => {
     const states: { phase: string; code?: number }[] = [];
     bridgeConnection(asSocket(socket), {
       harness: { bin: "x" },
+      ...fakeFork,
       onState: (s) => states.push(s),
     });
     const child = h.state.child!;
@@ -94,7 +100,7 @@ describe("bridgeConnection", () => {
 
   it("stops routing after the socket closes (no send-after-close crash)", () => {
     const socket = new FakeSocket();
-    bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     const child = h.state.child!;
     socket.emit("close"); // client disconnects → dispose → closed
     socket.send.mockClear();
@@ -105,7 +111,7 @@ describe("bridgeConnection", () => {
 
   it("guards child.send when the child is disconnected (no crash)", () => {
     const socket = new FakeSocket();
-    bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     const child = h.state.child!;
     child.connected = false;
     child.send.mockImplementation(() => {
@@ -125,7 +131,7 @@ describe("bridgeConnection", () => {
 
   it("dispose kills the child", () => {
     const socket = new FakeSocket();
-    const dispose = bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    const dispose = bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     const child = h.state.child!;
     dispose();
     expect(child.kill).toHaveBeenCalled();
@@ -136,14 +142,14 @@ describe("bridgeConnection", () => {
     socket.send.mockImplementation(() => {
       throw new Error("dead socket");
     });
-    bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     expect(h.fork).not.toHaveBeenCalled();
     expect(socket.close).toHaveBeenCalled();
   });
 
   it("a send failure tears down: kills the child and closes the socket", () => {
     const socket = new FakeSocket();
-    bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     const child = h.state.child!;
     socket.send.mockImplementation(() => {
       throw new Error("dead socket");
@@ -161,6 +167,7 @@ describe("bridgeConnection", () => {
     });
     const dispose = bridgeConnection(asSocket(socket), {
       harness: { bin: "nope" },
+      ...fakeFork,
       onState: (s) => states.push(s),
     });
     expect(states.map((s) => s.phase)).toEqual(["warming", "died"]);
@@ -177,6 +184,7 @@ describe("bridgeConnection", () => {
     const states: { phase: string }[] = [];
     bridgeConnection(asSocket(socket), {
       harness: { bin: "x" },
+      ...fakeFork,
       onState: (s) => states.push(s),
     });
     const child = h.state.child!;
@@ -191,6 +199,7 @@ describe("bridgeConnection", () => {
     const states: { phase: string }[] = [];
     bridgeConnection(asSocket(socket), {
       harness: { bin: "x" },
+      ...fakeFork,
       onState: (s) => states.push(s),
     });
     const child = h.state.child!;
@@ -201,7 +210,7 @@ describe("bridgeConnection", () => {
 
   it("stops forwarding commands to the child after dispose", () => {
     const socket = new FakeSocket();
-    const dispose = bridgeConnection(asSocket(socket), { harness: { bin: "x" } });
+    const dispose = bridgeConnection(asSocket(socket), { harness: { bin: "x" }, ...fakeFork });
     const child = h.state.child!;
     dispose();
     child.send.mockClear();
@@ -260,6 +269,7 @@ describe("bridge ⇄ connectWss client loopback", () => {
 
     bridgeConnection(relaySocket as unknown as RelaySocket, {
       harness: { bin: "x" },
+      ...fakeFork,
     });
     const child = h.state.child!;
 

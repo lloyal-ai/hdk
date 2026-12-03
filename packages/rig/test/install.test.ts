@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { run, createSignal, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
-import { DownloadStopped } from '../src/models';
+import { Stopped, isModelPresent, slotOf } from '../src/models';
 import type { InstallCommand, InstallStepEvent } from '../src/install-protocol';
 
 const { resolveModel, present } = vi.hoisted(() => ({
@@ -35,6 +35,48 @@ beforeEach(() => {
 });
 
 const ids = (ev: InstallStepEvent): string => ev.steps.map((s) => `${s.id}:${s.status}`).join(' ');
+
+describe('a runtime that needs something this machine does not have', () => {
+  const sent: InstallStepEvent[] = [];
+  beforeEach(() => { sent.length = 0; });
+
+  it('fails the machine step before a byte is fetched, with the words that fix it', async () => {
+    const model = { transcription: { runner: 'cactus', path: '/w.cact' } } as never;
+    await expect(run(() => install({
+      projectRoot: '/proj', model, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev),
+    }))).rejects.toThrow(/LLOYAL_CACTUS_BIN/);
+    // The row carries the refusal, and nothing was downloaded to discover it.
+    expect(ids(sent[0])).toContain('machine:failed');
+    expect(sent[0].steps[0].note).toMatch(/LLOYAL_CACTUS_BIN/);
+    expect(resolveModel).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing of a runtime the project ships', async () => {
+    const model = { llm: { id: 'qwen3.5-4b' }, transcription: { path: '/asr.gguf', projector: { path: '/p.gguf' } } } as never;
+    await run(() => install({ projectRoot: '/proj', model, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) }));
+    expect(ids(sent[0])).not.toContain('machine:failed');
+  });
+});
+
+describe('a `.cact` model plans like any other', () => {
+  it('names the slot the resolver fills, and asks presence of that same slot', () => {
+    const step = planInstall({ transcription: { runner: 'cactus', id: 'whistle' } } as never, { lenient: true })
+      .find(s => s.role === 'transcription');
+    expect(step?.refused).toBeUndefined();
+    // The plan's slot, its presence check and the resolver's target are one file: the entry's format decides it.
+    expect(step?.slot).toBe('models/transcription/whistle.cact');
+    expect(slotOf('transcription', 'whistle', 'cact')).toBe(step?.slot);
+    expect(isModelPresent('/proj', 'transcription', 'whistle', 'cact')).toBe(false);
+  });
+
+  it('refuses a catalog id of another archive format in the plan, naming both — before anything is fetched', () => {
+    // No runner, so llama.cpp: it opens GGUF, and `whistle` is a `.cact` entry.
+    const step = planInstall({ transcription: { id: 'whistle' } } as never, { lenient: true })
+      .find(s => s.role === 'transcription');
+    expect(step?.refused).toMatch(/whistle.*is a \.cact archive.*opens GGUF/s);
+    expect(step?.refused).toMatch(/model\.transcription\.runner/);
+  });
+});
 
 describe('planInstall: the steps, from the model family alone', () => {
   it('the machine, the model, then every configured service in the table\'s order — each with its spec, derived where the block names none', () => {
@@ -98,7 +140,7 @@ describe('planInstall: the steps, from the model family alone', () => {
   });
 
   it('a block that names nothing it can is refused before anything runs — and says when a derivation was tried', () => {
-    expect(() => planInstall({ llm: { path: '/m.gguf' }, vision: {} })).toThrow('`model.vision` names no model and none follows from the llm — set `model.vision.id` (a catalog id) or `model.vision.path` in harness.yml');
+    expect(() => planInstall({ llm: { path: '/m.gguf' }, vision: {} })).toThrow(/names no model and none follows from the llm's id/);
     expect(() => planInstall({ llm: { id: 'unknown-llm' }, vision: {} })).toThrow(/none follows from the llm/);
     expect(() => planInstall({ llm: { id: 'q' }, reranker: { context: 16384 } })).toThrow('`model.reranker` names no model — set `model.reranker.id` (a catalog id) or `model.reranker.path` in harness.yml');
     expect(planInstall({ llm: { path: '/m.gguf' }, vision: { id: 'other' } })[2].spec).toEqual({ id: 'other' });
@@ -109,7 +151,7 @@ describe('install: a run that acquires nothing reports its decision, and nothing
   it('every artifact already in its slot → resolved, and ONE snapshot sent: the empty list, so a view that asks is told "nothing" rather than left waiting', async () => {
     present.add('llm/qwen3.5-4b').add('reranker/r');
     const sent: InstallStepEvent[] = [];
-    const acquired = await run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev) }));
+    const acquired = await run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) }));
     expect(sent).toEqual([{ type: 'install:step', steps: [] }]);
     expect(acquired.llm).toBe('/proj/models/llm/qwen3.5-4b.gguf');
     expect(acquired.services).toEqual({ reranker: '/proj/models/reranker/r.gguf' });
@@ -119,7 +161,7 @@ describe('install: a run that acquires nothing reports its decision, and nothing
   it('cached weights on an undersized machine: the failed machine row is published before the run ends', async () => {
     present.add('llm/qwen3.5-4b');
     const sent: InstallStepEvent[] = [];
-    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 8 * GB, report: (ev) => sent.push(ev) })))
+    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 8 * GB, env: {}, report: (ev) => sent.push(ev) })))
       .rejects.toThrow(/needs about 10 GB of memory and this machine has 8 GB/);
     expect(sent).toHaveLength(1);
     expect(ids(sent[0])).toBe('machine:failed llm:pending');
@@ -133,7 +175,7 @@ describe('install: a run that acquires', () => {
   it('announces every step at once, moves each through running → done with its bytes, and clears when over', async () => {
     const sent: InstallStepEvent[] = [];
     resolveModel.mockImplementation(async (o: Asked) => { asked.push(o); o.onProgress?.(1, 4); o.onProgress?.(4, 4); return `/proj/models/${o.role}/${o.spec!.id}.gguf`; });
-    const acquired = await run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, vision: {} }, totalBytes: 16 * GB, report: (ev) => sent.push(ev) }));
+    const acquired = await run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, vision: {} }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) }));
     expect(sent[0].steps.map((s) => s.status)).toEqual(['done', 'pending', 'pending']);
     expect(sent[0].steps[0].note).toBe('16 GB · 10 GB needed');
     expect(sent.map(ids)).toContain('machine:done llm:running vision:pending');
@@ -149,7 +191,7 @@ describe('install: a run that acquires', () => {
   it('a step that fails with no view to hold for ends the run — after its row says why', async () => {
     resolveModel.mockRejectedValueOnce(new Error('Failed to fetch Qwen3.5 4B from any source'));
     const sent: InstallStepEvent[] = [];
-    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev) })))
+    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) })))
       .rejects.toThrow(/Failed to fetch/);
     expect(sent.at(-1)!.steps[1]).toMatchObject({ status: 'failed', note: 'Failed to fetch Qwen3.5 4B from any source' });
   });
@@ -157,7 +199,7 @@ describe('install: a run that acquires', () => {
   it('a block that selects nothing is a published failed row before a byte is fetched: with no view the run ends on it; with a view it holds, and a file resolves it', async () => {
     // No view: the row reaches the channel, then the run ends with the refusal — the desktop's engine dies with the row on the wire.
     const sent: InstallStepEvent[] = [];
-    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { context: 16384 } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev) })))
+    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { context: 16384 } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) })))
       .rejects.toThrow(/`model\.reranker` names no model/);
     expect(ids(sent.at(-1)!)).toBe('machine:done llm:pending reranker:failed');
     expect(sent.at(-1)!.steps[2].note).toMatch(/`model\.reranker` names no model/);
@@ -169,7 +211,7 @@ describe('install: a run that acquires', () => {
     let model: Record<string, unknown> = { llm: { id: 'qwen3.5-4b' }, reranker: { context: 16384 } };
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: model as never, totalBytes: 16 * GB, report: (ev) => held.push(ev), controls,
+        projectRoot: '/proj', model: model as never, totalBytes: 16 * GB, env: {}, report: (ev) => held.push(ev), controls,
         persist: (patch) => { model = { ...model, reranker: { ...(model.reranker as object), ...(patch.model as { reranker: object }).reranker } }; return model as never; },
       }));
       yield* sleep(10);
@@ -188,7 +230,7 @@ describe('install: a run that acquires', () => {
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
-      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev), controls, persist: () => ({}) }));
+      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev), controls, persist: () => ({}) }));
       yield* sleep(10);
       expect(sent.at(-1)!.steps[1].status).toBe('failed');
       controls.send({ type: 'install:retry' });
@@ -200,7 +242,7 @@ describe('install: a run that acquires', () => {
 
     resolveModel.mockRejectedValueOnce(new Error('offline'));
     await expect(run(function* () {
-      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: () => {}, controls, persist: () => ({}) }));
+      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: () => {}, controls, persist: () => ({}) }));
       yield* sleep(10);
       controls.send({ type: 'install:quit' });
       return yield* task;
@@ -211,14 +253,14 @@ describe('install: a run that acquires', () => {
     // The first resolve is a download that only ends when its signal says so.
     resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => {
       asked.push(o);
-      o.signal!.addEventListener('abort', () => reject(new DownloadStopped()));
+      o.signal!.addEventListener('abort', () => reject(new Stopped()));
     }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     const persisted: unknown[] = [];
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB,
+        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB, env: {},
         report: (ev) => sent.push(ev), controls,
         persist: (patch) => { persisted.push(patch); return { llm: { id: 'qwen3.5-4b', path: (patch.model as { llm: { path: string } }).llm.path }, reranker: { id: 'r', context: 16384 } }; },
       }));
@@ -238,7 +280,7 @@ describe('install: a run that acquires', () => {
     // Nothing in this run fetches: the llm is a local path. It is missing.
     resolveModel.mockRejectedValueOnce(new Error('Model file not found: /weights/gone.gguf'));
     const sent: InstallStepEvent[] = [];
-    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { path: '/weights/gone.gguf' } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev) })))
+    await expect(run(() => install({ projectRoot: '/proj', model: { llm: { path: '/weights/gone.gguf' } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev) })))
       .rejects.toThrow(/not found/);
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.at(-1)!.steps[1]).toMatchObject({ status: 'failed', note: 'Model file not found: /weights/gone.gguf' });
@@ -248,7 +290,7 @@ describe('install: a run that acquires', () => {
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: { llm: { path: '/weights/gone.gguf' } }, totalBytes: 16 * GB, report: (ev) => held.push(ev), controls,
+        projectRoot: '/proj', model: { llm: { path: '/weights/gone.gguf' } }, totalBytes: 16 * GB, env: {}, report: (ev) => held.push(ev), controls,
         persist: (patch) => ({ llm: { path: (patch.model as { llm: { path: string } }).llm.path } }),
       }));
       yield* sleep(10);
@@ -263,13 +305,13 @@ describe('install: a run that acquires', () => {
   it('a file for the llm re-derives the projector: under a catalog id it stays; under the file it is refused, and the row says so and holds', async () => {
     resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => {
       asked.push(o);
-      o.signal!.addEventListener('abort', () => reject(new DownloadStopped()));
+      o.signal!.addEventListener('abort', () => reject(new Stopped()));
     }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, vision: {} }, totalBytes: 16 * GB,
+        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, vision: {} }, totalBytes: 16 * GB, env: {},
         report: (ev) => sent.push(ev), controls,
         persist: (patch) => ({ llm: { path: (patch.model as { llm: { path: string } }).llm.path }, vision: {} }),   // the id is gone: a file replaced it
       }));
@@ -290,12 +332,12 @@ describe('install: a run that acquires', () => {
   it('a file for a step already done sends it back through the walk and replaces its artifact; a sibling whose spec is unchanged keeps its place', async () => {
     // llm done at once; the reranker's download parks until told.
     resolveModel.mockImplementationOnce(async (o: Asked) => { asked.push(o); return '/proj/models/llm/qwen3.5-4b.gguf'; });
-    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new DownloadStopped())); }));
+    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new Stopped())); }));
     const sent: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB,
+        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB, env: {},
         report: (ev) => sent.push(ev), controls,
         persist: (patch) => ({ llm: { id: 'qwen3.5-4b', path: (patch.model as { llm: { path: string } }).llm.path }, reranker: { id: 'r', context: 16384 } }),
       }));
@@ -311,11 +353,11 @@ describe('install: a run that acquires', () => {
   });
 
   it('a file for a step not yet reached is its spec when its turn comes; nothing else moves', async () => {
-    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new DownloadStopped())); }));
+    resolveModel.mockImplementationOnce((o: Asked) => new Promise((_resolve, reject) => { asked.push(o); o.signal!.addEventListener('abort', () => reject(new Stopped())); }));
     const controls = createSignal<InstallCommand, void>();
     const acquired = await run(function* () {
       const task = yield* spawn(() => install({
-        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB,
+        projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', context: 16384 } }, totalBytes: 16 * GB, env: {},
         report: () => {}, controls,
         persist: (patch) => ({ llm: { id: 'qwen3.5-4b' }, reranker: { id: 'r', path: (patch.model as { reranker: { path: string } }).reranker.path, context: 16384 } }),
       }));
@@ -334,7 +376,7 @@ describe('install: a run that acquires', () => {
     const controls = createSignal<InstallCommand, void>();
     const persist = vi.fn(() => ({}));
     const acquired = await run(function* () {
-      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev), controls, persist }));
+      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev), controls, persist }));
       yield* sleep(10);
       controls.send({ type: 'install:use_file', step: 'nothing', path: '/weights/mine.gguf' });
       yield* sleep(10);
@@ -357,7 +399,7 @@ describe('install: a run that acquires', () => {
       .mockImplementationOnce(() => { throw new Error('EROFS: read-only file system'); })
       .mockImplementationOnce(() => ({ llm: { path: '/weights/mine.gguf' } }));
     const acquired = await run(function* () {
-      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: (ev) => sent.push(ev), controls, persist }));
+      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: (ev) => sent.push(ev), controls, persist }));
       yield* sleep(10);
       controls.send({ type: 'install:use_file', step: 'llm', path: '/weights/mine.gguf' });
       yield* sleep(10);
@@ -372,7 +414,7 @@ describe('install: a run that acquires', () => {
     resolveModel.mockRejectedValueOnce(new Error('offline'));
     const controls = createSignal<InstallCommand, void>();
     await expect(run(function* (): Operation<unknown> {
-      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, report: () => {}, controls }));
+      const task = yield* spawn(() => install({ projectRoot: '/proj', model: { llm: { id: 'qwen3.5-4b' } }, totalBytes: 16 * GB, env: {}, report: () => {}, controls }));
       yield* sleep(10);
       controls.send({ type: 'install:use_file', step: 'llm', path: '/w.gguf' });
       return yield* task;

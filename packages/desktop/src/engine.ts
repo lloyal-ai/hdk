@@ -28,18 +28,11 @@
  */
 import { existsSync } from 'node:fs';
 import { utilityProcess } from 'electron';
+import type { EngineChild } from '@lloyal-labs/binding/node';
+import { engineChildOf } from '@lloyal-labs/binding/node';
+import type { EngineOpener } from '@lloyal-labs/binding/node';
 import type { Descriptor } from '@lloyal-labs/media';
 import type { Frame, SessionState, Snapshot } from '@lloyal-labs/binding';
-
-/** The slice of Electron's `UtilityProcess` the engine uses, structurally — a test hands in a fake. */
-export interface EngineProcess {
-  postMessage(message: unknown): void;
-  on(event: 'message', listener: (message: unknown) => void): this;
-  on(event: 'exit', listener: (code: number) => void): this;
-  kill(): boolean;
-  stdout?: { on(event: 'data', listener: (chunk: { toString(): string }) => void): unknown } | null;
-  stderr?: { on(event: 'data', listener: (chunk: { toString(): string }) => void): unknown } | null;
-}
 
 export interface CreateEngineOpts<E, S> {
   /** The engine binary — this project's own built cli boot, e.g. `join(process.cwd(), 'bin', 'run.js')`. */
@@ -64,18 +57,9 @@ export interface CreateEngineOpts<E, S> {
   forward: (frame: Frame<E>) => void;
   /** The engine's own stdout/stderr lines. */
   log?: (stream: 'stdout' | 'stderr' | 'exit', text: string) => void;
-  /** Fork it yourself. The default forks `bin` as an Electron utility process; a test hands in a fake. */
-  fork?: (bin: string, opts: { env: NodeJS.ProcessEnv; cwd?: string }) => EngineProcess;
-}
-
-/** The default: this project's cli boot as a utility process, with the bridge flag set and its output piped. */
-function forkUtilityProcess(bin: string, opts: { env: NodeJS.ProcessEnv; cwd?: string }): EngineProcess {
-  // A missing binary is the one failure worth naming: the window would otherwise open onto an engine that never speaks.
-  if (!existsSync(bin)) throw new Error(`engine not built: ${bin} not found — build the cli target first.`);
-  return utilityProcess.fork(bin, [], {
-    serviceName: 'harness-engine', stdio: 'pipe', env: opts.env,
-    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-  }) as unknown as EngineProcess;
+  /** Open it yourself — a test hands in a fake child. The default forks `bin` as an Electron utility process, held by
+   *  the channel owner's handle so it speaks the same wire as every other host's engine. */
+  fork?: EngineOpener;
 }
 
 /** The install snapshot rig last sent, retained verbatim. Structural on purpose: this package names the shape it
@@ -126,11 +110,24 @@ export interface Engine<C, S> {
 }
 
 export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S> {
-  const fork = opts.fork ?? forkUtilityProcess;
+  // The shell's own two decisions, and nothing else: that the engine is a utility process of this application, and
+  // that its output comes to the shell. What the shell may then do with it is the channel owner's handle.
+  const open: EngineOpener =
+    opts.fork ??
+    ((bin, o = {}) => {
+      // A missing binary is the one failure worth naming: the window would otherwise open onto an engine that never speaks.
+      if (!existsSync(bin)) throw new Error(`engine not built: ${bin} not found — build the cli target first.`);
+      return engineChildOf(utilityProcess.fork(bin, [...(o.args ?? [])], {
+        serviceName: 'harness-engine',
+        stdio: 'pipe',
+        ...(o.env !== undefined ? { env: o.env } : {}),
+        ...(o.cwd !== undefined ? { cwd: o.cwd } : {}),
+      }));
+    });
   let epoch = Date.now();
   let seq = 0;
   let state = opts.initialState;
-  let child: EngineProcess | null = null;
+  let child: EngineChild | null = null;
   /** Which fork we own. A dead child's listeners stay attached to its own process object. */
   let generation = 0;
   let stopping = false;   // we asked it to go
@@ -159,12 +156,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
 
   const post = (message: unknown): boolean => {
     if (!child) return false;
-    try {
-      child.postMessage(message);
-      return true;
-    } catch {
-      return false;
-    }
+    return child.send(message);
   };
 
   const failPending = (why: string): void => {
@@ -177,9 +169,9 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
     stopping = false;
     replacing = false;
     announce({ phase: 'warming' });
-    let proc: EngineProcess;
+    let proc: EngineChild;
     try {
-      proc = fork(opts.bin, {
+      proc = open(opts.bin, {
         env: {
           ...process.env, ...opts.env, RR_BRIDGE: '1',
           // Named here and nowhere above: which variable carries the root is the platform's business,
@@ -197,9 +189,8 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       return;
     }
     child = proc;
-    proc.stdout?.on('data', (d) => opts.log?.('stdout', d.toString().trimEnd()));
-    proc.stderr?.on('data', (d) => opts.log?.('stderr', d.toString().trimEnd()));
-    proc.on('message', (raw) => {
+    proc.onOutput((stream, line) => opts.log?.(stream, line));
+    proc.onMessage((raw) => {
       if (mine !== generation) return;   // a child we no longer own, still talking
       const msg = raw as { t?: string; payload?: E; id?: number; root?: Descriptor; error?: string };
       if (msg?.t === 'ready') {
@@ -227,9 +218,9 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       if (msg.t === 'ingested' && msg.root) waiting.resolve(msg.root);
       else if (msg.t === 'ingestFailed') waiting.reject(new Error(msg.error ?? 'ingest failed'));
     });
-    proc.on('exit', (code) => {
+    proc.onEnd(({ code, error }) => {
       if (mine !== generation) return;
-      opts.log?.('exit', String(code));
+      opts.log?.('exit', error ? error.message : String(code));
       // Drop the handle FIRST: a stale one passes `if (!child)`, and a message to a dead process is discarded
       // silently. An ingest in flight must FAIL, not hang.
       child = null;
@@ -280,7 +271,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
       if (!child) return;
       stopping = true;
       announce({ phase: 'draining' });
-      try { child.kill(); } catch { /* already gone; its exit still arrives */ }
+      child.kill();
     },
     restart() {
       if (restarting) return restarting;   // the reader pressed it twice; one engine, one promise
@@ -290,7 +281,7 @@ export function createEngine<E, C, S>(opts: CreateEngineOpts<E, S>): Engine<C, S
           replacing = true;
           announce({ phase: 'draining' });
           const gone = new Promise<void>((resolve) => { awaitExit = resolve; });
-          try { child.kill(); } catch { /* already gone; its exit still arrives */ }
+          child.kill();
           await gone;   // the model is resident until the process is gone: never two at once
         }
         // A fresh stream. The renderer compares frames only within an epoch, so the replacement
