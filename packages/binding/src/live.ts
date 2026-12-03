@@ -157,6 +157,8 @@ const isCount = (value: unknown, least: number): boolean => typeof value === 'nu
 
 /** Values a view hands over as roots in the content store: each one media's own reader accepts as a root. */
 const isRoots = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((root) => asAttachment(root) !== null);
+/** Whether a write says something: words, or something handed over. */
+const saysSomething = (text: string, handed: unknown): boolean => text.trim() !== '' || (Array.isArray(handed) && handed.length > 0);
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
@@ -167,11 +169,8 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
   end: (message) => isName(message.track),
   played: (message) => isName(message.track) && isCount(message.sample, 0),
-  write: (message) => {
-    // Words, something handed over, or both: never neither.
-    const handed = message.attachments === undefined ? [] : isRoots(message.attachments) ? message.attachments : null;
-    return isName(message.track) && typeof message.text === 'string' && handed !== null && (message.text.trim() !== '' || handed.length > 0);
-  },
+  write: (message) => isName(message.track) && typeof message.text === 'string'
+    && (message.attachments === undefined || isRoots(message.attachments)) && saysSomething(message.text, message.attachments),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */

@@ -186,8 +186,8 @@ function listenerOver(live: LiveStreamHandle): Listener {
       whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
       whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
     );
-    const write = whileLive((text: string, attachments: LiveWrite['attachments'] = []) =>
-      live.send({ type: 'write', track: USER.track, text, ...(attachments.length > 0 ? { attachments } : {}) }));
+    const write = whileLive((text: string, attachments?: LiveWrite['attachments']) =>
+      live.send({ type: 'write', track: USER.track, text, ...(attachments ? { attachments } : {}) }));
     return { live: () => phase === 'live', hangUp, over, write };
   }
 
