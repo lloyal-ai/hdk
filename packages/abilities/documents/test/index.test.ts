@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { MANIFEST_TYPE } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
-import { documentIndexer, documentId, pageCite } from '../src/documents-index';
+import { documentIndexer, documentId, documentName, pageCite } from '../src/documents-index';
 import { makeFixture, makeSecond, wordTokenize } from './helpers/fixture';
 
 describe('documentIndexer', () => {
@@ -37,6 +37,17 @@ describe('documentIndexer', () => {
     expect(both.find('second report')?.id).toBe(documentId(second));
     expect(both.find(documentId(second))?.meta.title).toBe('Second Report');
     expect(both.find('nope')).toBeUndefined();
+  });
+
+  it('a document is found by the name the tools give it back, its title then its id in brackets', async () => {
+    const { store, doc } = makeFixture();
+    const second = makeSecond(store);
+    const both = await documentIndexer(store, wordTokenize)([doc, second]);
+    // What an unknown name is answered with lists each document by its name: that name finds it.
+    for (const d of both.documents) expect(both.find(documentName(d))?.id).toBe(d.id);
+    expect(both.find(`  ${documentName(both.documents[0]!).toUpperCase()} `)?.id).toBe(documentId(doc));
+    // A bracket that names no document is not an id: the whole is read as a title, and matches none.
+    expect(both.find('Second Report (draft)')).toBeUndefined();
   });
 
   it('a root that is not in the store throws naming the digest, and the failure is not remembered', async () => {

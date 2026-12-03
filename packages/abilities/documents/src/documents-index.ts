@@ -109,7 +109,7 @@ export function documentIndexer(
           documents, chunks, bm25,
           find(document: string) {
             const needle = document.trim().toLowerCase();
-            return byId.get(needle) ?? documents.find((d) => d.meta.title.toLowerCase() === needle);
+            return documents.find((d) => [d.id, d.meta.title, documentName(d)].some((name) => name.toLowerCase() === needle));
           },
         };
       })();
@@ -120,9 +120,13 @@ export function documentIndexer(
   };
 }
 
-/** The error a tool returns for a document it cannot find: it lists what is attached. */
+/** The name the tools give a document back: its title, then its id in brackets. A document answers to it, as it
+ *  does to its id and its title. */
+export const documentName = (d: IndexedDocument): string => `${d.meta.title} (${d.id})`;
+
+/** The error a tool returns for a document it cannot find: it lists what is attached, each by its name. */
 export function unknownDocument(asked: string, index: DocumentsIndex): string {
-  const attached = index.documents.map((d) => `${d.meta.title} (${d.id})`).join(', ');
+  const attached = index.documents.map(documentName).join(', ');
   return `Unknown document: ${asked}. Attached: ${attached || 'none'}.`;
 }
 
