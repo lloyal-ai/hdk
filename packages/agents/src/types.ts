@@ -83,10 +83,11 @@ export interface ToolContext {
   pressurePercentAvailable?: number;
   /**
    * Assets available to the run at this call: the roots the host staged the
-   * pool with, then every root any agent's tool result has admitted so far,
-   * in admission order. Roots only — reading one costs no KV; the content
-   * store resolves it. Availability is not projection: nothing here is in
-   * the model's context unless a branch admitted it.
+   * pool with, every root any agent's tool result has admitted so far, and
+   * every root the host has staged while the run runs (`PoolContext.stage`),
+   * each once, in the order it first came. Roots only — reading one costs no
+   * KV; the content store resolves it. Availability is not projection:
+   * nothing here is in the model's context unless a branch admitted it.
    */
   attachments?: readonly Attachment[];
 }
