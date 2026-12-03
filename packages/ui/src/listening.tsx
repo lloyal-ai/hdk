@@ -130,7 +130,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     let phase: 'live' | 'finishing' | 'gone' = 'live';
     /** What someone on the call said, as a caption: whose it is is whose its track is on the stream. */
     const said = (track: string, id: string, text: string, final: boolean, attachments?: Caption['attachments']): void =>
-      captioned({ id, participant: live.track(track)?.participant ?? track, text, final, ...(attachments && attachments.length > 0 ? { attachments } : {}) });
+      captioned({ id, participant: live.track(track)?.participant ?? track, text, final, ...(attachments ? { attachments } : {}) });
 
     const leaveSound = live.use(sound.heard);
     const leaveStream = live.use({
