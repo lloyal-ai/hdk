@@ -60,6 +60,11 @@ export class DocumentsSource extends Source<Chunk> {
     return this._tools;
   }
 
+  /** The documents it reads are the ones a run is staged with. */
+  override get readsAttachments(): boolean {
+    return true;
+  }
+
   /**
    * The table of contents of the documents among `attachments` — the assets
    * the run is being staged with — for the harness to place on the spine.

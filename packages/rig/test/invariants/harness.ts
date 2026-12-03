@@ -54,6 +54,10 @@ export function numberedAbility(opts: {
   refuse?: (config: Record<string, unknown> | undefined) => string | undefined;
   built: Enable[];
   torn: number[];
+  /** What its source advertises for a run's assets; absent, it advertises nothing and always takes part. */
+  toc?: (attachments: readonly unknown[]) => string;
+  /** Whether its source reads the assets a run is staged with. */
+  readsAttachments?: boolean;
 }): AbilityFactory {
   let nth = 0;
   const manifest: AbilityManifest = {
@@ -75,7 +79,10 @@ export function numberedAbility(opts: {
       return {
         name: opts.name,
         manifest,
-        source: { name: opts.name, promptData: () => ({}) } as unknown as Ability['source'],
+        source: {
+          name: opts.name, readsAttachments: opts.readsAttachments ?? false,
+          promptData: (attachments: readonly unknown[] = []) => (opts.toc ? { toc: opts.toc(attachments) } : {}),
+        } as unknown as Ability['source'],
         tools: [new EnableTool(`${opts.name}_tool`, mine)],
         skill: `skill of enable ${mine}`,
         configSchema: opts.configSchema,
@@ -99,9 +106,9 @@ export interface World {
   registry: AbilityRegistry;
   /** Send one settings command through the group. */
   dispatch(command: SettingsCommand): Operation<'exit' | void>;
-  /** Start a run: an operation that takes its sources through `participating()` — minus `excluded`, by name —
-   *  and then works until ended. */
-  startRun(excluded?: readonly string[]): Operation<ScenarioRun>;
+  /** Start a run: an operation that takes its sources through `participating()` — minus `excluded`, by name, and
+   *  as a run handed attachments while it runs when `stagedLater` — and then works until ended. */
+  startRun(excluded?: readonly string[], opts?: { stagedLater?: boolean }): Operation<ScenarioRun>;
 }
 
 export function* world(spec: { abilities: AbilityFactory[]; enable?: string[]; config?: Record<string, Record<string, unknown>> }): Operation<World> {
@@ -117,12 +124,12 @@ export function* world(spec: { abilities: AbilityFactory[]; enable?: string[]; c
   return {
     sent, store, registry,
     dispatch: (c) => (group.handlers[c.type] as (c: SettingsCommand) => Operation<'exit' | void>)(c),
-    *startRun(excluded = []) {
+    *startRun(excluded = [], { stagedLater = false } = {}) {
       let sources: readonly Ability[] = [];
       let taken!: () => void;
       const took = new Promise<void>((resolve) => { taken = resolve; });
       const task: Task<void> = yield* spawn(function* () {
-        sources = yield* participating(excluded);   // the hold, in the run's own scope
+        sources = yield* participating(excluded, [], { stagedLater });   // the hold, in the run's own scope
         taken();
         yield* suspend();                    // …working, until ended
       });
