@@ -99,6 +99,8 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
     canFit(_estimatedSuffixTokens: number): boolean {
       return true;
     },
+
+    stage(): void {},
   };
 
   return { ctx, spawnedIds, agents };

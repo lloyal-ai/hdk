@@ -1,6 +1,7 @@
 import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Branch } from '@lloyal-labs/sdk';
+import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -106,6 +107,14 @@ export interface PoolContext {
 
   /** Whether another spawn with this suffix size would fit under current pressure. */
   canFit(estimatedSuffixTokens: number): boolean;
+
+  /**
+   * Make more assets available to the run while it runs, as the pool's `attachments` option makes some available
+   * from the start: every tool call dispatched from now on reads them in `ToolContext.attachments`. Roots
+   * only, and no KV: nothing is in any agent's context until a branch admits it. A root already available is not
+   * added again.
+   */
+  stage(attachments: readonly Attachment[]): void;
 }
 
 /**

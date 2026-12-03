@@ -17,6 +17,7 @@ import { decideAfterExecute, decideAfterAdmit, type Frame } from './hooks';
 import type { Emitter, Transition, SettleBatch } from './emit';
 import { ContextPressure } from './pressure';
 import { prepareBatch } from './prepare-content';
+import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { FastForwardRefused } from './spawns';
@@ -231,10 +232,9 @@ export interface ExecDeps {
   pressureOpts: PressureThresholds;
   ingress: ContentIngress;
   attachments: AttachmentStore;
-  /** Assets available to the run: the roots the host staged, then every root
-   *  a tool result admitted, in admission order. Grows in `book()`; read by
-   *  every tool call. Roots only — the pool never materializes an entry. */
-  available: Attachment[];
+  /** Assets available to the run: a root a tool result admits joins it in `book()`, and every tool call is
+   *  handed what it holds. Roots only — the pool never materializes an entry. */
+  available: AvailableAssets;
   ladder: Ladder;
   trace: boolean;
 }
@@ -352,11 +352,8 @@ export class Executor {
         a.records.push({ kind: 'toolResult', resultStr: it.resultStr, callId: it.callId,
           ...(refs && refs.length > 0 ? { attachments: refs } : {}) });
       }
-      // Admitted roots become assets available to the whole run — pool state,
-      // so they outlive the agent that admitted them.
-      for (const r of refs ?? []) {
-        if (!d.available.some((x) => x.digest === r.digest)) d.available.push(r);
-      }
+      // Admitted roots become assets available to the whole run, so they outlive the agent that admitted them.
+      d.available.admit(refs ?? []);
       admitted.push(a);
       order.push({ agentId: a.id, callId: it.callId, cells, kind: it.kind });
       a.deferAttempts = 0;
@@ -690,7 +687,7 @@ export class Executor {
       },
       scorer: d.scorer, explore,
       pressurePercentAvailable: reading.percentAvailable,
-      attachments: [...d.available],
+      attachments: d.available.snapshot(),
     };
 
     // How the call ended, and which attempt this was — what the intake hands

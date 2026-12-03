@@ -1,10 +1,10 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import type { Attachment } from '@lloyal-labs/media';
 import { buildTurnDelta } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
+import { availableAssets } from './available';
 import type { Agent } from './Agent';
 import { policyFromBudget } from './AgentPolicy';
 import type { PolicyConfig } from './AgentPolicy';
@@ -92,10 +92,8 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const tw = yield* Trace.expect();
     const attachments = yield* Attachments.expect();
     const ingress = yield* Ingress.expect();
-    // Assets available to the run: staged by the host now, grown by every
-    // tool result that admits a root. One list, owned here — it outlives any
-    // agent, so a root agent A admitted stays available after A is pruned.
-    const available: Attachment[] = [...(opts.attachments ?? [])];
+    // Assets available to the run, from what the host stages now: one set for the whole run.
+    const available = availableAssets(opts.attachments);
     const { spine, orchestrate, toolsJson, tools, terminalToolName, eagerGrammar } = opts;
     // The knobs a harness fixes once come from the context; the call's own option wins.
     const defaults = yield* PoolDefaults.expect();
@@ -346,6 +344,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
       canFit(estimatedSuffixTokens) {
         return new ContextPressure(ctx, pressureOpts).canFit(estimatedSuffixTokens);
+      },
+
+      stage(more) {
+        if (closed) throw new Error('useAgentPool: the pool has closed');
+        available.admit(more);
       },
     };
 

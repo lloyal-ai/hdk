@@ -10,7 +10,7 @@ import { parallel, chain } from '../../src/orchestrators';
 import { Ctx, Store, Events, Trace, WindDown, CancelAgent, Pause, Attachments, Ingress, GrantStoreCtx, CallingAgent } from '../../src/context';
 import type { Agent } from '../../src/Agent';
 import type { GrantStore } from '../../src/grant-store';
-import type { AttachmentStore } from '@lloyal-labs/media';
+import type { Attachment, AttachmentStore } from '@lloyal-labs/media';
 import type { ContentIngress } from '@lloyal-labs/media';
 import { MemoryAttachmentStore } from '../helpers/memory-store';
 import { rawIngress } from '../helpers/raw-ingress';
@@ -289,6 +289,8 @@ export interface PoolSpec {
    * error. A media invariant written against that would have passed vacuously.
    */
   attachments?: AttachmentStore;
+  /** See `AgentPoolOptions.attachments`: the roots the host stages the pool with, available to every tool call. */
+  available?: readonly Attachment[];
   /**
    * The run's ingress. Defaults to `rawIngress` over `attachments` — it
    * commits bytes verbatim, exercising the RAIL without pulling `sharp` into
@@ -494,6 +496,7 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
         pruneOnReturn: spec.pruneOnReturn ?? false,
         capacity: spec.capacity,
         enableThinking: spec.enableThinking,
+        attachments: spec.available,
       });
       let next = yield* sub.next();
       let evCount = 0;
