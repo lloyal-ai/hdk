@@ -42,7 +42,7 @@ export interface DocumentsIndex {
   chunks: Chunk[];
   /** Lexical first stage over `chunks`; null when there is nothing to index. */
   bm25: BM25Index | null;
-  /** By id, or by title (exact, case-insensitive). */
+  /** By id, by title, or by {@link documentName}: exact, ignoring case and the spaces around it. */
   find(document: string): IndexedDocument | undefined;
 }
 
@@ -120,8 +120,8 @@ export function documentIndexer(
   };
 }
 
-/** The name the tools give a document back: its title, then its id in brackets. A document answers to it, as it
- *  does to its id and its title. */
+/** The name an unknown document's error lists each attached document by: its title, then its id in brackets. A
+ *  document answers to it, as it does to its id and its title. */
 export const documentName = (d: IndexedDocument): string => `${d.meta.title} (${d.id})`;
 
 /** The error a tool returns for a document it cannot find: it lists what is attached, each by its name. */
