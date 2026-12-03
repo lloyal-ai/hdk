@@ -7,7 +7,8 @@
  * says on that stream is heard for as long as the microphone is open.
  *
  * Its captions are everyone's on the call: the person's as the harness hears them, and each participant's the harness
- * speaks as once it is said, each with whose it is, by its track on the stream.
+ * speaks as once it is said, each with whose it is, by its track on the stream. What the person types on the call is
+ * sent on their track and heard there as if they had said it, with whatever they hand over with it.
  *
  * A call is a stream: it opens with the call's first sound and is held until the call is over, so a harness holding
  * it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
@@ -17,6 +18,7 @@
  *
  * @category UI
  */
+import type { LiveHeard, LiveWrite } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
@@ -35,6 +37,8 @@ export interface Caption {
   participant: string;
   text: string;
   final: boolean;
+  /** What was handed over with it, where the person typed it: roots in the content store. */
+  attachments?: LiveHeard['attachments'];
 }
 
 export interface ListeningOptions {
@@ -65,6 +69,9 @@ export interface Listening {
   stop(): void;
   /** Mute the person, or let them be heard again. A new call starts unmuted. */
   mute(muted: boolean): void;
+  /** Say something in writing on the call: it is heard on the person's track as if they had said it, with whatever
+   *  they hand over with it, roots already in the content store. Nothing is sent once the call is over. */
+  write(text: string, attachments?: LiveWrite['attachments']): void;
 }
 
 type State = Pick<Listening, 'phase' | 'captions' | 'level' | 'muted' | 'error'>;
@@ -82,6 +89,7 @@ interface Listener extends LiveFeature<State> {
   start(workletUrl: string, sampleRate: number): void;
   stop(): void;
   mute(muted: boolean): void;
+  write(text: string, attachments?: LiveWrite['attachments']): void;
 }
 
 /** One call, as the listening holds it. */
@@ -94,6 +102,8 @@ interface Call {
   hangUp(to: HungUp, error?: string): void;
   /** The call is over now: hung up if it was not, and its stream let go. */
   over(): void;
+  /** What the person typed, sent on their track while the microphone is open. */
+  write(text: string, attachments?: LiveWrite['attachments']): void;
 }
 
 function listenerOver(live: LiveStreamHandle): Listener {
@@ -119,13 +129,13 @@ function listenerOver(live: LiveStreamHandle): Listener {
     /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
     let phase: 'live' | 'finishing' | 'gone' = 'live';
     /** What someone on the call said, as a caption: whose it is is whose its track is on the stream. */
-    const said = (track: string, id: string, text: string, final: boolean): void =>
-      captioned({ id, participant: live.track(track)?.participant ?? track, text, final });
+    const said = (track: string, id: string, text: string, final: boolean, attachments?: Caption['attachments']): void =>
+      captioned({ id, participant: live.track(track)?.participant ?? track, text, final, ...(attachments && attachments.length > 0 ? { attachments } : {}) });
 
     const leaveSound = live.use(sound.heard);
     const leaveStream = live.use({
       hearing: ({ id, track, text }) => said(track, id, text, false),
-      heard: ({ id, track, text }) => said(track, id, text, true),
+      heard: ({ id, track, text, attachments }) => said(track, id, text, true, attachments),
       // What a participant the harness speaks as said is captioned once it is said.
       spoken: ({ requestId, track, text }) => said(track, requestId, text, true),
       // The harness has said the last of the call's track.
@@ -176,7 +186,9 @@ function listenerOver(live: LiveStreamHandle): Listener {
       whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
       whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
     );
-    return { live: () => phase === 'live', hangUp, over };
+    const write = whileLive((text: string, attachments: LiveWrite['attachments'] = []) =>
+      live.send({ type: 'write', track: USER.track, text, ...(attachments.length > 0 ? { attachments } : {}) }));
+    return { live: () => phase === 'live', hangUp, over, write };
   }
 
   return {
@@ -200,6 +212,9 @@ function listenerOver(live: LiveStreamHandle): Listener {
     mute(muted) {
       if (call?.live()) state.set({ ...state.get(), muted });
     },
+    write(text, attachments) {
+      call?.write(text, attachments);
+    },
   };
 }
 
@@ -216,5 +231,6 @@ export function useListening({ workletUrl }: ListeningOptions): Listening {
     start: () => { if (available && capability) listener.start(workletUrl, capability.sampleRate); },
     stop: listener.stop,
     mute: listener.mute,
+    write: listener.write,
   };
 }

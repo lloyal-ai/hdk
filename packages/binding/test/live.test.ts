@@ -233,6 +233,25 @@ describe('what a view may send on a stream', () => {
     }
   });
 
+  it('is also words typed on the view\'s own track, with what was handed over, or something handed over alone', () => {
+    const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 };
+    expect(isLiveStreamCommand({ type: 'write', track: 'user', text: 'take a look at this' })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'write', track: 'user', text: 'here', attachments: [root] })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'write', track: 'user', text: '', attachments: [root] })).toBe(true);
+    for (const other of [
+      { type: 'write', track: 'user', text: '   ' },
+      { type: 'write', track: 'user', text: '', attachments: [] },
+      { type: 'write', track: 'user', text: 'here', attachments: root },
+      { type: 'write', track: 'user', text: 'here', attachments: ['sha256:abc'] },
+      { type: 'write', track: 'user', text: 'here', attachments: [{ ...root, mediaType: 'image/png' }] },
+      { type: 'write', track: 'a track', text: 'here' },
+      { type: 'write', text: 'here' },
+      { type: 'write', track: 'user' },
+    ]) {
+      expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
+    }
+  });
+
   it('is nothing else: no request, nothing to say, no such verb, not a message', () => {
     for (const other of [
       { type: 'speak', text: 'hello' },

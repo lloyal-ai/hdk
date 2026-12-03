@@ -274,6 +274,33 @@ describe('a stream, as the harness holds it', () => {
     expect(record).toEqual(['track agent', 'spoken 4', 'track user', 'played agent 3', 'played agent 4']);
   });
 
+  it('hears what the view types on its own track as if it were said there, where the track has got to, with what was handed over', async () => {
+    const record: LiveFact[] = [];
+    const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 312 };
+    const lines = await session({ transcription: listeningTranscriber([]), options: { *join(stream) {
+      for (const fact of yield* each(stream.facts)) {
+        record.push(fact);
+        yield* each.next();
+      }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      view.say({ type: 'audio', track: 'user', startSample: 0, pcm: quiet() });
+      view.say({ type: 'write', track: 'user', text: 'take a look at this', attachments: [root] });
+      // Typed on a track the view does not send: nobody's word.
+      view.say({ type: 'write', track: 'agent', text: 'not the view\'s' });
+      view.say({ type: 'write', track: 'user', text: 'just words' });
+      yield* s.until(() => record.filter((fact) => fact.type === 'heard').length === 2);
+    });
+    const heard = record.filter((fact): fact is Extract<LiveFact, { type: 'heard' }> => fact.type === 'heard');
+    expect(heard.map(({ id: _id, ...fact }) => fact)).toEqual([
+      { type: 'heard', track: 'user', startSample: 1600, endSample: 1600, text: 'take a look at this', attachments: [root] },
+      { type: 'heard', track: 'user', startSample: 1600, endSample: 1600, text: 'just words' },
+    ]);
+    // Said to the view as it went on the record, as anything heard is.
+    expect(lines.filter((line) => line.includes('"type":"heard"'))).toHaveLength(2);
+  });
+
   it('refuses to speak for the harness where no voice is bound', async () => {
     let refused = '';
     await session({ speech: false, transcription: listeningTranscriber([]), options: { *join(stream) {

@@ -1,3 +1,4 @@
+import { asAttachment } from '@lloyal-labs/media';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
 import type { BiasMechanism } from './voice';
@@ -119,6 +120,16 @@ export interface LivePlayed {
   sample: number;
 }
 
+/** Words a view's participant typed rather than said, on that participant's own track: the stream hears them as if
+ *  they had been said there, where the track has got to. `attachments` are what was handed over with them, as roots
+ *  in the content store; the words may be empty when something was handed over. */
+export interface LiveWrite {
+  type: 'write';
+  track: string;
+  text: string;
+  attachments?: readonly Attachment[];
+}
+
 /** What a view sends on a stream's own channel. */
 export type LiveStreamCommand =
   /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
@@ -130,7 +141,8 @@ export type LiveStreamCommand =
   | LiveTrack
   | LiveAudio
   | LiveTrackEnd
-  | LivePlayed;
+  | LivePlayed
+  | LiveWrite;
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
@@ -152,6 +164,9 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
   end: (message) => isName(message.track),
   played: (message) => isName(message.track) && isCount(message.sample, 0),
+  write: (message) => isName(message.track) && typeof message.text === 'string'
+    && (message.attachments === undefined || (Array.isArray(message.attachments) && message.attachments.every((root) => asAttachment(root) !== null)))
+    && (message.text.trim() !== '' || (Array.isArray(message.attachments) && message.attachments.length > 0)),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */
@@ -174,9 +189,12 @@ export interface LiveHearing {
   language?: string;
 }
 
-/** What was said on a track, once it has stopped: the last word on the stretch its `hearing`s were about. */
+/** What was said on a track, once it has stopped: the last word on the stretch its `hearing`s were about. Words a
+ *  view typed on its track are heard the same way, on no stretch of sound, where the track had got to. */
 export interface LiveHeard extends Omit<LiveHearing, 'type'> {
   type: 'heard';
+  /** What was handed over with the words, where they were typed: roots in the content store. */
+  attachments?: readonly Attachment[];
   /** How likely the app's turn detector judged this turn to have ended where it stopped, from 0 to 1, where one is
    *  bound. A turn it was not sure had ended was said only after a longer quiet. */
   ended?: number;

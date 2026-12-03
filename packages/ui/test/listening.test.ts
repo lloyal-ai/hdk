@@ -15,9 +15,13 @@ import { liveCapture } from '../src/live-capture';
 import { livePlayback } from '../src/live-playback';
 import type { TrackSamples } from '../src/live-playback';
 import { liveHarness } from './live-harness';
+import { asAttachment } from '@lloyal-labs/media';
 
 vi.mock('../src/live-capture', () => ({ liveCapture: vi.fn() }));
 vi.mock('../src/live-playback', () => ({ livePlayback: vi.fn() }));
+
+/** A root in the content store, as the page has it once something was attached. */
+const ROOT = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'c'.repeat(64)}`, size: 312 };
 
 const HEARS: LiveCapabilities = { enabled: true, retain: false, transcription: { model: 'Transcription', sampleRate: 16_000, bias: 'decode' } };
 
@@ -35,7 +39,11 @@ function Call() {
       onClick: () => (on ? listening.stop() : listening.start()),
     }),
     createElement('button', { 'aria-label': 'Mute', 'data-muted': String(listening.muted), onClick: () => listening.mute(!listening.muted) }),
-    createElement('ol', null, listening.captions.map((caption) => createElement('li', { key: caption.id, 'data-final': String(caption.final), 'data-participant': caption.participant }, caption.text))),
+    createElement('button', { 'aria-label': 'Write', onClick: () => listening.write('take a look at this', [asAttachment(ROOT)!]) }),
+    createElement('ol', null, listening.captions.map((caption) => createElement('li', {
+      key: caption.id, 'data-final': String(caption.final), 'data-participant': caption.participant,
+      'data-attachments': String(caption.attachments?.length ?? 0),
+    }, caption.text))),
     listening.error && createElement('span', { role: 'alert' }, listening.error),
   );
 }
@@ -101,6 +109,7 @@ describe('listening on a page', () => {
   }
   const control = (): HTMLButtonElement => container.querySelector('button')!;
   const muteControl = (): HTMLButtonElement => container.querySelectorAll('button')[1]!;
+  const writeControl = (): HTMLButtonElement => container.querySelectorAll('button')[2]!;
   const press = (): Promise<void> => act(async () => control().click());
   const captions = (): [string, string][] => [...container.querySelectorAll('li')].map((li) => [li.textContent ?? '', li.getAttribute('data-final') ?? '']);
   /** Who said each caption, in order. */
@@ -231,6 +240,27 @@ describe('listening on a page', () => {
     const { sent } = await calling();
     await press();
     expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(0);
+  });
+
+  it('sends what the person types on their own track, with what they hand over, and nothing once the call is over', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => writeControl().click());
+    expect(streams[0]!.said.at(-1)).toEqual({ type: 'write', track: 'user', text: 'take a look at this', attachments: [ROOT] });
+    await press();
+    const sent = streams[0]!.said.length;
+    await act(async () => writeControl().click());
+    expect(streams[0]!.said).toHaveLength(sent);
+  });
+
+  it('captions what was typed as what was heard, with what was handed over with it', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => streams[0]!.say({
+      type: 'heard', id: 'typed-1', track: 'user', startSample: 1600, endSample: 1600, text: 'take a look at this', attachments: [asAttachment(ROOT)!],
+    }));
+    expect(captions()).toEqual([['take a look at this', 'true']]);
+    expect([...container.querySelectorAll('li')].map((li) => li.getAttribute('data-attachments'))).toEqual(['1']);
   });
 
   it('while muted, sends silence in place of what the microphone hears, so the harness still counts the time, and shows no level', async () => {
