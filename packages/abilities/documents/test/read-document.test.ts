@@ -14,10 +14,11 @@ import { CallingAgent, Agent } from '@lloyal-labs/lloyal-agents';
 import type { FormatConfig, ToolContext, ToolHistoryEntry } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { documentIndexer, documentId, NO_DOCUMENTS } from '../src/documents-index';
+import type { Named } from '../src/documents-index';
 import { ReadDocumentTool } from '../src/tools/read-document';
 import { makeFixture, wordTokenize } from './helpers/fixture';
 
-type Read = { document?: string; id?: string; lines?: string[]; pageStart?: number; pageEnd?: number; cite?: string; content?: string; note?: string; error?: string; attached?: { document: string; id: string }[] };
+type Read = Partial<Named> & { lines?: string[]; pageStart?: number; pageEnd?: number; cite?: string; content?: string; note?: string; error?: string; attached?: Named[] };
 
 /** What the POOL books once a result lands on the branch. Never the tool. */
 const booked = (args: Record<string, unknown>, outcome: 'toolResult' | 'nudge' = 'toolResult'): ToolHistoryEntry =>

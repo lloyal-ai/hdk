@@ -4,11 +4,12 @@ import { Trace, NullTraceWriter } from '@lloyal-labs/lloyal-agents';
 import type { ToolContext } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { documentIndexer, documentId, NO_DOCUMENTS } from '../src/documents-index';
+import type { Named } from '../src/documents-index';
 import { SearchDocumentsTool } from '../src/tools/search-documents';
 import type { DocumentHit } from '../src/tools/search-documents';
 import { makeFixture, makeSecond, scoringReranker } from './helpers/fixture';
 
-type Envelope = { hits: DocumentHit[]; totalScored: number; error?: string; attached?: { document: string; id: string }[] };
+type Envelope = { hits: DocumentHit[]; totalScored: number; error?: string; attached?: Named[] };
 
 function setup() {
   const fx = makeFixture();
