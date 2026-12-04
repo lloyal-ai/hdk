@@ -42,7 +42,7 @@ export interface DocumentsIndex {
   chunks: Chunk[];
   /** Lexical first stage over `chunks`; null when there is nothing to index. */
   bm25: BM25Index | null;
-  /** By id, by title, or by {@link documentName}: exact, ignoring case and the spaces around it. */
+  /** By either name {@link named} gives a document: its id or its title (exact, ignoring case and the spaces around it). */
   find(document: string): IndexedDocument | undefined;
 }
 
@@ -109,7 +109,7 @@ export function documentIndexer(
           documents, chunks, bm25,
           find(document: string) {
             const needle = document.trim().toLowerCase();
-            return documents.find((d) => [d.id, d.meta.title, documentName(d)].some((name) => name.toLowerCase() === needle));
+            return documents.find((d) => Object.values(named(d)).some((name) => name.toLowerCase() === needle));
           },
         };
       })();
@@ -120,14 +120,15 @@ export function documentIndexer(
   };
 }
 
-/** The name an unknown document's error lists each attached document by: its title, then its id in brackets. A
- *  document answers to it, as it does to its id and its title. */
-export const documentName = (d: IndexedDocument): string => `${d.meta.title} (${d.id})`;
+/** A document as every tool result names it: its title as `document` and its handle as `id`, each a name it is found by. */
+export type Named = { document: string; id: string };
 
-/** The error a tool returns for a document it cannot find: it lists what is attached, each by its name. */
-export function unknownDocument(asked: string, index: DocumentsIndex): string {
-  const attached = index.documents.map(documentName).join(', ');
-  return `Unknown document: ${asked}. Attached: ${attached || 'none'}.`;
+/** How a tool result names a document. What the model copies from either field, passed back, finds it. */
+export const named = (d: IndexedDocument): Named => ({ document: d.meta.title, id: d.id });
+
+/** The result a tool returns for a document it cannot find: what is attached, each named as every result names it. */
+export function unknownDocument(asked: string, index: DocumentsIndex): { error: string; attached: Named[] } {
+  return { error: `Unknown document: ${asked}. Pass one attached document's id or title.`, attached: index.documents.map(named) };
 }
 
 /** The message when nothing is attached — the same from every tool. */

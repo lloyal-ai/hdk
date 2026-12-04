@@ -17,7 +17,7 @@ import { documentIndexer, documentId, NO_DOCUMENTS } from '../src/documents-inde
 import { ReadDocumentTool } from '../src/tools/read-document';
 import { makeFixture, wordTokenize } from './helpers/fixture';
 
-type Read = { document?: string; id?: string; lines?: string[]; pageStart?: number; pageEnd?: number; cite?: string; content?: string; note?: string; error?: string };
+type Read = { document?: string; id?: string; lines?: string[]; pageStart?: number; pageEnd?: number; cite?: string; content?: string; note?: string; error?: string; attached?: { document: string; id: string }[] };
 
 /** What the POOL books once a result lands on the branch. Never the tool. */
 const booked = (args: Record<string, unknown>, outcome: 'toolResult' | 'nudge' = 'toolResult'): ToolHistoryEntry =>
@@ -76,7 +76,9 @@ describe('read_document', () => {
 
   it('names what is attached for an unknown document, and bounds the page', async () => {
     const { doc, read } = setup();
-    expect((await read({ document: 'Nope' })).error).toMatch(/Unknown document: Nope\. Attached: Fixture Paper \([0-9a-f]{12}\)\./);
+    const unknown = await read({ document: 'Nope' });
+    expect(unknown.error).toMatch(/^Unknown document: Nope\./);
+    expect(unknown.attached).toEqual([{ document: 'Fixture Paper', id: documentId(doc) }]);
     expect((await read({ document: documentId(doc), page: 9 })).error).toMatch(/out of range.*4 pages/);
     expect((await read({ document: documentId(doc) }, [])).error).toBe(NO_DOCUMENTS);
   });

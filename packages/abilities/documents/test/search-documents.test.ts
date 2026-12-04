@@ -8,7 +8,7 @@ import { SearchDocumentsTool } from '../src/tools/search-documents';
 import type { DocumentHit } from '../src/tools/search-documents';
 import { makeFixture, makeSecond, scoringReranker } from './helpers/fixture';
 
-type Envelope = { hits: DocumentHit[]; totalScored: number; error?: string };
+type Envelope = { hits: DocumentHit[]; totalScored: number; error?: string; attached?: { document: string; id: string }[] };
 
 function setup() {
   const fx = makeFixture();
@@ -46,7 +46,8 @@ describe('search_documents', () => {
     const byId = await search({ query: 'delta', document: documentId(doc) }, [doc, second]);
     expect(byId.hits.every((h) => h.id === documentId(doc))).toBe(true);
     const unknown = await search({ query: 'delta', document: 'Third' }, [doc, second]);
-    expect(unknown.error).toMatch(/Unknown document: Third\. Attached: Fixture Paper \([0-9a-f]{12}\), Second Report/);
+    expect(unknown.error).toMatch(/^Unknown document: Third\./);
+    expect(unknown.attached?.map((a) => a.document)).toEqual(['Fixture Paper', 'Second Report']);
   });
 
   it('answers honestly when nothing is attached, and when only an image is', async () => {

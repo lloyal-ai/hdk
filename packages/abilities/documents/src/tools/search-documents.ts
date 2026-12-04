@@ -7,8 +7,8 @@ import type { Chunk } from '@lloyal-labs/rig';
 import type { Reranker, ScoredChunk } from '@lloyal-labs/rig';
 import { pagesOf } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
-import { pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
-import type { DocumentsIndex } from '../documents-index';
+import { named, pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import type { DocumentsIndex, Named } from '../documents-index';
 
 /** The function from a run's attachments to their index (see `documentIndexer`). */
 export type IndexFor = (attachments: readonly Attachment[]) => Promise<DocumentsIndex>;
@@ -25,9 +25,7 @@ const DEFAULT_TOKEN_BUDGET = 2048;
 const DEFAULT_FIRST_STAGE_K = 100;
 
 /** A hit as this ability returns it: the corpus shape plus where it is. */
-export interface DocumentHit extends ScoredChunk {
-  document: string;
-  id: string;
+export interface DocumentHit extends ScoredChunk, Named {
   pageStart: number;
   pageEnd: number;
   /** `attachment://<id>/page/<pageStart>` — copied into report sources as-is. */
@@ -39,7 +37,7 @@ export function locate(index: DocumentsIndex, hit: ScoredChunk): DocumentHit {
   const doc = index.documents.find((d) => d.id === hit.file);
   if (!doc) throw new Error(`search_documents: hit names ${hit.file}, which is not a document in the index`);
   const { pageStart, pageEnd } = pagesOf(doc.meta, hit.startLine, hit.endLine);
-  return { ...hit, document: doc.meta.title, id: doc.id, pageStart, pageEnd, cite: pageCite(doc.attachment, pageStart) };
+  return { ...hit, ...named(doc), pageStart, pageEnd, cite: pageCite(doc.attachment, pageStart) };
 }
 
 /**
@@ -89,7 +87,7 @@ export class SearchDocumentsTool extends Tool<{ query: string; document?: string
     const index: DocumentsIndex = yield* call(() => this._indexFor(context?.attachments ?? []));
     if (index.documents.length === 0) return { error: NO_DOCUMENTS };
     const scope = args.document ? index.find(args.document) : undefined;
-    if (args.document && !scope) return { error: unknownDocument(args.document, index) };
+    if (args.document && !scope) return unknownDocument(args.document, index);
     const inScope = (c: Chunk): boolean => !scope || c.resource === scope.id;
     const pool = index.chunks.filter(inScope);
 

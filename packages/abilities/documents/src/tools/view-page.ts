@@ -3,7 +3,7 @@ import type { Operation } from 'effection';
 import { Tool, TOOL_ATTACHMENTS_KEY, CallingAgent } from '@lloyal-labs/lloyal-agents';
 import type { JsonSchema, ToolContext } from '@lloyal-labs/lloyal-agents';
 import type { DocumentMeta } from '@lloyal-labs/media';
-import { pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import { named, pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
 import type { DocumentsIndex } from '../documents-index';
 import type { IndexFor } from './search-documents';
 
@@ -66,11 +66,11 @@ export class ViewPageTool extends Tool<{ document: string; page: number; figure?
     const index: DocumentsIndex = yield* call(() => this._indexFor(context?.attachments ?? []));
     if (index.documents.length === 0) return { error: NO_DOCUMENTS };
     const doc = index.find(args.document ?? '');
-    if (!doc) return { error: unknownDocument(args.document ?? '', index) };
+    if (!doc) return unknownDocument(args.document ?? '', index);
     const page = doc.meta.pages.find((p) => p.page === args.page);
     if (!page) return { error: `Page ${args.page} is out of range: ${doc.meta.title} has ${doc.meta.pageCount} pages.` };
 
-    const where = { document: doc.meta.title, id: doc.id, page: page.page };
+    const where = { ...named(doc), page: page.page };
     // "Before" means the model actually received it, which only the agent's
     // booked history knows — a view the pool rejected never happened.
     const agent = yield* CallingAgent.get();
