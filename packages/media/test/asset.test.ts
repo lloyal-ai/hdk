@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileAttachmentStore } from '../src/file-store';
 import { createContentIngress } from '../src/content-ingress';
+import { ContentLost } from '../src/store';
 import * as media from '../src/index';
 import { pcmWav } from './fixtures/audio';
 
@@ -99,5 +100,38 @@ describe('what a root is, read from its manifest and the blobs it names', () => 
     expect(media.assetFrom({ config: { mediaType: media.VIDEO_CONFIG_TYPE }, layers: [] }, { width: 'wide' })).toBeNull();
     expect(media.assetFrom({ config: { mediaType: media.DOCUMENT_CONFIG_TYPE }, layers: [] }, undefined)).toBeNull();
     expect(media.assetFrom({ config: { mediaType: 'application/x-unknown' }, layers: [] })).toBeNull();
+  });
+});
+
+describe('readAsset: what a root in the store is, read by the same rules, every blob verified', () => {
+  it('says what fetching the blobs by hand says, for every kind', async () => {
+    const content = store();
+    const ingress = createContentIngress(content);
+    const roots = [await ingress.ingest(FRAMES[0]), await video(content, { said: true, kept: true }), await video(content), await ingress.ingest(pcmWav())];
+    for (const root of roots) expect(media.readAsset(content, root)).toEqual(fetched(content, root));
+  });
+
+  it('a root the store does not hold is lost, not guessed at', () => {
+    const content = store();
+    const absent = { mediaType: media.MANIFEST_TYPE, digest: `sha256:${'a'.repeat(64)}`, size: 10 } as media.Attachment;
+    expect(() => media.readAsset(content, absent)).toThrow(ContentLost);
+  });
+
+  it('a timeline or transcript the store committed that does not read back is refused, not taken for no kind', async () => {
+    const content = store();
+    const frame = await createContentIngress(content).ingest(FRAMES[0]);
+    const [picture] = media.representationsOf(content.getManifest(frame.digest)!);
+    const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+    const badTimeline = content.putAttachment({ representations: [picture], config: { mediaType: media.VIDEO_CONFIG_TYPE, bytes: enc({ width: 'wide' }) } });
+    expect(() => media.readAsset(content, badTimeline)).toThrow(/does not read back/);
+    expect(() => media.readAsset(content, badTimeline)).not.toThrow(ContentLost);
+
+    const good = await video(content);
+    const timeline = json(content, content.getManifest(good.digest)!.config.digest);
+    const badSaid = content.putAttachment({
+      representations: [picture, content.putBlob(enc({ segments: 'none' }), media.TRANSCRIPT_MEDIA_TYPE)],
+      config: { mediaType: media.VIDEO_CONFIG_TYPE, bytes: enc({ ...(timeline as object), frames: [{ tMs: 0, frame: 0 }], soundtrack: undefined }) },
+    });
+    expect(() => media.readAsset(content, badSaid)).toThrow(/transcript .* does not read back/);
   });
 });

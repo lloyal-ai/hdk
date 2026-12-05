@@ -4,14 +4,19 @@
  *
  * The rules are written once, apart from any transport. {@link assetNeeds}
  * says which blobs reading a manifest takes, and {@link assetFrom} makes the
- * asset from the manifest and those blobs, whoever fetched them.
+ * asset from the manifest and those blobs, whoever fetched them: a page over
+ * the content plane, or {@link readAsset} from the store, which a stored
+ * video is read through too.
  */
 import { EMPTY_DESCRIPTOR, representationsOf, sourceOf } from './attachment';
+import type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 import { asDocumentMeta, DOCUMENT_CONFIG_TYPE } from './document';
 import type { DocumentMeta } from './document';
 import { PROJECTOR_FORMATS } from './media-type';
-import { asTranscript, asVideoMeta, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video';
-import type { Transcript, VideoMeta } from './video';
+import { ContentLost, readBlob } from './store';
+import type { AttachmentStore } from './store';
+import { asTranscript, asVideoMeta, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+import type { Transcript, VideoMeta } from './video-format';
 
 /**
  * What a root is.
@@ -98,3 +103,44 @@ export function assetFrom(manifest: AssetManifest, config?: unknown, transcript?
   const kind = KINDS.get(manifest.config?.mediaType ?? '');
   return kind?.asset({ manifest, config, transcript, source: sourceOf(layersOf(manifest)) !== undefined }) ?? null;
 }
+
+/**
+ * A root in the store and what it is, every blob it is read from verified.
+ * What the store committed and reads back verified, but that does not parse as
+ * its kind says, is a store that is wrong: it is refused, never taken for a
+ * root of no kind.
+ *
+ * @throws {ContentLost} If the root, its config or its transcript is gone.
+ * @throws If its config or its transcript does not read back.
+ */
+export function storedAsset(store: AttachmentStore, root: Attachment): { manifest: AttachmentManifest; asset: Asset | null } {
+  const short = `${root.digest.slice(0, 19)}…`;
+  const manifest = store.getManifest(root.digest);
+  if (!manifest) throw new ContentLost(`attachment manifest ${short} is not in the content store, or its bytes no longer hash to its digest`);
+  const json = (d: Descriptor, what: string): unknown => {
+    const text = new TextDecoder().decode(readBlob(store, d, what));
+    try {
+      return JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+  };
+  const needs = assetNeeds(manifest);
+  const config = needs.config ? json(manifest.config, 'config') : undefined;
+  const transcript = needs.transcript === null ? undefined : json(representationsOf(manifest)[needs.transcript], 'transcript');
+  const asset = assetFrom(manifest, config, transcript);
+  if (needs.config && !asset) throw new Error(`the ${manifest.config.mediaType} config of ${short} does not read back`);
+  if (needs.transcript !== null && !asTranscript(transcript)) throw new Error(`the transcript of ${short} does not read back`);
+  return { manifest, asset };
+}
+
+/**
+ * What a root in the store is: `null` for a root that is none of the three (a
+ * recording).
+ *
+ * @throws {ContentLost} If the root, its config or its transcript is gone.
+ * @throws If its config or its transcript does not read back.
+ *
+ * @category Media
+ */
+export const readAsset = (store: AttachmentStore, root: Attachment): Asset | null => storedAsset(store, root).asset;

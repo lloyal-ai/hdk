@@ -31,6 +31,18 @@ export class ContentLost extends Error {
 }
 
 /**
+ * The bytes of a blob a manifest names, verified against its digest, or
+ * {@link ContentLost} naming what the blob was read as: how reading what a
+ * root is, a stored video, and the inputs a root gives the projector each
+ * read one, so a missing or drifted blob says the same thing in all of them.
+ */
+export function readBlob(store: AttachmentStore, d: Descriptor, what: string): Uint8Array {
+  const bytes = store.get(d.digest);
+  if (!bytes) throw new ContentLost(`the ${what} ${d.digest.slice(0, 19)}… is missing or no longer hashes to its digest`);
+  return bytes;
+}
+
+/**
  * Content store for a run's media.
  *
  * Read from the {@link Attachments} Effection context, which defaults to

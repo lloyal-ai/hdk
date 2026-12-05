@@ -24,8 +24,8 @@ export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 export { ContentLost, NullAttachmentStore } from './store';
 export type { AttachmentStore } from './store';
 
-// What a root is, read from its manifest by the same rules whatever fetched its blobs.
-export { assetFrom, assetNeeds } from './asset';
+// What a root is, read from its manifest by the same rules, over the content plane or from the store.
+export { assetFrom, assetNeeds, readAsset } from './asset';
 export type { Asset, AssetManifest } from './asset';
 
 export { materialize, NoContentIngress } from './ingress';
@@ -36,9 +36,12 @@ export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO
 // A video: frames composed by the host into one attachment, its transcript
 // beside them, its timeline in the config slot.
 export {
-  asTranscript, asVideoMeta, composeVideo, durationRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE,
+  composeVideo, durationRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
 } from './video';
-export type { Transcript, VideoInput, VideoMeta, VideoSampling } from './video';
+export type { VideoInput } from './video';
+// What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
+export { asTranscript, asVideoMeta, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+export type { Transcript, VideoMeta, VideoSampling } from './video-format';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
 // stamps, mixes and cuts, written once against it. The page's decoder is in `./client`.

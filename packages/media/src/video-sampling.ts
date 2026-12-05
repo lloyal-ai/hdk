@@ -14,7 +14,7 @@
  */
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { FRAME_JPEG_QUALITY } from './video';
-import type { VideoSampling } from './video';
+import type { VideoSampling } from './video-format';
 import { clipDurationMs, fitEdge, sampleFrames, soundtrackWindows } from './clip';
 import type { ClipDecoder, SampledFrame, SoundtrackWindow } from './clip';
 

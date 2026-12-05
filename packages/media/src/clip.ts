@@ -15,7 +15,7 @@
  */
 import type { Descriptor } from './attachment';
 import type { AudioAdmission } from './audio';
-import type { VideoSampling } from './video';
+import type { VideoSampling } from './video-format';
 
 // ── The decoder contract ─────────────────────────────────────────────────────
 

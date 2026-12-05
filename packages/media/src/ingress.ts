@@ -7,12 +7,13 @@
  */
 import { representationsOf } from './attachment';
 import { PROJECTOR_FORMATS } from './media-type';
-import { resolveSoundtrack, resolveVideo, VIDEO_CONFIG_TYPE } from './video';
+import { resolveSoundtrack, resolveVideo } from './video';
+import { VIDEO_CONFIG_TYPE } from './video-format';
 import { AUDIO_CONFIG_TYPE, resolveAudio } from './audio';
 import type { AudioAdmission } from './audio';
 import type { VideoInput } from './video';
 import type { Attachment, AttachmentManifest } from './attachment';
-import { ContentLost } from './store';
+import { ContentLost, readBlob } from './store';
 import type { AttachmentStore } from './store';
 
 /**
@@ -111,20 +112,10 @@ function inputsOf(store: AttachmentStore, root: Attachment, manifest: Attachment
   // Only what the projector decodes is an input. A text representation is
   // real content — retrieval reads it — but handing it to the image decoder
   // would poison the branch it was prefilled on.
-  return representationsOf(manifest).filter(rep => PROJECTOR_FORMATS.includes(rep.mediaType)).map(rep => {
-    // Replay rebuilds KV from these bytes under this digest. The store
-    // refuses bytes that drifted from their name, so null here means absent
-    // or drifted — either must refuse, not decode as something else.
-    const bytes = store.get(rep.digest);
-    if (!bytes) {
-      throw new ContentLost(
-        `blob ${rep.digest.slice(0, 19)}… (${rep.mediaType}) is ` +
-          'referenced by a manifest but missing from the content store, or its ' +
-          'bytes no longer hash to its digest.',
-      );
-    }
-    return bytes;
-  });
+  // Replay rebuilds KV from these bytes under this digest, so a blob that is absent or drifted refuses rather than
+  // decoding as something else.
+  return representationsOf(manifest).filter(rep => PROJECTOR_FORMATS.includes(rep.mediaType))
+    .map(rep => readBlob(store, rep, `${rep.mediaType} representation`));
 }
 
 /**
