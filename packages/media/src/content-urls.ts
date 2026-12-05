@@ -224,10 +224,3 @@ export function namedRoots<R extends Descriptor>(roots: readonly R[]): { id: str
   }
   return named;
 }
-
-/** What a name a model passed back answers to: the item one of whose names
- *  it is, whatever its case and the spaces around it. */
-export function byName<T>(items: readonly T[], name: unknown, namesOf: (item: T) => readonly string[]): T | undefined {
-  const wanted = String(name ?? '').trim().toLowerCase();
-  return items.find((item) => namesOf(item).some((own) => own.toLowerCase() === wanted));
-}

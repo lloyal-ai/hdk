@@ -40,14 +40,17 @@ describe('watch', () => {
   it('a span with no frame in it says so, with how long the video runs', async () => {
     const { store, video } = await makeFixture();
     const r = await call<Watched>(watch, store, { video: attachmentId(video), from: 0.8, to: 0.9 }, [video]);
-    expect(r.error).toMatch(new RegExp(`No frame of ${attachmentId(video)} falls between 0.8 s and 0.9 s; it runs 1.0 s`));
+    expect(r.error).toMatch(new RegExp(`No frame of ${attachmentId(video)} falls between 0.8 s and 0.9 s: a span runs from a time to a later one, in seconds, and ${attachmentId(video)} runs 1.0 s`));
     expect(TOOL_ATTACHMENTS_KEY in r).toBe(false);
   });
 
-  it('a span that ends before it starts is refused', async () => {
+  it('a span that ends before it starts, or starts before the video does, is refused in the same words', async () => {
     const { store, video } = await makeFixture();
-    expect((await call<Watched>(watch, store, { video: attachmentId(video), from: 0.5, to: 0.25 }, [video])).error)
-      .toMatch(/runs from a time to a later one, in seconds; it runs 1.0 s/);
+    for (const span of [{ from: 0.5, to: 0.25 }, { from: -1, to: 0.5 }]) {
+      const r = await call<Watched>(watch, store, { video: attachmentId(video), ...span }, [video]);
+      expect(r.error).toMatch(/a span runs from a time to a later one, in seconds, and \w+ runs 1.0 s/);
+      expect(TOOL_ATTACHMENTS_KEY in r).toBe(false);
+    }
   });
 
   it('an image is looked at, not watched; an id nothing shared answers to is answered with what was shared', async () => {

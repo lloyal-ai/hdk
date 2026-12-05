@@ -64,4 +64,11 @@ describe('documentIndexer', () => {
     // The good document still indexes on its own afterwards.
     expect((await indexFor([doc])).documents).toHaveLength(1);
   });
+
+  it('refuses two roots handed to a run that share a name, whatever each is, since a citation could not name one', async () => {
+    const { store, doc } = makeFixture();
+    const indexFor = documentIndexer(store, wordTokenize);
+    const twin = { ...doc, digest: `${doc.digest.slice(0, 'sha256:'.length + 12)}${'f'.repeat(52)}` } as Attachment;
+    await expect(indexFor([doc, twin])).rejects.toThrow(/two roots share the name/);
+  });
 });

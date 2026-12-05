@@ -62,6 +62,9 @@ export type { AdmittedAudio, AudioAdmission, AudioLimits, AudioMeta } from './au
 // The client half of the content plane: every door derived from the one origin a
 // bridge reports, and the citation grammar, written and read here, that a view resolves against its own roots.
 export {
-  ATTACHMENT_SCHEME, attachmentId, blobUploadsUrl, byName, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress,
+  ATTACHMENT_SCHEME, attachmentId, blobUploadsUrl, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress,
   namedRoots, pageAddress, parseAttachmentHref, parseAttachmentMoment, pushBlob, representationUrl, resolvePrefix, sourceUrl,
 } from './content-urls';
+
+// What a name a model passes back in a tool call answers to.
+export { byName } from './reference';

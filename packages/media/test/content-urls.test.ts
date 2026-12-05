@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  ATTACHMENT_SCHEME, attachmentId, byName, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, namedRoots,
+  ATTACHMENT_SCHEME, attachmentId, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, namedRoots,
   pageAddress, parseAttachmentHref, parseAttachmentMoment, representationUrl, resolvePrefix, sourceUrl,
 } from '../src/content-urls';
 
@@ -112,13 +112,5 @@ describe('a run\'s roots by the names addresses give them', () => {
 
   it('refuses two roots that share a name, since an address naming one would name both', () => {
     expect(() => namedRoots([a, twin])).toThrow(/two roots share the name a1b2c3d4e5f6/);
-  });
-
-  it('finds what a name passed back answers to, whatever its case and the spaces around it', () => {
-    const named = namedRoots([a, b]);
-    const ids = (item: { id: string }) => [item.id];
-    expect(byName(named, '  A1B2C3D4E5F6 ', ids)?.root).toBe(a);
-    expect(byName(named, 'nothing', ids)).toBeUndefined();
-    expect(byName([{ id: 'x1', title: 'A Paper' }], 'a paper', (d) => [d.id, d.title])?.id).toBe('x1');
   });
 });

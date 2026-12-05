@@ -47,18 +47,16 @@ export class WatchTool extends Tool<Watch> {
     const fromMs = Math.round((args.from ?? 0) * 1000);
     // A span given no end runs to the end of the video.
     const toMs = args.to === undefined ? undefined : Math.round(args.to * 1000);
-    if (!(Number.isSafeInteger(fromMs) && fromMs >= 0 && (toMs === undefined || (Number.isSafeInteger(toMs) && toMs > fromMs)))) {
-      return { error: `A span of ${item.id} runs from a time to a later one, in seconds; it runs ${runs}.` };
-    }
     let root = item.root;
     if (!whole) {
       try {
         root = videoWindow(store, item.root, { fromMs, ...(toMs === undefined ? {} : { toMs }) });
       } catch (error) {
-        // A span media cannot cut is a RangeError; anything else is the store's failure and the run's to see.
+        // A span media cannot cut is a RangeError, whatever is wrong with it; anything else is the store's failure
+        // and the run's to see.
         if (!(error instanceof RangeError)) throw error;
         const where = toMs === undefined ? `after ${seconds(fromMs)}` : `between ${seconds(fromMs)} and ${seconds(toMs)}`;
-        return { error: `No frame of ${item.id} falls ${where}; it runs ${runs}.` };
+        return { error: `No frame of ${item.id} falls ${where}: a span runs from a time to a later one, in seconds, and ${item.id} runs ${runs}.` };
       }
     }
     const shown = whole ? item.asset : readAsset(store, root);
