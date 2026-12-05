@@ -283,20 +283,25 @@ function storedVideo(store: AttachmentStore, root: Attachment, caller: string) {
  *
  * A span is half-open on the video's clock: it holds the moment it starts at
  * and not the one it ends at, so spans laid end to end hold every frame once.
+ * A span given no end runs to the end of the video.
  *
  * @throws {ContentLost} If the video or what it is read from is gone.
- * @throws If the root is not a video, or the span is empty or holds no frame.
+ * @throws {RangeError} If the span is not a whole-millisecond start and, if it has one, a later end, or holds no frame.
+ * @throws If the root is not a video.
  *
  * @category Media
  */
-export function videoWindow(store: AttachmentStore, root: Attachment, span: { fromMs: number; toMs: number }): Attachment {
+export function videoWindow(store: AttachmentStore, root: Attachment, span: { fromMs: number; toMs?: number }): Attachment {
   const { fromMs, toMs } = span;
-  if (!isMs(fromMs) || !isMs(toMs)) throw new Error('videoWindow: the span is two times in whole milliseconds');
-  if (fromMs > toMs) throw new Error('videoWindow: the span ends before it starts');
+  if (!isMs(fromMs) || (toMs !== undefined && !isMs(toMs))) throw new RangeError('videoWindow: the span is two times in whole milliseconds, or a start alone');
+  if (toMs !== undefined && fromMs > toMs) throw new RangeError('videoWindow: the span ends before it starts');
+  const end = toMs ?? Infinity;
   const { manifest, meta, reps, transcript } = storedVideo(store, root, 'videoWindow');
-  const overlaps = (s: { startMs: number; endMs: number }): boolean => s.startMs < toMs && s.endMs > fromMs;
-  const frames = meta.frames.filter(f => f.tMs >= fromMs && f.tMs < toMs);
-  if (frames.length === 0) throw new Error(`videoWindow: no frame of this video falls between ${fromMs} and ${toMs} ms`);
+  const overlaps = (s: { startMs: number; endMs: number }): boolean => s.startMs < end && s.endMs > fromMs;
+  const frames = meta.frames.filter(f => f.tMs >= fromMs && f.tMs < end);
+  if (frames.length === 0) {
+    throw new RangeError(`videoWindow: no frame of this video falls ${toMs === undefined ? `from ${fromMs} ms to its end` : `between ${fromMs} and ${toMs} ms`}`);
+  }
   const soundtrack = (meta.soundtrack ?? []).filter(overlaps);
   const said = transcript?.segments.filter(overlaps) ?? [];
   return commitVideo(

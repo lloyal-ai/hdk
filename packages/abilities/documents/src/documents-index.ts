@@ -10,7 +10,7 @@
 import { BM25Index, fitChunks, DEFAULT_CHUNK_TOKENS, loadDocuments } from '@lloyal-labs/rig';
 import type { Document } from '@lloyal-labs/rig';
 import type { Chunk } from '@lloyal-labs/rig';
-import { attachmentId } from '@lloyal-labs/media';
+import { attachmentId, byName, namedRoots } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore } from '@lloyal-labs/media';
 
 /** A loaded document with its handle, the name media gives its root in an address (`attachmentId`). Its chunks and
@@ -66,34 +66,20 @@ export function documentIndexer(
     return p;
   };
 
-  return (attachments) => {
-    // The same root attached twice is one document.
-    const roots = [...new Map(attachments.map((a) => [a.digest, a] as const)).values()];
+  return async (attachments) => {
+    // Each root once, by its name in an address: two that share a name are refused, since a citation could not name one.
+    const roots = namedRoots(attachments).map(({ root }) => root);
     const key = roots.map((r) => r.digest).join('\n');
     let index = indices.get(key);
     if (!index) {
       index = (async () => {
         const entries = (await Promise.all(roots.map(fit))).filter((e): e is Fitted => e !== null);
         const documents = entries.map((e) => e.document);
-        const byId = new Map<string, IndexedDocument>();
-        for (const d of documents) {
-          const other = byId.get(d.id);
-          if (other) {
-            throw new Error(
-              `documents: two attached documents share the handle ${d.id} ` +
-              `(${other.attachment.digest} and ${d.attachment.digest}); a citation could not name one of them.`,
-            );
-          }
-          byId.set(d.id, d);
-        }
         const chunks = entries.flatMap((e) => e.chunks);
         const bm25 = chunks.length > 0 ? new BM25Index(chunks.map((c) => c.tokens)) : null;
         return {
           documents, chunks, bm25,
-          find(document: string) {
-            const needle = document.trim().toLowerCase();
-            return documents.find((d) => Object.values(named(d)).some((name) => name.toLowerCase() === needle));
-          },
+          find: (document: string) => byName(documents, document, (d) => Object.values(named(d))),
         };
       })();
       indices.set(key, index);

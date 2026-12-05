@@ -333,6 +333,21 @@ describe('videoWindow — a span of a stored video, as a video of its own', () =
     expect(() => media.videoWindow(content, root, { fromMs: 400, toMs: 500 })).toThrow(/no frame of this video falls between 400 and 500 ms/);
   });
 
+  it('a span given no end runs to the end of the video', async () => {
+    const content = store();
+    const { root } = await stored(content);
+    expect(metaOf(content, media.videoWindow(content, root, { fromMs: 250 })).frames.map(f => f.tMs)).toEqual([250, 500]);
+    expect(() => media.videoWindow(content, root, { fromMs: 600 })).toThrow(/no frame of this video falls from 600 ms to its end/);
+  });
+
+  it('a span it cannot cut is a RangeError, so a caller tells a span out of range from a store that failed', async () => {
+    const content = store();
+    const { root } = await stored(content);
+    expect(() => media.videoWindow(content, root, { fromMs: 400, toMs: 500 })).toThrow(RangeError);
+    expect(() => media.videoWindow(content, root, { fromMs: 500, toMs: 250 })).toThrow(RangeError);
+    expect(() => media.videoWindow(content, root, { fromMs: 0.5, toMs: 250 })).toThrow(RangeError);
+  });
+
   it('refuses a span with no frame in it, one that ends before it starts, and a root that is not a video', async () => {
     const content = store();
     const { root } = await stored(content);

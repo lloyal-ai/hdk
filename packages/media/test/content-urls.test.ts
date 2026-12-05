@@ -7,8 +7,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  ATTACHMENT_SCHEME, attachmentId, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, pageAddress,
-  parseAttachmentHref, parseAttachmentMoment, representationUrl, resolvePrefix, sourceUrl,
+  ATTACHMENT_SCHEME, attachmentId, byName, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, namedRoots,
+  pageAddress, parseAttachmentHref, parseAttachmentMoment, representationUrl, resolvePrefix, sourceUrl,
 } from '../src/content-urls';
 
 const DIGEST = 'sha256:' + 'a1b2c3d4e5f6'.padEnd(64, '0');
@@ -99,5 +99,26 @@ describe('the addresses a citation is written in, read back by the parsers', () 
     for (const tMs of [0, 250, 65_000, 3_723_450]) {
       expect(parseAttachmentMoment(momentAddress(root, tMs))).toEqual({ prefix: 'a1b2c3d4e5f6', tMs });
     }
+  });
+});
+
+describe('a run\'s roots by the names addresses give them', () => {
+  const root = (hex: string) => ({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: 'sha256:' + hex.padEnd(64, '0'), size: 512 });
+  const a = root('a1b2c3d4e5f6'), b = root('0f0f0f0f0f0f'), twin = root('a1b2c3d4e5f6ff');
+
+  it('names each root once, in the order given', () => {
+    expect(namedRoots([a, b, a])).toEqual([{ id: 'a1b2c3d4e5f6', root: a }, { id: '0f0f0f0f0f0f', root: b }]);
+  });
+
+  it('refuses two roots that share a name, since an address naming one would name both', () => {
+    expect(() => namedRoots([a, twin])).toThrow(/two roots share the name a1b2c3d4e5f6/);
+  });
+
+  it('finds what a name passed back answers to, whatever its case and the spaces around it', () => {
+    const named = namedRoots([a, b]);
+    const ids = (item: { id: string }) => [item.id];
+    expect(byName(named, '  A1B2C3D4E5F6 ', ids)?.root).toBe(a);
+    expect(byName(named, 'nothing', ids)).toBeUndefined();
+    expect(byName([{ id: 'x1', title: 'A Paper' }], 'a paper', (d) => [d.id, d.title])?.id).toBe('x1');
   });
 });

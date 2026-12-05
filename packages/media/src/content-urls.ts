@@ -209,3 +209,25 @@ export function resolvePrefix(prefix: string, digests: readonly string[]): strin
   const hits = digests.filter((d) => d.replace(/^sha256:/, '').startsWith(prefix));
   return hits.length === 1 ? hits[0] : null;
 }
+
+/** A run's roots by the names addresses give them: each root once, in the
+ *  order given, with its {@link attachmentId}. Two roots that share a name are
+ *  refused, since an address naming one would name both, and
+ *  {@link resolvePrefix} would answer neither. */
+export function namedRoots<R extends Descriptor>(roots: readonly R[]): { id: string; root: R }[] {
+  const named = [...new Map(roots.map((root) => [root.digest, root] as const)).values()].map((root) => ({ id: attachmentId(root), root }));
+  const seen = new Map<string, R>();
+  for (const { id, root } of named) {
+    const other = seen.get(id);
+    if (other) throw new Error(`two roots share the name ${id} (${other.digest} and ${root.digest}); an address could not name one of them`);
+    seen.set(id, root);
+  }
+  return named;
+}
+
+/** What a name a model passed back answers to: the item one of whose names
+ *  it is, whatever its case and the spaces around it. */
+export function byName<T>(items: readonly T[], name: unknown, namesOf: (item: T) => readonly string[]): T | undefined {
+  const wanted = String(name ?? '').trim().toLowerCase();
+  return items.find((item) => namesOf(item).some((own) => own.toLowerCase() === wanted));
+}
