@@ -11,7 +11,7 @@ export {
 } from './context';
 export { Tool, ToolRetryError } from './Tool';
 export type {
-  Outcome, GuardInput, ToolGuard, Completion, ExecuteDecision, AdmitDecision, FollowUp, ToolLifecycleHooks, ReturnDecision,
+  Outcome, GuardInput, ToolGuard, Completion, ExecuteDecision, AdmitDecision, AfterAdmitDecision, ToolLifecycleHooks, ReturnDecision,
 } from './Tool';
 export { Agent } from './Agent';
 export type { AgentStatus, ResultSource, FormatConfig, ToolHistoryEntry } from './Agent';

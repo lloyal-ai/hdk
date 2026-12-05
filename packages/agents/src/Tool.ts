@@ -262,7 +262,7 @@ export type AdmitDecision =
  *
  * @category Agents
  */
-export type FollowUp =
+export type AfterAdmitDecision =
   | { type: 'followUp'; message: string }
   | { type: 'none' }
   | { type: 'end'; result: string };
@@ -331,7 +331,7 @@ export interface ToolLifecycleHooks {
     args: Record<string, unknown>;
     outcome: Outcome;
     result: unknown;
-  }): FollowUp | undefined;
+  }): AfterAdmitDecision | undefined;
 
   /**
    * The terminal call ended the turn: may it, and what the agent's result

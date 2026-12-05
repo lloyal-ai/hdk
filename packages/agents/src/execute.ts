@@ -12,7 +12,7 @@ import { Trace, TraceParent, CallingAgent, SpineFmt } from './context';
 import { Agent, parseHistoryArgs, type FormatConfig } from './Agent';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
-import type { Completion, FollowUp } from './Tool';
+import type { Completion, AfterAdmitDecision } from './Tool';
 import { decideAfterExecute, decideAfterAdmit, type Frame } from './hooks';
 import type { Emitter, Transition, SettleBatch } from './emit';
 import { ContextPressure } from './pressure';
@@ -335,7 +335,7 @@ export class Executor {
     // What afterAdmit decided at booking, by agent: a follow-up, prefilled after
     // the rails (the wire's word for the placement is `probe`), or the end of the
     // turn, which is then not stepped again.
-    const decided = new Map<number, FollowUp>();
+    const decided = new Map<number, AfterAdmitDecision>();
     // Admissions to announce once the rails are done: `prefilled` rides the
     // bus as well as the trace, and a bus send may suspend, so it leaves the
     // synchronous bookkeeping below and is emitted from this generator.
