@@ -1,8 +1,8 @@
 /**
  * What a root IS, learned from its manifest through the content plane: a
  * picture, a document with its sidecar, or a video with its timeline, read by
- * media's rules (`assetNeeds`, `assetFrom`), the ones the host reads its store
- * by. One resolution per digest for the page's lifetime — content is immutable
+ * media's rules (`assetNeeds`, `assetFrom`); this file only fetches the blobs
+ * they name. One resolution per digest for the page's lifetime — content is immutable
  * under its address, so an answer never goes stale. A root whose manifest
  * cannot be read is shown as an image, so the failure is visible (a broken
  * picture) rather than silent.

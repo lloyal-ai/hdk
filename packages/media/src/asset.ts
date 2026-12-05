@@ -2,10 +2,9 @@
  * @file What a root IS, read from its manifest: a picture, a document with its
  * sidecar, or a video with its timeline.
  *
- * The rules are written once for any transport. {@link assetNeeds} says which
- * blobs reading a manifest takes, and {@link assetFrom} makes the asset from
- * the manifest and those blobs, however they were fetched: over the content
- * plane by a page, or from the store by the host.
+ * The rules are written once, apart from any transport. {@link assetNeeds}
+ * says which blobs reading a manifest takes, and {@link assetFrom} makes the
+ * asset from the manifest and those blobs, whoever fetched them.
  */
 import { EMPTY_DESCRIPTOR, representationsOf, sourceOf } from './attachment';
 import { asDocumentMeta, DOCUMENT_CONFIG_TYPE } from './document';
