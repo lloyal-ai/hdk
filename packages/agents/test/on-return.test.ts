@@ -20,7 +20,7 @@ import { parallel } from '../src/orchestrators';
 import { Ctx, Store, Events, Trace, Attachments, Ingress } from '../src/context';
 import { DefaultAgentPolicy } from '../src/AgentPolicy';
 import type { AgentPolicy } from '../src/AgentPolicy';
-import { Tool } from '../src/Tool';
+import { Tool, ToolRetryError } from '../src/Tool';
 import type { ToolLifecycleHooks } from '../src/Tool';
 import { ContextPressure } from '../src/pressure';
 import type { Agent } from '../src/Agent';
@@ -230,5 +230,75 @@ describe('acceptFreeText end to end, and a tool that throws', () => {
     expect(result.outcomes[0]).toMatchObject({ result: null, failed: 'tool_error' });
     expect(w.events.filter((e) => e.type === 'agent:failed')).toEqual([expect.objectContaining({ reason: 'tool_error' })]);
     expect(w.trace.ofType('tool:error').map((e) => e.error)).toEqual(['boom']);
+  });
+});
+
+describe('afterAdmit ends the turn: nothing is written after the result it was asked about', () => {
+  /** A tool that starts something and says so, counting its runs. With `ends`, its own afterAdmit ends the turn once
+   *  its result is booked; with `busyOnce`, its first run is a transient failure the pool retries. */
+  class Start extends Tool {
+    readonly name = 'start'; readonly description = 'd'; readonly parameters: JsonSchema = { type: 'object', properties: {} };
+    runs = 0;
+    readonly hooks: ToolLifecycleHooks;
+    constructor(opts: { ends?: boolean; busyOnce?: boolean } = {}) {
+      super();
+      this.busyOnce = opts.busyOnce ?? false;
+      this.hooks = opts.ends ? { afterAdmit: () => ({ type: 'end', result: 'On it.' }) } : {};
+    }
+    private readonly busyOnce: boolean;
+    *execute(): Operation<unknown> { this.runs++; if (this.busyOnce && this.runs === 1) throw new ToolRetryError('busy', 1); return { started: 1 }; }
+  }
+  /** The first turn makes the call; any turn after it would be words written after the call's result. `turns` counts
+   *  each turn the agent finished, read whole. */
+  let turns = 0;
+  const script = () => {
+    turns = 0;
+    return world((_h, turn) => { turns++; return turn === 0 ? { content: 'On it.', toolCalls: [call('start', {})] } : { content: 'and how is it going?', toolCalls: [] }; });
+  };
+  const policyWith = (hooks: ToolLifecycleHooks[] = []): AgentPolicy => ({
+    onProduced: (_a, parsed) => (parsed.toolCalls.length > 0 ? { type: 'tool_call', tc: parsed.toolCalls[0] } : { type: 'free_text_return', content: parsed.content ?? '' }),
+    shouldExit: () => false,
+    hooks,
+  });
+  const runWith = async (start: Start, policy: AgentPolicy) => {
+    const w = await script();
+    return run(function* () {
+      yield* contexts(w);
+      return yield* pool(w, { tools: new Map([['start', start]]), toolsJson: '[]', policy });
+    });
+  };
+
+  it('a tool that ends the turn: the call runs once, its result is booked, the turn ends with the hook\'s result', async () => {
+    const start = new Start({ ends: true });
+    const result = await runWith(start, policyWith());
+    expect(start.runs).toBe(1);
+    expect(result.outcomes[0].result).toBe('On it.');
+    const [agent] = result.agents;
+    expect(agent.agent.resultSource).toBe('free_text');
+    expect(agent.agent.toolHistory.map((entry) => [entry.name, entry.outcome])).toEqual([['start', 'toolResult']]);
+    expect(turns).toBe(1);
+  });
+
+  it('a harness that ends the turn through its policy\'s hooks does the same, for a tool with no opinion', async () => {
+    const start = new Start();
+    const result = await runWith(start, policyWith([{ afterAdmit: ({ tool }) => (tool === 'start' ? { type: 'end', result: 'Started.' } : undefined) }]));
+    expect(result.outcomes[0].result).toBe('Started.');
+    expect(turns).toBe(1);
+  });
+
+  it('a call retried after a transient failure ends its turn once its result is finally booked', async () => {
+    const start = new Start({ ends: true, busyOnce: true });
+    const result = await runWith(start, policyWith());
+    expect(start.runs).toBe(2);
+    expect(result.outcomes[0].result).toBe('On it.');
+    expect(turns).toBe(1);
+  });
+
+  it('when nothing ends the turn, the agent goes on after the result, as before', async () => {
+    const start = new Start();
+    const result = await runWith(start, policyWith());
+    expect(start.runs).toBe(1);
+    expect(result.outcomes[0].result).toBe('and how is it going?');
+    expect(turns).toBe(2);
   });
 });

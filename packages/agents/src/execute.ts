@@ -335,6 +335,8 @@ export class Executor {
     // Follow-ups decided at booking, prefilled after the rails (the wire's word
     // for the placement is `probe`).
     const followUps = new Map<number, string>();
+    // Turns ended at booking, with the result each ends on: not stepped again.
+    const ends = new Map<number, string>();
     // Admissions to announce once the rails are done: `prefilled` rides the
     // bus as well as the trace, and a bus send may suspend, so it leaves the
     // synchronous bookkeeping below and is emitted from this generator.
@@ -373,6 +375,7 @@ export class Executor {
           { frame: d.frame, tool: d.tools.get(it.toolName), policy: d.policy },
         );
         if (decision.type === 'followUp') followUps.set(a.id, decision.message);
+        if (decision.type === 'end') ends.set(a.id, decision.result);
       } catch (err) {
         d.emit.trace({ kind: 'toolError', agent: a, tool: it.toolName, error: `afterAdmit: ${toError(err).message}` });
       }
@@ -436,8 +439,15 @@ export class Executor {
         }
       }
       // Re-activate. An extracting agent gets the eager terminal-tool grammar
-      // (the grammar-swap); everyone else the lazy tool-call grammar.
+      // (the grammar-swap); everyone else the lazy tool-call grammar. A turn
+      // ended at booking is not: it ends with its result, unless the agent is
+      // writing its recovery report, which goes on.
       for (const a of admitted) {
+        const ended = ends.get(a.id);
+        if (ended !== undefined && !a.extracting) {
+          yield* d.emit.emit(endInProse(a, ended));
+          continue;
+        }
         a.transition('active');
         a.resetTurn();
         if (a.extracting && d.terminalGrammar) {

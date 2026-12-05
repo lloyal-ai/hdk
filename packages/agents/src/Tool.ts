@@ -257,13 +257,15 @@ export type AdmitDecision =
   | { type: 'drop' };
 
 /**
- * After a result is admitted: a follow-up message the agent reads after it, or none.
+ * After a result is admitted: a follow-up message the agent reads after it, none, or the end of the turn, with the
+ * string the agent's result becomes. An ended turn is not stepped again: nothing is written after the result.
  *
  * @category Agents
  */
 export type FollowUp =
   | { type: 'followUp'; message: string }
-  | { type: 'none' };
+  | { type: 'none' }
+  | { type: 'end'; result: string };
 
 /**
  * At the terminal call: accept it, with the string the agent's result becomes,
@@ -319,7 +321,9 @@ export interface ToolLifecycleHooks {
    * agent received: the tool's value, or a nudge's `{ error }`. Runs once per
    * admitted item, after admission, never for an item that is not admitted,
    * never for a recovery prompt. A hook that throws yields no follow-up and
-   * cannot affect the admission. `undefined` abstains.
+   * cannot affect the admission. `end` ends the turn there, so that nothing is
+   * written after the result; an agent writing its recovery report goes on.
+   * `undefined` abstains.
    */
   afterAdmit?(i: {
     agent: Agent;
