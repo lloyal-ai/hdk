@@ -7,8 +7,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  ATTACHMENT_SCHEME, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, parseAttachmentHref, parseAttachmentMoment,
-  representationUrl, resolvePrefix, sourceUrl,
+  ATTACHMENT_SCHEME, attachmentId, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, pageAddress,
+  parseAttachmentHref, parseAttachmentMoment, representationUrl, resolvePrefix, sourceUrl,
 } from '../src/content-urls';
 
 const DIGEST = 'sha256:' + 'a1b2c3d4e5f6'.padEnd(64, '0');
@@ -76,5 +76,28 @@ describe('parseAttachmentMoment', () => {
     // A time no seek can reach is no moment.
     expect(parseAttachmentMoment(`attachment://abcdef012345/t/${'9'.repeat(400)}`)).toBeNull();
     expect(parseAttachmentMoment(`attachment://abcdef012345/t/${'9'.repeat(20)}m0.00s`)).toBeNull();
+  });
+});
+
+describe('the addresses a citation is written in, read back by the parsers', () => {
+  const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: DIGEST, size: 512 };
+
+  it('a root is named by the first twelve hex digits of its digest, which only it answers to', () => {
+    expect(attachmentId(root)).toBe('a1b2c3d4e5f6');
+    expect(resolvePrefix(attachmentId(root), [DIGEST])).toBe(DIGEST);
+  });
+
+  it('a page is addressed by its root and number', () => {
+    expect(pageAddress(root, 7)).toBe('attachment://a1b2c3d4e5f6/page/7');
+    expect(parseAttachmentHref(pageAddress(root, 7))).toEqual({ prefix: 'a1b2c3d4e5f6', page: 7 });
+  });
+
+  it('a moment is written as the video marks it to the model, in minutes and seconds', () => {
+    expect(momentAddress(root, 65_000)).toBe('attachment://a1b2c3d4e5f6/t/1m5.00s');
+    expect(momentAddress(root, 250)).toBe('attachment://a1b2c3d4e5f6/t/0m0.25s');
+    expect(momentAddress(root, 3_723_450)).toBe('attachment://a1b2c3d4e5f6/t/62m3.45s');
+    for (const tMs of [0, 250, 65_000, 3_723_450]) {
+      expect(parseAttachmentMoment(momentAddress(root, tMs))).toEqual({ prefix: 'a1b2c3d4e5f6', tMs });
+    }
   });
 });

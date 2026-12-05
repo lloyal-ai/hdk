@@ -57,7 +57,8 @@ export { AUDIO_CONFIG_TYPE, AUDIO_MEDIA_TYPE, DEFAULT_AUDIO_ADMISSION, audioAdmi
 export type { AdmittedAudio, AudioAdmission, AudioLimits, AudioMeta } from './audio';
 
 // The client half of the content plane: every door derived from the one origin a
-// bridge reports, and the citation grammar a view resolves against its own roots.
+// bridge reports, and the citation grammar, written and read here, that a view resolves against its own roots.
 export {
-  ATTACHMENT_SCHEME, blobUploadsUrl, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, parseAttachmentHref, parseAttachmentMoment, pushBlob, representationUrl, resolvePrefix, sourceUrl,
+  ATTACHMENT_SCHEME, attachmentId, blobUploadsUrl, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress, pageAddress,
+  parseAttachmentHref, parseAttachmentMoment, pushBlob, representationUrl, resolvePrefix, sourceUrl,
 } from './content-urls';

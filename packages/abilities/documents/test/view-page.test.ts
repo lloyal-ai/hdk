@@ -3,7 +3,8 @@ import { run } from 'effection';
 import { TOOL_ATTACHMENTS_KEY, CallingAgent, Agent } from '@lloyal-labs/lloyal-agents';
 import type { FormatConfig, ToolContext, ToolHistoryEntry } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
-import { documentIndexer, documentId } from '../src/documents-index';
+import { attachmentId } from '@lloyal-labs/media';
+import { documentIndexer } from '../src/documents-index';
 import { ViewPageTool, projectable } from '../src/tools/view-page';
 import { makeFixture, wordTokenize } from './helpers/fixture';
 
@@ -41,36 +42,36 @@ describe('view_page', () => {
   it('returns the page root as a descriptor under the attachment key, reading no blob for it', async () => {
     const { doc, renders, store, view } = setup();
     // The first call builds the index (which reads the sidecar and markdown).
-    const text = await view({ document: documentId(doc), page: 3 });
+    const text = await view({ document: attachmentId(doc), page: 3 });
     expect(text.note).toMatch(/text only/);
     const reads = vi.spyOn(store, 'get');
-    const r = await view({ document: documentId(doc), page: 2 });
+    const r = await view({ document: attachmentId(doc), page: 2 });
     expect(r[TOOL_ATTACHMENTS_KEY]).toEqual([renders[2]]);
-    expect(r.cite).toBe(`attachment://${documentId(doc)}/page/2`);
-    expect(r).toMatchObject({ document: 'Fixture Paper', id: documentId(doc), page: 2 });
+    expect(r.cite).toBe(`attachment://${attachmentId(doc)}/page/2`);
+    expect(r).toMatchObject({ document: 'Fixture Paper', id: attachmentId(doc), page: 2 });
     expect(reads).not.toHaveBeenCalled();
   });
 
   it('a figure returns its own root and caption; a figure that is not there is named', async () => {
     const { doc, figure, view } = setup();
-    const r = await view({ document: documentId(doc), page: 2, figure: 1 });
+    const r = await view({ document: attachmentId(doc), page: 2, figure: 1 });
     expect(r[TOOL_ATTACHMENTS_KEY]).toEqual([figure]);
     expect(r.caption).toBe('Figure 1. Cells per configuration.');
-    expect(r.cite).toBe(`attachment://${documentId(doc)}/page/2`);
-    expect((await view({ document: documentId(doc), page: 2, figure: 2 })).error).toMatch(/1 figure\(s\); figure must be between 1 and 1/);
-    expect((await view({ document: documentId(doc), page: 3, figure: 1 })).error).toMatch(/no figures/);
+    expect(r.cite).toBe(`attachment://${attachmentId(doc)}/page/2`);
+    expect((await view({ document: attachmentId(doc), page: 2, figure: 2 })).error).toMatch(/1 figure\(s\); figure must be between 1 and 1/);
+    expect((await view({ document: attachmentId(doc), page: 3, figure: 1 })).error).toMatch(/no figures/);
   });
 
   it('a text-only page says so and carries no media key', async () => {
     const { doc, view } = setup();
-    const r = await view({ document: documentId(doc), page: 3 });
+    const r = await view({ document: attachmentId(doc), page: 3 });
     expect(r.note).toMatch(/text only/);
     expect(TOOL_ATTACHMENTS_KEY in r).toBe(false);
   });
 
   it('a page past the render bound is "not archived" — no range is ever named', async () => {
     const { doc, view } = setup();
-    const r = await view({ document: documentId(doc), page: 4 });
+    const r = await view({ document: attachmentId(doc), page: 4 });
     expect(r.note).toMatch(/not archived/);
     expect(r.note).not.toMatch(/\d+\s*[–-]\s*\d+/);
     expect(TOOL_ATTACHMENTS_KEY in r).toBe(false);
@@ -79,18 +80,18 @@ describe('view_page', () => {
   it('page one is always projectable; a repeat carries the page AGAIN with a note — admission is the only gate', async () => {
     const { doc, renders, view } = setup();
     const agent = agentAt(1);
-    expect((await view({ document: documentId(doc), page: 1 }, [doc], agent))[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
+    expect((await view({ document: attachmentId(doc), page: 1 }, [doc], agent))[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
     // Nothing is remembered until the page LANDS; the pool books it here.
-    agent.recordToolResult(bookedView(documentId(doc), 1));
+    agent.recordToolResult(bookedView(attachmentId(doc), 1));
 
     // A settle rejection can replace a result with a nudge, and the tool cannot
     // see that, so a repeat must still put the page in front of the model.
-    const again = await view({ document: documentId(doc), page: 1 }, [doc], agent);
+    const again = await view({ document: attachmentId(doc), page: 1 }, [doc], agent);
     expect(again[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
     expect(again.note).toMatch(/viewed page 1 before/);
 
-    expect((await view({ document: documentId(doc), page: 1 }, [doc], agentAt(2)))[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
-    expect((await view({ document: documentId(doc), page: 5 })).error).toMatch(/out of range/);
+    expect((await view({ document: attachmentId(doc), page: 1 }, [doc], agentAt(2)))[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
+    expect((await view({ document: attachmentId(doc), page: 5 })).error).toMatch(/out of range/);
   });
 
   it('the projection rule is a rule over the sidecar facts', () => {
@@ -109,11 +110,11 @@ describe('view_page', () => {
 describe('view_page — the note follows admission, not the tool\'s memory', () => {
   it('an attended view earns the note on repeat; a nudged view does not; the page comes back either way', async () => {
     const { doc, renders, view } = setup();
-    const viewAs = (agent: Agent) => view({ document: documentId(doc), page: 1 }, [doc], agent);
-    const seen = await viewAs(agentAt(1, [bookedView(documentId(doc), 1)]));
+    const viewAs = (agent: Agent) => view({ document: attachmentId(doc), page: 1 }, [doc], agent);
+    const seen = await viewAs(agentAt(1, [bookedView(attachmentId(doc), 1)]));
     expect(seen[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
     expect(seen.note).toMatch(/viewed page 1 before/);
-    const unseen = await viewAs(agentAt(2, [bookedView(documentId(doc), 1, 'nudge')]));
+    const unseen = await viewAs(agentAt(2, [bookedView(attachmentId(doc), 1, 'nudge')]));
     expect(unseen[TOOL_ATTACHMENTS_KEY]).toEqual([renders[1]]);
     expect(unseen.note).toBeUndefined();
   });

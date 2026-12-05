@@ -26,7 +26,7 @@ import { ViewPageTool } from './tools/view-page';
 
 export { DocumentsSource, buildToc } from './source';
 export type { DocumentsPromptData } from './source';
-export { documentIndexer, documentId, pageCite, NO_DOCUMENTS } from './documents-index';
+export { documentIndexer, NO_DOCUMENTS } from './documents-index';
 export type { DocumentsIndex, IndexedDocument } from './documents-index';
 export { SearchDocumentsTool, locate } from './tools/search-documents';
 export type { DocumentHit, IndexFor } from './tools/search-documents';

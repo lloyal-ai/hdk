@@ -5,9 +5,9 @@ import { admitChunks } from '@lloyal-labs/rig';
 import type { JsonSchema, ToolContext } from '@lloyal-labs/lloyal-agents';
 import type { Chunk } from '@lloyal-labs/rig';
 import type { Reranker, ScoredChunk } from '@lloyal-labs/rig';
-import { pagesOf } from '@lloyal-labs/media';
+import { pageAddress, pagesOf } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
-import { named, pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import { named, unknownDocument, NO_DOCUMENTS } from '../documents-index';
 import type { DocumentsIndex, Named } from '../documents-index';
 
 /** The function from a run's attachments to their index (see `documentIndexer`). */
@@ -37,7 +37,7 @@ export function locate(index: DocumentsIndex, hit: ScoredChunk): DocumentHit {
   const doc = index.documents.find((d) => d.id === hit.file);
   if (!doc) throw new Error(`search_documents: hit names ${hit.file}, which is not a document in the index`);
   const { pageStart, pageEnd } = pagesOf(doc.meta, hit.startLine, hit.endLine);
-  return { ...hit, ...named(doc), pageStart, pageEnd, cite: pageCite(doc.attachment, pageStart) };
+  return { ...hit, ...named(doc), pageStart, pageEnd, cite: pageAddress(doc.attachment, pageStart) };
 }
 
 /**

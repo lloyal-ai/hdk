@@ -4,8 +4,8 @@ import { Tool, CallingAgent } from '@lloyal-labs/lloyal-agents';
 import type { JsonSchema, ToolContext } from '@lloyal-labs/lloyal-agents';
 import { mergeRanges, subtractRanges } from '@lloyal-labs/rig';
 import type { Document } from '@lloyal-labs/rig';
-import { pagesOf } from '@lloyal-labs/media';
-import { named, pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import { pageAddress, pagesOf } from '@lloyal-labs/media';
+import { named, unknownDocument, NO_DOCUMENTS } from '../documents-index';
 import type { DocumentsIndex } from '../documents-index';
 import type { IndexFor } from './search-documents';
 
@@ -79,7 +79,7 @@ export class ReadDocumentTool extends Tool<{ document: string; page?: number; st
       ...named(doc),
       lines: unread.map(([a, b]) => `${a + 1}-${b}`),
       pageStart, pageEnd,
-      cite: pageCite(doc.attachment, pageStart),
+      cite: pageAddress(doc.attachment, pageStart),
       content,
     };
   }

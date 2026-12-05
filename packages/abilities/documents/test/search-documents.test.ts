@@ -3,7 +3,8 @@ import { run } from 'effection';
 import { Trace, NullTraceWriter } from '@lloyal-labs/lloyal-agents';
 import type { ToolContext } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
-import { documentIndexer, documentId, NO_DOCUMENTS } from '../src/documents-index';
+import { attachmentId } from '@lloyal-labs/media';
+import { documentIndexer, NO_DOCUMENTS } from '../src/documents-index';
 import type { Named } from '../src/documents-index';
 import { SearchDocumentsTool } from '../src/tools/search-documents';
 import type { DocumentHit } from '../src/tools/search-documents';
@@ -32,8 +33,8 @@ describe('search_documents', () => {
     expect(r.totalScored).toBeGreaterThan(0);
     const results = r.hits.find((h) => h.heading === 'Results');
     expect(results).toMatchObject({
-      document: 'Fixture Paper', id: documentId(doc), file: documentId(doc),
-      pageStart: 2, pageEnd: 2, cite: `attachment://${documentId(doc)}/page/2`,
+      document: 'Fixture Paper', id: attachmentId(doc), file: attachmentId(doc),
+      pageStart: 2, pageEnd: 2, cite: `attachment://${attachmentId(doc)}/page/2`,
     });
     expect(results!.startLine).toBe(7);
   });
@@ -43,9 +44,9 @@ describe('search_documents', () => {
     const second = makeSecond(store);
     const byTitle = await search({ query: 'delta', document: 'Second Report' }, [doc, second]);
     expect(byTitle.hits.length).toBeGreaterThan(0);
-    expect(byTitle.hits.every((h) => h.id === documentId(second))).toBe(true);
-    const byId = await search({ query: 'delta', document: documentId(doc) }, [doc, second]);
-    expect(byId.hits.every((h) => h.id === documentId(doc))).toBe(true);
+    expect(byTitle.hits.every((h) => h.id === attachmentId(second))).toBe(true);
+    const byId = await search({ query: 'delta', document: attachmentId(doc) }, [doc, second]);
+    expect(byId.hits.every((h) => h.id === attachmentId(doc))).toBe(true);
     const unknown = await search({ query: 'delta', document: 'Third' }, [doc, second]);
     expect(unknown.error).toMatch(/^Unknown document: Third\./);
     expect(unknown.attached?.map((a) => a.document)).toEqual(['Fixture Paper', 'Second Report']);

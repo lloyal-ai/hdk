@@ -163,6 +163,30 @@ export const isAttachmentUrl = (url: string): boolean =>
 /** What follows the scheme in an address, or nothing when the url is not one. */
 const addressed = (href: string): string => (isAttachmentUrl(href) ? href.slice(ATTACHMENT_SCHEME.length) : '');
 
+/** How many hex digits of a root's digest name it in an address. */
+const ID_LENGTH = 12;
+
+/** A root's name in an address: the first twelve hex digits of its digest. It
+ *  is the asset's own identity, copied from tool output like any id, never an
+ *  ordinal that several parties must order the same way. A view resolves it
+ *  against the digests it already holds and requires exactly one match
+ *  ({@link resolvePrefix}). */
+export const attachmentId = (root: Descriptor): string =>
+  root.digest.slice(root.digest.indexOf(':') + 1).slice(0, ID_LENGTH);
+
+/** The address of a page of a document: what a model copies into its report. */
+export const pageAddress = (root: Descriptor, page: number): string =>
+  `${ATTACHMENT_SCHEME}${attachmentId(root)}/page/${page}`;
+
+/** The address of a moment in a video, its time written as the video marks it
+ *  to the model (`1m5.00s`: whole minutes, then seconds to the hundredth), so a
+ *  model copies the mark it read and {@link parseAttachmentMoment} reads it back. */
+export function momentAddress(root: Descriptor, tMs: number): string {
+  const minutes = Math.floor(tMs / 60_000);
+  const seconds = (tMs - minutes * 60_000) / 1000;
+  return `${ATTACHMENT_SCHEME}${attachmentId(root)}/t/${minutes}m${seconds.toFixed(2)}s`;
+}
+
 /** The citation grammar the documents ability emits and the model copies:
  *  `attachment://<digest prefix>/page/<n>`. The prefix is the asset's own
  *  identity, resolved by the view against digests it already holds. */

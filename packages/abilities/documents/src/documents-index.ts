@@ -10,28 +10,11 @@
 import { BM25Index, fitChunks, DEFAULT_CHUNK_TOKENS, loadDocuments } from '@lloyal-labs/rig';
 import type { Document } from '@lloyal-labs/rig';
 import type { Chunk } from '@lloyal-labs/rig';
+import { attachmentId } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore } from '@lloyal-labs/media';
 
-/** How many hex digits of the root digest make a document's handle. */
-export const ID_LENGTH = 12;
-
-/**
- * A document's handle: the first twelve hex digits of its root digest. It is
- * the asset's own identity, copied from tool output like any id — never an
- * ordinal three parties must order the same way. The UI resolves it against
- * the digests it already holds and requires exactly one match.
- */
-export function documentId(root: Attachment): string {
-  const hex = root.digest.slice(root.digest.indexOf(':') + 1);
-  return hex.slice(0, ID_LENGTH);
-}
-
-/** The citation for a page: what the model copies into its report. */
-export function pageCite(root: Attachment, page: number): string {
-  return `attachment://${documentId(root)}/page/${page}`;
-}
-
-/** A loaded document with its handle. Its chunks and resource are named by the handle. */
+/** A loaded document with its handle, the name media gives its root in an address (`attachmentId`). Its chunks and
+ *  resource are named by the handle. */
 export interface IndexedDocument extends Document {
   id: string;
 }
@@ -68,7 +51,7 @@ export function documentIndexer(
       p = (async () => {
         const [loaded] = loadDocuments(store, [root]);
         if (!loaded) return null;
-        const id = documentId(root);
+        const id = attachmentId(root);
         const chunks = await fitChunks(
           loaded.chunks.map((c) => ({ ...c, resource: id })),
           { maxTokens: DEFAULT_CHUNK_TOKENS, tokenize },
