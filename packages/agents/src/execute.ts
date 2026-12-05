@@ -12,7 +12,7 @@ import { Trace, TraceParent, CallingAgent, SpineFmt } from './context';
 import { Agent, parseHistoryArgs, type FormatConfig } from './Agent';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
-import type { Completion } from './Tool';
+import type { Completion, FollowUp } from './Tool';
 import { decideAfterExecute, decideAfterAdmit, type Frame } from './hooks';
 import type { Emitter, Transition, SettleBatch } from './emit';
 import { ContextPressure } from './pressure';
@@ -332,11 +332,10 @@ export class Executor {
     const d = this.d;
     const admitted: Agent[] = [];
     const order: SettleBatch = [];
-    // Follow-ups decided at booking, prefilled after the rails (the wire's word
-    // for the placement is `probe`).
-    const followUps = new Map<number, string>();
-    // Turns ended at booking, with the result each ends on: not stepped again.
-    const ends = new Map<number, string>();
+    // What afterAdmit decided at booking, by agent: a follow-up, prefilled after
+    // the rails (the wire's word for the placement is `probe`), or the end of the
+    // turn, which is then not stepped again.
+    const decided = new Map<number, FollowUp>();
     // Admissions to announce once the rails are done: `prefilled` rides the
     // bus as well as the trace, and a bus send may suspend, so it leaves the
     // synchronous bookkeeping below and is emitted from this generator.
@@ -374,8 +373,7 @@ export class Executor {
           { agent: a, tool: it.toolName, args: parseHistoryArgs(it.args), outcome: it.kind, result: it.result },
           { frame: d.frame, tool: d.tools.get(it.toolName), policy: d.policy },
         );
-        if (decision.type === 'followUp') followUps.set(a.id, decision.message);
-        if (decision.type === 'end') ends.set(a.id, decision.result);
+        decided.set(a.id, decision);
       } catch (err) {
         d.emit.trace({ kind: 'toolError', agent: a, tool: it.toolName, error: `afterAdmit: ${toError(err).message}` });
       }
@@ -425,8 +423,9 @@ export class Executor {
       const followUpPairs: [Branch, number[]][] = [];
       const followUpMeta: { agent: Agent; cells: number; text: string }[] = [];
       for (const a of admitted) {
-        const text = followUps.get(a.id);
-        if (!text) continue;
+        const decision = decided.get(a.id);
+        if (decision?.type !== 'followUp' || !decision.message) continue;
+        const text = decision.message;
         const tokens = d.ctx.tokenizeSync(text, false);
         followUpPairs.push([a.working, tokens]);
         followUpMeta.push({ agent: a, cells: tokens.length, text });
@@ -443,9 +442,9 @@ export class Executor {
       // ended at booking is not: it ends with its result, unless the agent is
       // writing its recovery report, which goes on.
       for (const a of admitted) {
-        const ended = ends.get(a.id);
-        if (ended !== undefined && !a.extracting) {
-          yield* d.emit.emit(endInProse(a, ended));
+        const decision = decided.get(a.id);
+        if (decision?.type === 'end' && !a.extracting) {
+          yield* d.emit.emit(endInProse(a, decision.result));
           continue;
         }
         a.transition('active');
