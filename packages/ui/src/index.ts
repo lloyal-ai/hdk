@@ -26,7 +26,6 @@ export type { LightboxProps } from './lightbox.js';
 export { Popover } from './popover.js';
 export type { PopoverProps } from './popover.js';
 export { resolveAsset, useAssets, pageFacts, pageList } from './assets.js';
-export type { Asset } from './assets.js';
 export * from './fold.js';
 export * from './prose.js';
 export { RecordingWaveform } from './recording-waveform.js';

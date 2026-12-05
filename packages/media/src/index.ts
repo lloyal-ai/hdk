@@ -24,6 +24,10 @@ export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 export { ContentLost, NullAttachmentStore } from './store';
 export type { AttachmentStore } from './store';
 
+// What a root is, read from its manifest by the same rules whatever fetched its blobs.
+export { assetFrom, assetNeeds } from './asset';
+export type { Asset, AssetManifest } from './asset';
+
 export { materialize, NoContentIngress } from './ingress';
 export type { ContentIngress, MaterializeOpts, PreparedContent, ProjectorInput } from './ingress';
 

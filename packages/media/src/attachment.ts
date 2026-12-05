@@ -160,13 +160,16 @@ export function asAttachment(d: unknown): Attachment | null {
     : null;
 }
 
+/** A layer as any manifest carries it, a stored one or one read as JSON: what its role is read from. */
+type Layer = { annotations?: Record<string, string> };
+
 /** The layers that entered the cache, in marker order — what replay needs. */
-export function representationsOf(m: AttachmentManifest): Descriptor[] {
+export function representationsOf<L extends Layer = Descriptor>(m: { layers: readonly L[] }): L[] {
   return m.layers.filter(l => l.annotations?.[ROLE_ANNOTATION] !== 'source');
 }
 
 /** The original the representations were derived from, when it was retained. */
-export function sourceOf(m: AttachmentManifest): Descriptor | undefined {
+export function sourceOf<L extends Layer = Descriptor>(m: { layers: readonly L[] }): L | undefined {
   return m.layers.find(l => l.annotations?.[ROLE_ANNOTATION] === 'source');
 }
 
