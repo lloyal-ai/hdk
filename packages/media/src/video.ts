@@ -256,8 +256,8 @@ export function resolveSoundtrack(store: AttachmentStore, root: Attachment, limi
   });
 }
 
-/** A stored video read back through the store's one reader of what a root is ({@link storedAsset}), every blob it is
- *  read from verified: its manifest, timeline, representations and transcript, its frames images and its soundtrack
+/** A stored video read back through media's reader of what a root is ({@link storedAsset}), every blob it is read
+ *  from verified: its manifest, timeline, representations and transcript, its frames images and its soundtrack
  *  windows recordings. */
 function storedVideo(store: AttachmentStore, root: Attachment, caller: string) {
   const { manifest, asset } = storedAsset(store, root);
