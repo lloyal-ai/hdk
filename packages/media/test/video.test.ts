@@ -300,7 +300,7 @@ describe('videoWindow — a span of a stored video, as a video of its own', () =
     const content = store();
     const { root, manifest } = await stored(content);
     const reps = media.representationsOf(manifest);
-    const window = media.videoWindow(content, root, { fromMs: 250, toMs: 500 });
+    const window = media.videoWindow(content, root, { fromMs: 250, toMs: 750 });
 
     const meta = metaOf(content, window);
     const windowReps = media.representationsOf(content.getManifest(window.digest)!);
@@ -322,6 +322,15 @@ describe('videoWindow — a span of a stored video, as a video of its own', () =
     expect(meta.frames.map(f => f.tMs)).toEqual([500]);
     expect(meta.soundtrack!.map(w => w.startMs)).toEqual([400]);
     expect(media.resolveVideo(content, window).notes).toEqual([{ atMs: 900, text: ' Speech: "later"' }]);
+  });
+
+  it('a span holds its start and not its end, so spans laid end to end hold every frame once', async () => {
+    const content = store();
+    const { root } = await stored(content);
+    const framesIn = (fromMs: number, toMs: number) => metaOf(content, media.videoWindow(content, root, { fromMs, toMs })).frames.map(f => f.tMs);
+    expect(framesIn(250, 500)).toEqual([250]);
+    expect([...framesIn(0, 500), ...framesIn(500, 1000)]).toEqual([0, 250, 500]);
+    expect(() => media.videoWindow(content, root, { fromMs: 400, toMs: 500 })).toThrow(/no frame of this video falls between 400 and 500 ms/);
   });
 
   it('refuses a span with no frame in it, one that ends before it starts, and a root that is not a video', async () => {

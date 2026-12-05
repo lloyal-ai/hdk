@@ -80,7 +80,7 @@ describeWithModel('createEmbedder over EmbeddingGemma 2 and its projector', () =
 
   it('embeds a window of a stored video: the whole span where llama.cpp embeds the clip, a part of it as its own moment', async () => {
     const window = (fromMs: number, toMs: number) => ({ parts: [videoWindow(store, clip, { fromMs, toMs })] });
-    const [whole, early, late] = await embedded([window(0, 3750), window(0, 1750), window(2000, 3750)]);
+    const [whole, early, late] = await embedded([window(0, 4000), window(0, 1750), window(2000, 4000)]);
     const clipReference = reference.get('video/red-square-moves.mp4')!;
     expect(cosine(whole, clipReference)).toBeGreaterThan(0.999);
     for (const part of [early, late]) {
