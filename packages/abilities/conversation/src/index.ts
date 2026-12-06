@@ -3,9 +3,8 @@
  * to sub-agents, keeps the person company while they work, and tells them what came back.
  *
  * Its prompt is two templates: how it carries itself (`personality.eta`) and how it holds a call (`skill.eta`). A
- * harness renders them once, as the header its turns fork from, with the sources a sub-agent can reach as
- * `sources`, and may hand in a personality of its own as `personality`. The four tools ask the call's
- * {@link Tasks}, which the harness provides.
+ * harness renders them once for a call, with the sources a sub-agent can reach as `sources`, and may hand in a
+ * personality of its own as `personality`. The four tools ask the call's {@link Tasks}, which the harness provides.
  *
  * @packageDocumentation
  */
