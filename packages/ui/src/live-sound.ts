@@ -35,6 +35,8 @@ export interface LiveSound {
   open(): void;
   /** Whether something given to the audio device has yet to sound. */
   sounding(): boolean;
+  /** How loud a track is sounding at this moment, from 0 to 1; 0 while no audio device is held. */
+  level(track: string): number;
   /** Stop sounding at once and drop what was still to sound. The audio device is kept. */
   stop(): void;
   /** Let the audio device go. Nothing sounds until it is opened again. */
@@ -66,6 +68,7 @@ export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () =
       if (played) playback.onPlayed(played);
     },
     sounding: () => playback?.sounding() ?? false,
+    level: (track) => playback?.level(track) ?? 0,
     stop() {
       playback?.stop();
     },

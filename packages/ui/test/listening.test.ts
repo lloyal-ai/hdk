@@ -11,6 +11,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LiveCapabilities, LiveStreamEvent } from '@lloyal-labs/binding';
 import { HarnessProvider } from '../src/provider';
 import { useListening } from '../src/listening';
+import type { Listening } from '../src/listening';
 import { liveCapture } from '../src/live-capture';
 import { livePlayback } from '../src/live-playback';
 import type { TrackSamples } from '../src/live-playback';
@@ -25,9 +26,13 @@ const ROOT = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: 
 
 const HEARS: LiveCapabilities = { enabled: true, retain: false, transcription: { model: 'Transcription', sampleRate: 16_000, bias: 'decode' } };
 
+/** The listening the call last drew from, for what a control reads as it draws rather than from state. */
+let drawn: Listening | undefined;
+
 /** The smallest call: one control and the captions, drawn from the hook's state as a real one would be. */
 function Call() {
   const listening = useListening({ workletUrl: '/assets/pcm-worklet.js' });
+  drawn = listening;
   const on = listening.phase === 'starting' || listening.phase === 'listening';
   return createElement('div', null,
     createElement('button', {
@@ -63,13 +68,15 @@ function speaker() {
     closed: boolean;
     /** Where each track has sounded to, as the test says. */
     at: Map<string, number>;
+    /** How loud each track is sounding now, as the test says. */
+    loud: Map<string, number>;
     /** A piece of a track ends, having sounded to `sample`. */
     sounds(track: string, sample: number): void;
   }[] = [];
   vi.mocked(livePlayback).mockImplementation(() => {
     const listeners = new Set<(track: string, sample: number) => void>();
     const device: (typeof devices)[number] = {
-      played: [], stopped: [], closed: false, at: new Map(),
+      played: [], stopped: [], closed: false, at: new Map(), loud: new Map(),
       sounds(track, sample) { device.at.set(track, sample); listeners.forEach((listener) => listener(track, sample)); },
     };
     devices.push(device);
@@ -77,6 +84,7 @@ function speaker() {
       play: (track, samples, rate) => { device.played.push({ track, samples, rate }); },
       played: (track) => device.at.get(track) ?? 0,
       sounding: () => false,
+      level: (track) => device.loud.get(track) ?? 0,
       onPlayed: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       onIdle: () => () => {},
       stop: (track) => { device.stopped.push(track); },
@@ -317,6 +325,17 @@ describe('listening on a page', () => {
       { type: 'played', track: 'agent', sample: 480 },
       { type: 'played', track: 'agent', sample: 960 },
     ]);
+  });
+
+  it('knows how loud each voice the harness speaks as is sounding at the moment it is asked, and nothing once the call is over', async () => {
+    const { captures, streams, devices } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => { streams[0]!.say(AGENT); streams[0]!.say(spoken(0)); });
+    devices[0]!.loud.set('agent', 0.6);
+    expect(drawn!.voiceLevel('agent')).toBe(0.6);
+    expect(drawn!.voiceLevel('guide')).toBe(0);
+    await press();
+    expect(drawn!.voiceLevel('agent')).toBe(0);
   });
 
   it('stops sounding a track the harness hushes, at once, and says how far it had sounded', async () => {

@@ -58,6 +58,10 @@ export interface Listening {
   captions: readonly Caption[];
   /** How loud the microphone is now, from 0 to 1. */
   level: number;
+  /** How loud a voice the harness speaks as is sounding here at this moment, from 0 to 1, by its track on the
+   *  stream; 0 when nothing of it is. A reading rather than state, since it changes faster than a view draws: a
+   *  control that follows it reads it each time it draws. */
+  voiceLevel(track: string): number;
   /** Whether the person is muted. The microphone stays open and the track goes on, as silence, so the harness hears
    *  nothing and still knows how long nothing was said. */
   muted: boolean;
@@ -90,6 +94,7 @@ interface Listener extends LiveFeature<State> {
   stop(): void;
   mute(muted: boolean): void;
   write(text: string, attachments?: LiveWrite['attachments']): void;
+  voiceLevel(track: string): number;
 }
 
 /** One call, as the listening holds it. */
@@ -104,6 +109,8 @@ interface Call {
   over(): void;
   /** What the person typed, sent on their track while the microphone is open. */
   write(text: string, attachments?: LiveWrite['attachments']): void;
+  /** How loud a track of the harness's is sounding on the call's audio device; 0 once the device is let go. */
+  voiceLevel(track: string): number;
 }
 
 function listenerOver(live: LiveStreamHandle): Listener {
@@ -188,7 +195,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     );
     const write = whileLive((text: string, attachments?: LiveWrite['attachments']) =>
       live.send({ type: 'write', track: USER.track, text, ...(attachments ? { attachments } : {}) }));
-    return { live: () => phase === 'live', hangUp, over, write };
+    return { live: () => phase === 'live', hangUp, over, write, voiceLevel: sound.level };
   }
 
   return {
@@ -215,6 +222,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     write(text, attachments) {
       call?.write(text, attachments);
     },
+    voiceLevel: (track) => call?.voiceLevel(track) ?? 0,
   };
 }
 
@@ -232,5 +240,6 @@ export function useListening({ workletUrl }: ListeningOptions): Listening {
     stop: listener.stop,
     mute: listener.mute,
     write: listener.write,
+    voiceLevel: listener.voiceLevel,
   };
 }

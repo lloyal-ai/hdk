@@ -52,6 +52,7 @@ function player() {
     play: (_track, samples, rate) => { playedChunks.push({ samples, rate }); queued += 1; },
     played: () => 0,
     sounding: () => queued > 0,
+    level: () => 0,
     onPlayed: () => () => {},
     onIdle: (listener) => { idle.add(listener); return () => { idle.delete(listener); }; },
     stop: () => { calls.stops += 1; queued = 0; },

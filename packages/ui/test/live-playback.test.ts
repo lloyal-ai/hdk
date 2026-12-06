@@ -204,6 +204,45 @@ describe('playing a live stream\'s tracks', () => {
     expect(quiet).toBe(0);
   });
 
+  /** A chunk of `seconds` at `quiet`, loud at `loud` for the stretch from `from` to `to` seconds into it. */
+  const voiced = (startSample: number, seconds: number, quiet: number, loud: number, from: number, to: number) => {
+    const pcm = new Float32Array(Math.round(seconds * RATE)).fill(quiet);
+    pcm.fill(loud, Math.round(from * RATE), Math.round(to * RATE));
+    return { startSample, pcm };
+  };
+
+  it('knows how loud a track is sounding at this moment, by the loudest of its samples then, on each track apart', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    playback.play(AGENT, voiced(0, 0.5, 0.1, -0.8, 0.2, 0.3), RATE);
+    playback.play('guide', chunk(0, 0.5), RATE);
+    const began = audio.started[0]!.at;
+
+    audio.context.currentTime = began + 0.05;
+    expect(playback.level(AGENT)).toBeCloseTo(0.1, 6);
+    // A sample below zero is as loud as the same above it.
+    audio.context.currentTime = began + 0.25;
+    expect(playback.level(AGENT)).toBeCloseTo(0.8, 6);
+    expect(playback.level('guide')).toBe(0);
+    expect(playback.level('nobody')).toBe(0);
+  });
+
+  it('is silent before a chunk starts, once it has run out, and once its track is stopped', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    playback.play(AGENT, voiced(0, 0.5, 0.5, 0.5, 0, 0), RATE);
+    const began = audio.started[0]!.at;
+
+    expect(playback.level(AGENT)).toBe(0);
+    audio.context.currentTime = began + 0.6;
+    expect(playback.level(AGENT)).toBe(0);
+    playback.play(AGENT, voiced(12_000, 0.5, 0.5, 0.5, 0, 0), RATE);
+    audio.context.currentTime = audio.started[1]!.at + 0.1;
+    expect(playback.level(AGENT)).toBeCloseTo(0.5, 6);
+    playback.stop(AGENT);
+    expect(playback.level(AGENT)).toBe(0);
+  });
+
   it('lets go of the audio device when it is closed', () => {
     const audio = device();
     const playback = livePlayback(audio.context);

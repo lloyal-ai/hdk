@@ -43,6 +43,9 @@ export interface LivePlayback {
   played(track: string): number;
   /** Whether anything it was given has yet to sound, on any track. */
   sounding(): boolean;
+  /** How loud a track is sounding at this moment, from 0 to 1: the loudest of its samples sounding then, as a
+   *  microphone's level is the loudest of what it heard. A track with nothing sounding is 0. */
+  level(track: string): number;
   /** Told as each chunk of a track ends, with how far that track has sounded. Returns the detach. */
   onPlayed(listener: (track: string, sample: number) => void): () => void;
   /** Told each time nothing is left queued on any track: the last chunk has ended and nothing follows. Returns the
@@ -58,13 +61,31 @@ export interface LivePlayback {
 /** How far ahead of the clock a chunk is scheduled when nothing is sounding, so its start is never in the past. */
 const LEAD_SECONDS = 0.03;
 
-/** A chunk on the device's clock and on its track. */
+/** How finely a chunk's loudness is kept, in seconds: fine enough to follow a voice from one syllable to the next. */
+const SLICE_SECONDS = 0.02;
+
+/** A chunk on the device's clock and on its track, with the loudest of its samples in each slice of it. */
 interface Scheduled {
   source: PlaybackSource;
   at: number;
   seconds: number;
   startSample: number;
   rate: number;
+  peaks: Float32Array;
+}
+
+/** How many samples a slice holds at `rate`. */
+const sliceOf = (rate: number): number => Math.max(1, Math.round(SLICE_SECONDS * rate));
+
+/** The loudest sample in each slice of `pcm`, below zero or above it. */
+function peaksOf(pcm: Float32Array, rate: number): Float32Array {
+  const width = sliceOf(rate);
+  const peaks = new Float32Array(Math.ceil(pcm.length / width));
+  pcm.forEach((sample, i) => {
+    const slice = Math.floor(i / width);
+    peaks[slice] = Math.max(peaks[slice]!, Math.abs(sample));
+  });
+  return peaks;
 }
 
 /** One track's place on the device: what is queued on it, where the next chunk starts, and how far it has sounded. */
@@ -119,6 +140,7 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
         seconds: pcm.length / sampleRate,
         startSample,
         rate: sampleRate,
+        peaks: peaksOf(pcm, sampleRate),
       };
       source.buffer = buffer;
       source.connect(context.destination);
@@ -137,6 +159,11 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       return lane ? played(lane) : 0;
     },
     sounding: () => !quiet(),
+    level(track) {
+      const now = context.currentTime;
+      const chunk = [...(lanes.get(track)?.queued ?? [])].find(({ at, seconds }) => at <= now && now < at + seconds);
+      return chunk ? Math.min(1, chunk.peaks[Math.floor(((now - chunk.at) * chunk.rate) / sliceOf(chunk.rate))] ?? 0) : 0;
+    },
     onPlayed(listener) {
       heard.add(listener);
       return () => heard.delete(listener);
