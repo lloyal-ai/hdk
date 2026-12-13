@@ -34,6 +34,6 @@
   "peerDependencies": {
     "@lloyal-labs/lloyal-agents": ">=7.0.0-0 <8.0.0",
     "@lloyal-labs/rig": ">=6.0.0-0 <8.0.0",
-    "effection": "^4.0.2"
+    "effection": "^4.2.0"
   }
 }
