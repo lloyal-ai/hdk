@@ -75,11 +75,7 @@ jobs:
           test -f packages/channel-verify/dist/esm/package.json
 
       - name: Typecheck
-        run: |
-          npx tsc -b packages/media packages/sdk packages/agents packages/rig packages/channel-verify packages/binding packages/relay packages/host packages/desktop
-          # `ui` builds with `tsc -p`, which does NOT build the references it declares, so it must
-          # follow the batch that produces binding's and media's dist rather than join it.
-          npm run build -w packages/ui
+        run: npm run typecheck
 
       # Publishing authenticates through trusted publishing, with the OIDC token
       # the Actions service mints for the job. This runs unconditionally so a
