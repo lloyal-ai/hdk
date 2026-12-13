@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/dev-tools",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "engines": {
     "node": ">=24"
   },
@@ -51,7 +51,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lloyal-labs/rig": "^7.0.0",
+    "@lloyal-labs/rig": "^8.0.0",
     "zustand": "^5.0.15"
   },
   "peerDependencies": {
