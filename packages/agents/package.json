@@ -37,7 +37,7 @@
   "dependencies": {
     "@lloyal-labs/media": "^0.4.0",
     "@lloyal-labs/sdk": "^5.2.0",
-    "effection": "^4.1.0",
+    "effection": "^4.2.0",
     "eta": "^4.5.1"
   },
   "files": [
