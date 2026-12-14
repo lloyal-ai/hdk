@@ -48,6 +48,10 @@ describe('the conversation\'s tools ask the call\'s tasks', () => {
     expect(asked).toEqual([['progress', [2, 3]], ['change', 2, 'use the maker\'s page'], ['end', 2, true]]);
   });
 
+  it('starts and ends work beside the pool\'s loop, so a harness that waits on its pool to end a task holds up nothing', () => {
+    expect([new CreateTasks(), new DeleteTasks()].map((tool) => [tool.name, tool.fanout])).toEqual([['create_task', true], ['delete_task', true]]);
+  });
+
   it('answers with a sentence, never a throw, where no call\'s tasks are in scope', async () => {
     for (const tool of [new CreateTasks(), new ReadTasks(), new UpdateTasks(), new DeleteTasks()]) {
       expect(await call(tool, { tasks: [{ task: 'A', source: 'x' }] })).toEqual({ error: 'There is no call here to hand work to.' });

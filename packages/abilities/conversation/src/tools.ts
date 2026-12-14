@@ -111,7 +111,8 @@ export class UpdateTasks extends Tool<{ tasks?: unknown }> {
 }
 
 /** End work: each sub-agent named stops. With `keep` it hands in what it has found so far, which is told as any
- *  finding is; without, what it had done is dropped and nothing is said of it. */
+ *  finding is; without, what it had done is dropped and nothing is said of it. Fan-out, so the pool's loop goes on
+ *  while each ends. */
 export class DeleteTasks extends Tool<{ tasks?: unknown; keep?: unknown }> {
   readonly name = 'delete_task';
   readonly description = 'End sub-agents\' work, by their numbers. With keep true, each hands in what it has found so far and you are told it; otherwise what it had done is dropped.';
@@ -123,6 +124,7 @@ export class DeleteTasks extends Tool<{ tasks?: unknown; keep?: unknown }> {
     },
     required: ['tasks'],
   };
+  readonly fanout = true;
   *execute(args: { tasks?: unknown; keep?: unknown }): Operation<unknown> {
     const tasks = yield* Tasks.get();
     if (!tasks) return NO_CALL;

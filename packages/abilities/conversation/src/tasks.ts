@@ -6,6 +6,9 @@ import type { Agent } from '@lloyal-labs/lloyal-agents';
  * The work a call hands out, as the conversation's tools reach it. The harness that holds the call provides it in
  * the scope its pool runs in, and keeps the record of each task: the number the agent knows it by, where it stands,
  * and what came of it. The tools only ask.
+ *
+ * Work is started and ended beside the pool's loop, which goes on meanwhile: what `start` and `end` want of the model
+ * they ask of the pool, as a spawn, a cancel or a keep its loop carries out, and never of the model itself.
  */
 export interface Tasks {
   /** Start a sub-agent on `task`, for `source`, one of the protocols the agent was told of, asked by `caller`: null
