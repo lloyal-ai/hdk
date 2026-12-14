@@ -43,6 +43,17 @@ describe.skipIf(process.platform === 'win32')('the engine as a child process', (
     }
   });
 
+  it('refuses a folder, or a file it may not run, as the engine: before anything is downloaded for it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cactus-test-'));
+    roots.push(dir);
+    const unrunnable = join(dir, 'cactus');
+    writeFileSync(unrunnable, '#!/bin/sh\nexit 0\n');
+    const refusal = (bin: string): string | undefined => {
+      try { resolveCactus({ LLOYAL_CACTUS_BIN: bin }); return undefined; } catch (e) { return (e as CactusError).code; }
+    };
+    expect([refusal(dir), refusal(unrunnable)]).toEqual(['no-binary', 'no-binary']);
+  });
+
   it('reads a transcript, its language and its timing', async () => {
     const bin = ok('{"text":"turn off the lights","language":"en","ttft_ms":11.7,"decode_tps":895.1}');
     const result = await asr({ bin, model: 'whistle.cact', audio: wav });
@@ -142,6 +153,7 @@ describe('binding from a machine the caller names', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cactus-env-'));
     const bin = join(dir, 'cactus');
     writeFileSync(bin, '');
+    chmodSync(bin, 0o755);
     const previous = process.env.LLOYAL_CACTUS_BIN;
     process.env.LLOYAL_CACTUS_BIN = bin;      // the process has one…
     try {
