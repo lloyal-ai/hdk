@@ -261,6 +261,25 @@ describe('listening on a page', () => {
     expect(streams[0]!.said).toHaveLength(sent);
   });
 
+  it('sends what the person types before the microphone has sent anything, on their track announced for it', async () => {
+    const { captures, streams } = await setup();
+    // The microphone is still opening: the person types while the browser asks for it.
+    await press();
+    await act(async () => writeControl().click());
+    expect(sound(streams[0]!)).toEqual(['track', 'write']);
+    expect(streams[0]!.said[0]).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
+    await act(async () => captures[0]!.opens());
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    expect(sound(streams[0]!)).toEqual(['track', 'write', 'audio 0+1600']);
+  });
+
+  it('ends a track that only carried what was typed, on End', async () => {
+    const { streams } = await calling();
+    await act(async () => writeControl().click());
+    await press();
+    expect(sound(streams[0]!)).toEqual(['track', 'write', 'end']);
+  });
+
   it('captions what was typed as what was heard, with what was handed over with it', async () => {
     const { captures, streams } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));

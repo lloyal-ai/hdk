@@ -10,8 +10,8 @@
  * speaks as once it is said, each with whose it is, by its track on the stream. What the person types on the call is
  * sent on their track and heard there as if they had said it, with whatever they hand over with it.
  *
- * A call is a stream: it opens with the call's first sound and is held until the call is over, so a harness holding
- * it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
+ * A call is a stream: it opens with the first thing the call sends, its first sound or what the person types first,
+ * and is held until the call is over, so a harness holding it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
  * harness has said the last of what was being said on it, so that is still shown.
  *
  * The hook gives a control its state and its actions and says nothing about layout: a view draws its own call.
@@ -193,8 +193,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
       whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
       whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
     );
-    const write = whileLive((text: string, attachments?: LiveWrite['attachments']) =>
-      live.send({ type: 'write', track: USER.track, text, ...(attachments ? { attachments } : {}) }));
+    const write = whileLive((text: string, attachments?: LiveWrite['attachments']) => live.write({ ...USER, sampleRate }, text, attachments));
     return { live: () => phase === 'live', hangUp, over, write, voiceLevel: sound.level };
   }
 

@@ -12,7 +12,7 @@
  * @category UI
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack } from '@lloyal-labs/binding';
+import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveWrite } from '@lloyal-labs/binding';
 import { useAvailability, useHarness } from './provider.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { onCapabilities, onReply } from './reply.js';
@@ -36,9 +36,12 @@ export interface LiveStreamHandle {
   use(handlers: LiveHandlers): () => void;
   /** Send on the stream, opening it at first use. What is sent while it opens goes in the order it was sent. */
   send(command: LiveStreamCommand): void;
-  /** Send a piece of one of the view's own tracks. The track is announced on the stream before its first piece,
-   *  and each piece is placed after the last; on another stream it starts again from its first sample. */
+  /** Send a piece of one of the view's own tracks. The track is announced on the stream before the first thing sent
+   *  on it, and each piece is placed after the last; on another stream it starts again from its first sample. */
   sound(track: Omit<LiveTrack, 'type'>, pcm: Float32Array): void;
+  /** Say something in writing on one of the view's own tracks, with roots in the content store handed over with it:
+   *  heard there as if it had been said. The track is announced first where nothing has been sent on it. */
+  write(track: Omit<LiveTrack, 'type'>, text: string, attachments?: LiveWrite['attachments']): void;
   /** End one of the view's own tracks: nothing more of it is sent, and the engine says the track's end back once it
    *  has said everything it heard on it. Answers whether there was a track to end: one never sent on this stream
    *  has none. */
@@ -66,7 +69,8 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
   let open: Stream | undefined;
   /** The opening the view waits for; undefined when it waits for none. */
   let opening: Opening | undefined;
-  /** The view's own tracks on the stream as it is: how many samples of each have been sent. */
+  /** The view's own tracks on the stream as it is, from when each is announced: how many samples of each have been
+   *  sent. */
   const sounded = new Map<string, number>();
   /** Every track on the stream as it is, by either end, by name. */
   const roster = new Map<string, LiveTrack>();
@@ -145,6 +149,18 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     (opening ?? begin()).queued.push(command);
   };
 
+  /** One of the view's own tracks is announced on the stream before the first thing sent on it. Answers where its
+   *  next sample goes. */
+  const announced = (track: Omit<LiveTrack, 'type'>): number => {
+    const next = sounded.get(track.track);
+    if (next !== undefined) return next;
+    const announcement: LiveTrack = { type: 'track', ...track };
+    roster.set(track.track, announcement);
+    sounded.set(track.track, 0);
+    send(announcement);
+    return 0;
+  };
+
   const present = whileUsed(() => () => {
     const stream = open;
     letGo();
@@ -164,14 +180,14 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     send,
     sound(track, pcm) {
       if (users.size === 0) return;
-      const startSample = sounded.get(track.track);
-      if (startSample === undefined) {
-        const announced: LiveTrack = { type: 'track', ...track };
-        roster.set(track.track, announced);
-        send(announced);
-      }
-      send({ type: 'audio', track: track.track, startSample: startSample ?? 0, pcm });
-      sounded.set(track.track, (startSample ?? 0) + pcm.length);
+      const startSample = announced(track);
+      send({ type: 'audio', track: track.track, startSample, pcm });
+      sounded.set(track.track, startSample + pcm.length);
+    },
+    write(track, text, attachments) {
+      if (users.size === 0) return;
+      announced(track);
+      send({ type: 'write', track: track.track, text, ...(attachments ? { attachments } : {}) });
     },
     end(track) {
       if (users.size === 0 || !sounded.has(track)) return false;
