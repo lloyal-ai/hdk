@@ -17,8 +17,10 @@ export interface LiveCapture {
   mute(muted: boolean): void;
 }
 
-/** Capture the microphone until `signal` aborts. Resolves once sound is being captured; rejects, with nothing left
- *  open, when the microphone is refused or the browser will not capture at the rate asked for. */
+/** Capture the microphone until `signal` aborts. Resolves once the microphone has opened; rejects, with nothing left
+ *  open, when the microphone is refused, the browser will not capture at the rate asked for, or `signal` aborts
+ *  before it opens. Whenever `signal` aborts, the microphone is let go, the moment it opens included, and nothing
+ *  more is handed on. */
 export async function liveCapture(opts: {
   /** The worklet module, as dictation is given it. */
   workletUrl: string;
