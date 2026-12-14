@@ -33,7 +33,7 @@ export type CactusTranscript = Pick<Transcription, 'text' | 'language'> & {
  * a transcript must not reach a log.
  */
 export type CactusFailure =
-  /** `LLOYAL_CACTUS_BIN` is unset, or names nothing on this machine. The HDK ships no engine. */
+  /** `LLOYAL_CACTUS_BIN` is unset, or names nothing this process may run. The HDK ships no engine. */
   | 'no-binary'
   /** The engine refused the model: not a `.cact`, a weights directory, or a format it cannot read. */
   | 'no-model'
