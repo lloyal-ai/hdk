@@ -80,8 +80,9 @@ function checkFamily(manifest: Manifest): void {
 /** One refusal, one wording: a bundle without its manifest cannot say what to take. */
 const refuseNoManifest = (): Error => new Error('archive does not begin with manifest.json, so nothing can be extracted');
 
-/** What a materialised directory records about the archive it came from. */
-const DIGEST_FILE = '.digest';
+/** What a materialised directory records about the archive it came from, under a name only the resolver writes: a
+ *  folder carrying it is the resolver's to replace, and a folder without it is never touched. */
+const MARKER_FILE = '.lloyal-rig-unpacked';
 
 /** A manifest is read whole; anything this size claiming to be one is not. */
 const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -140,7 +141,7 @@ export async function openBundle(slot: string, dir: string, opts: OpenOpts): Pro
   mkdirSync(staging.partial, { recursive: true });
   try {
     await materialise(slot, staging.partial, opts.signal);
-    writeFileSync(join(staging.partial, DIGEST_FILE), `${marker}\n`);
+    writeFileSync(join(staging.partial, MARKER_FILE), `${marker}\n`);
     const now = standing(dir, marker);
     if (now === 'foreign') throw notWritten(dir, slot);
     // A writer of the same archive finished first, and its copy is the answer; a directory of an older archive is
@@ -177,7 +178,7 @@ const notWritten = (dir: string, slot: string): Error =>
 /** The marker a materialised directory carries, or nothing when it is not one. */
 function seenMarker(dir: string): string | null {
   try {
-    return readFileSync(join(dir, DIGEST_FILE), 'utf8').trim();
+    return readFileSync(join(dir, MARKER_FILE), 'utf8').trim();
   } catch {
     return null;
   }

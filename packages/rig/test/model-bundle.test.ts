@@ -133,7 +133,7 @@ describe('a model that is several files', () => {
     expect(readFileSync(join(dir, 'decoder.int8.onnx'), 'utf8')).toBe('DECODER');
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('a 0\nb 1\n');
     expect(existsSync(join(dir, 'unused.int8.onnx'))).toBe(false);
-    expect(existsSync(join(dir, '.digest'))).toBe(true);
+    expect(existsSync(join(dir, '.lloyal-rig-unpacked'))).toBe(true);
   });
 
   it('refuses an archive that names a file it does not hold, and leaves nothing behind', async () => {
@@ -307,6 +307,19 @@ describe('a model that is several files', () => {
     expect(readdirSync(models)).toEqual(['speech.tgz']);
   });
 
+  it('takes a folder for its own only by the marker it writes: one holding a .digest of its own is refused and left alone', async () => {
+    const root = project();
+    bundle(root, 'marked', whisperFiles());
+    const dir = join(root, 'models', 'transcription', 'marked');
+    mkdirSync(dir);
+    writeFileSync(join(dir, '.digest'), '');
+    writeFileSync(join(dir, 'notes.txt'), 'mine');
+
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'marked' }, format: 'bundle' }))
+      .rejects.toThrow(/something the resolver did not write is there/);
+    expect(readdirSync(dir).sort()).toEqual(['.digest', 'notes.txt']);
+  });
+
   it('refuses to unpack over what it did not write, and leaves it where it is', async () => {
     const root = project();
     bundle(root, 'occupied', whisperFiles());
@@ -393,7 +406,7 @@ describe('a model that is several files', () => {
     await waitingOnTheArchive();
     // The other writer finished first: the same archive, its marker, its files.
     mkdirSync(dir);
-    writeFileSync(join(dir, '.digest'), `${marker}\n`);
+    writeFileSync(join(dir, '.lloyal-rig-unpacked'), `${marker}\n`);
     writeFileSync(join(dir, 'tokens.txt'), 'theirs');
     await send();
 
