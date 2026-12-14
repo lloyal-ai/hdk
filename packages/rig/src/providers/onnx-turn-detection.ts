@@ -7,9 +7,10 @@
  *
  * @category Rig
  */
-import { ensure, resource, until } from 'effection';
+import { resource } from 'effection';
 import type { Operation } from 'effection';
 import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
+import { acquire } from '../acquire';
 import { at, readManifest } from '../model-files';
 import type { FamilyServing } from '../model-files';
 import type { AddonDeps } from './addon';
@@ -69,10 +70,9 @@ export function createOnnxTurnDetector(
     const family = ENGINE_FAMILIES[manifest.family];
     const onnx = onnxModule(deps);
     // One turn is judged at a time and the model is small: a second pool of threads would only wait on the first.
-    const session = yield* until(onnx.InferenceSession.create(at(modelDir, manifest.files, 'model'), {
+    const session = yield* acquire(() => onnx.InferenceSession.create(at(modelDir, manifest.files, 'model'), {
       executionMode: 'sequential', interOpNumThreads: 1, graphOptimizationLevel: 'all',
-    }));
-    yield* ensure(() => until(session.release()));
+    }), (made) => made.release());
     const [input, output] = [session.inputNames[0]!, session.outputNames[0]!];
     const window = family.seconds * family.sampleRate;
 

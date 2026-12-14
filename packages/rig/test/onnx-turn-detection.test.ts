@@ -24,8 +24,8 @@ const SMART_TURN = { model: 'smart-turn.onnx', licence: 'LICENSE' };
 
 interface Fed { data: Float32Array; dims: readonly number[] }
 
-/** An engine that answers what it is told to and keeps what it was given. */
-function fakeEngine(answer = 0.25) {
+/** An engine that answers what it is told to and keeps what it was given. A session is made once `made` settles. */
+function fakeEngine(answer = 0.25, made: Promise<void> = Promise.resolve()) {
   const opened: { path: string; options: unknown }[] = [];
   const fed: Fed[] = [];
   const log: string[] = [];
@@ -37,6 +37,7 @@ function fakeEngine(answer = 0.25) {
     InferenceSession: {
       async create(path, options) {
         opened.push({ path, options });
+        await made;
         return {
           inputNames: ['input_features'],
           outputNames: ['logits'],
@@ -65,6 +66,21 @@ describe('turn detection on the ONNX runtime', () => {
       expect([turns.sampleRate, turns.window]).toEqual([16_000, 128_000]);
     });
     // The engine is let go with the scope that bound it.
+    expect(engine.log).toEqual(['released']);
+  });
+
+  it('lets go of a session the engine makes after whoever asked for it has gone, once it is made', async () => {
+    let make!: () => void;
+    const engine = fakeEngine(0.25, new Promise<void>((resolve) => { make = resolve; }));
+    const binding = run(function* () {
+      yield* createOnnxTurnDetector(materialised('smart-turn', SMART_TURN), {}, { load: () => engine.module });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(engine.opened).toHaveLength(1);
+    // Cancelled while the engine is still making the session, which it then finishes making.
+    const halted = binding.halt();
+    make();
+    await halted;
     expect(engine.log).toEqual(['released']);
   });
 
