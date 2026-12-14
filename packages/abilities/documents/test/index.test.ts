@@ -39,6 +39,17 @@ describe('documentIndexer', () => {
     expect(both.find('nope')).toBeUndefined();
   });
 
+  it('finds a document by its id before another by its title, and by a title with spaces around it', async () => {
+    const { store, doc } = makeFixture();
+    const later = makeSecond(store);
+    const shadow = makeSecond(store, attachmentId(later));
+    const spaced = makeSecond(store, '  Spaced Report  ');
+    const index = await documentIndexer(store, wordTokenize)([doc, shadow, later, spaced]);
+    expect(index.find(attachmentId(later))?.id).toBe(attachmentId(later));
+    expect(index.find(attachmentId(shadow))?.id).toBe(attachmentId(shadow));
+    expect(index.find('Spaced Report')?.id).toBe(attachmentId(spaced));
+  });
+
   it('a document no name finds is answered with what is attached, each by the two names the lookup takes', async () => {
     const { store, doc } = makeFixture();
     const second = makeSecond(store);

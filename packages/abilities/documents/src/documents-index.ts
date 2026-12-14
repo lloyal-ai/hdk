@@ -25,7 +25,8 @@ export interface DocumentsIndex {
   chunks: Chunk[];
   /** Lexical first stage over `chunks`; null when there is nothing to index. */
   bm25: BM25Index | null;
-  /** By either name {@link named} gives a document: its id or its title (exact, ignoring case and the spaces around it). */
+  /** By either name {@link named} gives a document: its id, then its title (exact, ignoring case and the spaces around
+   *  either). */
   find(document: string): IndexedDocument | undefined;
 }
 
@@ -79,7 +80,8 @@ export function documentIndexer(
         const bm25 = chunks.length > 0 ? new BM25Index(chunks.map((c) => c.tokens)) : null;
         return {
           documents, chunks, bm25,
-          find: (document: string) => byName(documents, document, (d) => Object.values(named(d))),
+          // An id before a title: no title can stand for another document's id.
+          find: (document: string) => byName(documents, document, (d) => [named(d).id, named(d).document]),
         };
       })();
       indices.set(key, index);
