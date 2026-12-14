@@ -3,7 +3,7 @@
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-type Processor = { process(inputs: Float32Array[][]): boolean };
+type Processor = { process(inputs: Float32Array[][]): boolean; port: { onmessage: ((event: { data: unknown }) => void) | null } };
 const registered = new Map<string, new (options: { processorOptions: unknown }) => Processor>();
 const posted: { samples?: Float32Array | Int16Array; level?: number; done?: boolean }[] = [];
 
@@ -33,6 +33,23 @@ describe('the processor that streams sound', () => {
     expect(stream.process(block(Number.NaN))).toBe(true);
     expect(stream.process(block(4))).toBe(true);
     expect(posted.map(({ samples, level }) => [samples![0], level])).toEqual([[0, 0], [1, 1]]);
+  });
+
+  it('takes silence in place of what it hears from the block after it is muted, and sound again from the block after it is not, so the count goes on', () => {
+    posted.length = 0;
+    const stream = new (registered.get('lloyal-pcm-stream')!)({ processorOptions: { chunkFrames: 256 } });
+    const told = (muted: boolean): void => stream.port.onmessage!({ data: { muted } });
+    stream.process(block(0.5));
+    told(true);
+    for (let i = 0; i < 3; i += 1) stream.process(block(0.5));
+    told(false);
+    for (let i = 0; i < 2; i += 1) stream.process(block(0.25));
+    // A piece that spans a change holds both: what was heard before it, and silence after.
+    const [spanned, muted, heard] = posted;
+    expect([spanned!.samples![127], spanned!.samples![128], spanned!.level]).toEqual([0.5, 0, 0.5]);
+    expect([muted!.samples!.every((sample) => sample === 0), muted!.level]).toEqual([true, 0]);
+    expect([heard!.samples!.every((sample) => sample === 0.25), heard!.level]).toEqual([true, 0.25]);
+    expect(posted.map(({ samples }) => samples!.length)).toEqual([256, 256, 256]);
   });
 });
 

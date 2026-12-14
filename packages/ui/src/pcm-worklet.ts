@@ -54,20 +54,24 @@ class PcmCapture extends AudioWorkletProcessor {
   }
 }
 
-/** Sound as it comes, for as long as it is asked for: float samples, a piece at a time, with no ceiling. */
+/** Sound as it comes, for as long as it is asked for: float samples, a piece at a time, with no ceiling. Told it is
+ *  muted, it takes silence in place of what it hears from its next block on, so nothing heard while muted is ever
+ *  handed on and the count of samples goes on; told it is not, it hears again. */
 class PcmStream extends AudioWorkletProcessor {
   private readonly piece: Float32Array;
   private used = 0;
   private peak = 0;
+  private muted = false;
 
   constructor(options: { processorOptions: { chunkFrames: number } }) {
     super();
     this.piece = new Float32Array(options.processorOptions.chunkFrames);
+    this.port.onmessage = ({ data }: MessageEvent<{ muted: boolean }>) => { this.muted = data.muted; };
   }
 
   process(inputs: Float32Array[][]): boolean {
     for (const sample of inputs[0]?.[0] ?? []) {
-      const value = bounded(sample);
+      const value = this.muted ? 0 : bounded(sample);
       this.piece[this.used++] = value;
       this.peak = Math.max(this.peak, Math.abs(value));
       if (this.used < this.piece.length) continue;

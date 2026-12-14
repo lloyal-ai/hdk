@@ -53,10 +53,17 @@ function Call() {
   );
 }
 
-/** The microphone the test watches: each capture asked for, and how it opens, sounds, fails or is lost. */
+/** The microphone the test watches: each capture asked for, how it opens, sounds, fails or is lost, and each time it
+ *  was told to mute or to hear again. */
 function microphone() {
-  const captures: { opts: Parameters<typeof liveCapture>[0]; opens(): void; refuses(error: Error): void }[] = [];
-  vi.mocked(liveCapture).mockImplementation((opts) => new Promise<void>((opens, refuses) => { captures.push({ opts, opens, refuses }); }));
+  const captures: { opts: Parameters<typeof liveCapture>[0]; mutes: boolean[]; opens(): void; refuses(error: Error): void }[] = [];
+  vi.mocked(liveCapture).mockImplementation((opts) => new Promise((opened, refuses) => {
+    const capture: (typeof captures)[number] = {
+      opts, mutes: [], refuses,
+      opens: () => opened({ mute: (muted: boolean) => { capture.mutes.push(muted); } }),
+    };
+    captures.push(capture);
+  }));
   return captures;
 }
 
@@ -290,18 +297,28 @@ describe('listening on a page', () => {
     expect([...container.querySelectorAll('li')].map((li) => li.getAttribute('data-attachments'))).toEqual(['1']);
   });
 
-  it('while muted, sends silence in place of what the microphone hears, so the harness still counts the time, and shows no level', async () => {
+  it('mutes where the sound is recorded: muting and unmuting tell the microphone, and each piece it hands on is sent as it is, so the harness still counts the time', async () => {
     const { captures, streams } = await calling();
     expect(muteControl().getAttribute('data-muted')).toBe('false');
     await act(async () => muteControl().click());
     expect(muteControl().getAttribute('data-muted')).toBe('true');
+    // Recorded before the microphone heard of the mute, so it was heard and goes as it is; then silence, recorded muted.
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600).fill(0.5), 0.5));
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0));
     expect(control().getAttribute('data-level')).toBe('0');
     await act(async () => muteControl().click());
-    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600).fill(0.5), 0.5));
+    expect(captures[0]!.mutes).toEqual([true, false]);
     const pieces = streams[0]!.said.filter((message): message is Extract<typeof message, { type: 'audio' }> => message.type === 'audio');
-    expect(pieces.map(({ startSample, pcm }) => [startSample, pcm.every((sample) => sample === 0)])).toEqual([[0, true], [1600, false]]);
-    expect(control().getAttribute('data-level')).toBe('0.5');
+    expect(pieces.map(({ startSample, pcm }) => [startSample, pcm[0]])).toEqual([[0, 0.5], [1600, 0]]);
+  });
+
+  it('tells the microphone of a mute made while it was still opening, as it opens', async () => {
+    const { captures } = await setup();
+    await press();
+    await act(async () => muteControl().click());
+    expect(muteControl().getAttribute('data-muted')).toBe('true');
+    await act(async () => captures[0]!.opens());
+    expect(captures[0]!.mutes).toEqual([true]);
   });
 
   it('starts a new call unmuted', async () => {

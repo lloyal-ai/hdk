@@ -22,6 +22,7 @@ import type { LiveHeard, LiveWrite } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
+import type { LiveCapture } from './live-capture.js';
 import { liveSound } from './live-sound.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { sentenceOf } from './sentence.js';
@@ -107,6 +108,8 @@ interface Call {
   hangUp(to: HungUp, error?: string): void;
   /** The call is over now: hung up if it was not, and its stream let go. */
   over(): void;
+  /** Mute the person, or let them be heard again: the microphone is told, as soon as it is open. */
+  mute(muted: boolean): void;
   /** What the person typed, sent on their track while the microphone is open. */
   write(text: string, attachments?: LiveWrite['attachments']): void;
   /** How loud a track of the harness's is sounding on the call's audio device; 0 once the device is let go. */
@@ -179,22 +182,33 @@ function listenerOver(live: LiveStreamHandle): Listener {
     state.set({ phase: 'starting', captions: [], level: 0, muted: false });
     /** Only a call whose microphone is open has anything to say of it. */
     const whileLive = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (phase === 'live') act(...args); };
+    /** The microphone, once it is open: muting is done where the sound is recorded, so nothing heard while muted is
+     *  ever handed on, and each piece it hands on is sent as it is. */
+    let recording: LiveCapture | undefined;
     liveCapture({
       workletUrl,
       signal: capture.signal,
       sampleRate,
       onSound: whileLive((samples, level) => {
-        const { muted } = state.get();
-        live.sound({ ...USER, sampleRate }, muted ? new Float32Array(samples.length) : samples);
-        state.set({ ...state.get(), level: muted ? 0 : level });
+        live.sound({ ...USER, sampleRate }, samples);
+        state.set({ ...state.get(), level });
       }),
       onLost: whileLive((error) => hangUp('error', error.message)),
     }).then(
-      whileLive(() => state.set({ ...state.get(), phase: 'listening' })),
+      whileLive((opened: LiveCapture) => {
+        recording = opened;
+        // Muted while it was opening: it is told now.
+        if (state.get().muted) opened.mute(true);
+        state.set({ ...state.get(), phase: 'listening' });
+      }),
       whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
     );
+    const mute = whileLive((muted: boolean) => {
+      state.set({ ...state.get(), muted });
+      recording?.mute(muted);
+    });
     const write = whileLive((text: string, attachments?: LiveWrite['attachments']) => live.write({ ...USER, sampleRate }, text, attachments));
-    return { live: () => phase === 'live', hangUp, over, write, voiceLevel: sound.level };
+    return { live: () => phase === 'live', hangUp, over, mute, write, voiceLevel: sound.level };
   }
 
   return {
@@ -216,7 +230,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
       call?.hangUp('idle');
     },
     mute(muted) {
-      if (call?.live()) state.set({ ...state.get(), muted });
+      call?.mute(muted);
     },
     write(text, attachments) {
       call?.write(text, attachments);

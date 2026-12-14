@@ -18,6 +18,14 @@ describe('capturing a microphone live', () => {
     expect(heard).toEqual([[1600, 0.3]]);
   });
 
+  it('mutes where the sound is captured: the processor is told, and hears again when told so', async () => {
+    const page = fakeMicrophone();
+    const capture = await liveCapture({ workletUrl: '/w.js', signal: new AbortController().signal, sampleRate: 16_000, onSound: () => {}, onLost: () => {} });
+    capture.mute(true);
+    capture.mute(false);
+    expect(page.nodes[0]!.posted).toEqual([{ muted: true }, { muted: false }]);
+  });
+
   it('lets the microphone go when its signal aborts, and hands on nothing after', async () => {
     const page = fakeMicrophone();
     const controller = new AbortController();

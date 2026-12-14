@@ -11,6 +11,12 @@ import { openMicrophone } from './microphone.js';
 /** How much sound is handed on at a time. */
 const PIECE_SECONDS = 0.1;
 
+/** A capture under way. Muted, it records silence in place of what the microphone hears, from the moment its
+ *  processor is told, and its pieces go on coming; unmuted, it hears again. */
+export interface LiveCapture {
+  mute(muted: boolean): void;
+}
+
 /** Capture the microphone until `signal` aborts. Resolves once sound is being captured; rejects, with nothing left
  *  open, when the microphone is refused or the browser will not capture at the rate asked for. */
 export async function liveCapture(opts: {
@@ -24,7 +30,7 @@ export async function liveCapture(opts: {
   onSound(samples: Float32Array, level: number): void;
   /** The device went away under the capture, which has ended. */
   onLost(error: Error): void;
-}): Promise<void> {
+}): Promise<LiveCapture> {
   const microphone = await openMicrophone({
     workletUrl: opts.workletUrl,
     signal: opts.signal,
@@ -38,4 +44,5 @@ export async function liveCapture(opts: {
   });
   microphone.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; level: number }>) => opts.onSound(data.samples, data.level);
   opts.signal.addEventListener('abort', microphone.close, { once: true });
+  return { mute: (muted) => microphone.port.postMessage({ muted }) };
 }
