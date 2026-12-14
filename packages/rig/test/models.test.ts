@@ -68,6 +68,13 @@ describe('resolveModel — filesystem walk', () => {
     expect(out).toBe(path.join(root, 'weights/my.gguf'));
   });
 
+  it('explicit path: a single-file archive keeps whatever name it has; only a bundle is unpacked into a directory named for it', async () => {
+    for (const name of ['weights/My Model (q4).gguf', 'weights/...gguf']) {
+      put(name, GGUF);
+      expect(await resolveModel({ projectRoot: root, role: 'llm', spec: { path: name } })).toBe(path.join(root, name));
+    }
+  });
+
   it('explicit path: missing → throws', async () => {
     await expect(
       resolveModel({ projectRoot: root, role: 'llm', spec: { path: 'nope.gguf' } }),

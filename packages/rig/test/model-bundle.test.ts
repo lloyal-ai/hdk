@@ -248,20 +248,6 @@ describe('a model that is several files', () => {
     expect(readFileSync(join(fresh, 'e.onnx'), 'utf8')).toBe('E2');
   });
 
-  it('keeps an archive given by a path whose name does not end in .tar.gz: it is unpacked, never replaced', async () => {
-    const root = project();
-    const tgz = join(root, 'elsewhere', 'speech.tgz');
-    mkdirSync(join(root, 'elsewhere'), { recursive: true });
-    renameSync(bundle(root, 'speech', whisperFiles('first')), tgz);
-
-    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(tgz), format: 'bundle' });
-    expect(dir).not.toBe(tgz);
-    expect(statSync(tgz).isFile()).toBe(true);
-    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('first');
-    // The next boot still finds the archive it was given.
-    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(tgz), format: 'bundle' })).toBe(dir);
-  });
-
   it('never removes a folder it did not write, beside an archive given by a path', async () => {
     const root = project();
     const archive = join(root, 'elsewhere', 'parakeet.tar.gz');
@@ -296,6 +282,29 @@ describe('a model that is several files', () => {
     }
     // Nothing is written beside a file given by path.
     expect(readdirSync(join(root, 'one'))).toEqual(['speech.tar.gz']);
+  });
+
+  it('refuses a bundle given by a path unless it is named <name>.tar.gz with a plain name, and touches nothing', async () => {
+    const root = project();
+    const models = join(root, 'models', 'transcription');
+    mkdirSync(join(root, 'elsewhere'));
+    const at = (file: string): string => {
+      renameSync(bundle(root, 'any', whisperFiles()), file);
+      return file;
+    };
+    // Ones not named for their format, one of them where its directory would be the archive itself, and ones whose
+    // directory would be the role's or the models'.
+    const archives = [
+      at(join(models, 'speech.tgz')),
+      ...['speech.tgz', '..tar.gz', '...tar.gz', '.tar.gz'].map(name => at(join(root, 'elsewhere', name))),
+    ];
+    for (const archive of archives) {
+      await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }))
+        .rejects.toThrow(/named <name>\.tar\.gz|a plain name/);
+      expect(statSync(archive).isFile()).toBe(true);
+    }
+    expect(readdirSync(join(root, 'models'))).toEqual(['transcription']);
+    expect(readdirSync(models)).toEqual(['speech.tgz']);
   });
 
   it('refuses to unpack over what it did not write, and leaves it where it is', async () => {

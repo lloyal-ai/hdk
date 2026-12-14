@@ -90,7 +90,7 @@ const USER_AGENT = '@lloyal-labs/rig model-fetch';
  * `role` from escaping the project's `models/` directory.
  */
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-function assertSafeSegment(kind: 'role' | 'id', value: string): void {
+function assertSafeSegment(kind: 'role' | 'id' | 'bundle name', value: string): void {
   if (!SAFE_SEGMENT.test(value) || value.includes('..')) {
     throw new Error(
       `Invalid model ${kind} "${value}": expected a plain name ` +
@@ -372,10 +372,10 @@ export interface ModelSpec {
 export type ArchiveFormat = 'gguf' | 'cact' | 'bundle';
 
 /** What a format does with a resolved slot: the identity for a single-file archive, materialise-and-answer for a
- *  bundle, into `dir`, the directory the resolver owns for it. It returns what the runtime opens, so a multi-file
- *  engine is handed a directory by the same call that gives a single-file engine a path. */
+ *  bundle, into the directory the resolver owns for it under the project's role. It returns what the runtime opens,
+ *  so a multi-file engine is handed a directory by the same call that gives a single-file engine a path. */
 export interface OpenAs {
-  (slot: string, dir: string, opts: OpenOpts): Promise<string>;
+  (slot: string, place: Pick<ResolveModelOpts, 'projectRoot' | 'role'>, opts: OpenOpts): Promise<string>;
 }
 
 /** What a format is: the extension its slot carries, and how a file of it announces itself. One table, so the
@@ -396,7 +396,7 @@ const ARCHIVES: Record<ArchiveFormat, {
   // as part of resolving it, so the plan, the presence check and the digest stay as they are.
   bundle: {
     extension: '.tar.gz', name: 'bundle', refusal: 'is not a .tar.gz model bundle', opens: isGzip,
-    open: (slot, dir, opts) => openBundle(slot, dir, opts),
+    open: (slot, place, opts) => openBundle(slot, materialisedDir(slot, place, 'bundle'), opts),
   },
 };
 
@@ -433,12 +433,20 @@ function isCact(p: string): boolean {
  * The directory the resolver owns for an artifact: where what it makes of the archive is written, and the only place
  * it ever replaces. One derivation, so the marker, the sweep and the extraction cannot disagree about it.
  *
- * It is in the role's directory, named for the archive: beside a slot, which is already there, and in the project for
- * a file given by `path`, so nothing is written beside the reader's file. A role selects one archive at a time, and
- * archives of one name share the directory: its marker says which one it holds, and any other is unpacked over it.
+ * It is in the role's directory, named for the archive as a slot is named for its id: beside a slot, which is already
+ * there, and in the project for a file given by `path`, so nothing is written beside the reader's file. So the archive
+ * is named `<name><extension>` and the name is held to an id's rule; any other name would make the directory the
+ * archive itself, the role's directory or the one above it. A role selects one archive at a time, and archives of one
+ * name share the directory: its marker says which one it holds, and any other is unpacked over it.
  */
-function materialisedDir(slot: string, projectRoot: string, role: ModelRole, format: ArchiveFormat): string {
-  return path.join(projectRoot, 'models', role, path.basename(slot, ARCHIVES[format].extension));
+function materialisedDir(slot: string, { projectRoot, role }: Pick<ResolveModelOpts, 'projectRoot' | 'role'>, format: ArchiveFormat): string {
+  const extension = ARCHIVES[format].extension;
+  if (!slot.endsWith(extension)) {
+    throw new Error(`A model ${ARCHIVES[format].name} for role "${role}" is unpacked into a directory named for it, so it is named <name>${extension}: ${slot}`);
+  }
+  const name = path.basename(slot, extension);
+  assertSafeSegment('bundle name', name);
+  return path.join(projectRoot, 'models', role, name);
 }
 
 /** A gzip stream: what a `.tar.gz` bundle begins with, read by the same helper as every other tag. */
@@ -502,7 +510,7 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   // The walk finds the artifact; one step turns it into what the runtime opens. A fifth way to find a model cannot
   // forget to open it, because it does not return on its own.
   const { slot, entry } = await locate(opts);
-  return ARCHIVES[format].open(slot, materialisedDir(slot, projectRoot, role, format), {
+  return ARCHIVES[format].open(slot, { projectRoot, role }, {
     signal: opts.signal, ...(entry === undefined ? {} : { from: { sha256: entry.sha256 } }),
   });
 }
