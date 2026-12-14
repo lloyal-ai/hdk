@@ -287,7 +287,8 @@ export class Applier {
     const action = this.d.policy.onProduced(a, parsed, S.pressure, this.d.config);
     switch (action.type) {
       case 'free_text_return':
-        yield* this.d.emit.emit(endInProse(a, action.content));
+        // The framework's own capture of the model's prose, repaired as a terminal call's capture is.
+        yield* this.d.emit.emit(endInProse(a, repairCapture(action.content, a.fmt.thinkingEndTags)));
         return;
       case 'idle': {
         // The span ends here, and so does the decision: every drop decides its
@@ -463,9 +464,11 @@ export class Applier {
 }
 
 /** A turn ends as the agent's answer in prose: its result, the end of its span, and the announcement the caller
- *  sends. Shared with the executor, which ends a running agent this way when the spine takes its branch. */
+ *  sends. Shared with the executor, which ends a turn this way when an `afterAdmit` hook ends it and when the spine
+ *  takes a running agent's branch. `content` is the result as given: whoever captured it has repaired what needed
+ *  repair. */
 export function endInProse(a: Agent, content: string): Transition {
-  a.setResult(repairCapture(content, a.fmt.thinkingEndTags), 'free_text');
+  a.setResult(content, 'free_text');
   a.transition('idle');
   return { kind: 'returned', agent: a, via: 'free_text' };
 }

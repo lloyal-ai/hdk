@@ -223,10 +223,11 @@ describe('scenario: the spine keeps an agent\'s branch', () => {
       scripts: [{ tokens: many(400) }],
       policy,
       instrument: (c) => {
-        // The scripted model's partial parse says nothing; here it hands back the words so far, as a template's does.
+        // The scripted model's partial parse says nothing; here it hands back the words so far, as a template's does,
+        // and the start of a call the turn was writing, which is not part of what it said.
         const parse = c.parseChatOutput.bind(c);
         c.parseChatOutput = (output, format, opts) =>
-          opts?.isPartial ? { content: output, reasoningContent: '', toolCalls: [] } : parse(output, format, opts);
+          opts?.isPartial ? { content: `${output}\n<tool_call>{"name": "slow"`, reasoningContent: '', toolCalls: [] } : parse(output, format, opts);
         // A decode takes real time, so the orchestrator gets a turn between tokens, as it does on a model.
         const commit = c._storeCommit.bind(c);
         c._storeCommit = async (handles, tokens) => {

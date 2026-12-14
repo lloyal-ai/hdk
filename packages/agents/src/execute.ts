@@ -20,6 +20,7 @@ import { prepareBatch } from './prepare-content';
 import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
+import { repairCapture } from './capture';
 import { FastForwardRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
@@ -951,7 +952,8 @@ export class Executor {
       throw err;
     }
     const positions = d.spine.position - positionBefore;
-    const returned = running ? endInProse(a, said) : null;
+    // What the turn had written is the framework's own capture of the model's prose, cut wherever the turn stood.
+    const returned = running ? endInProse(a, repairCapture(said, a.fmt.thinkingEndTags)) : null;
     a.transition('disposed');
     d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
     yield* this.halt(a);

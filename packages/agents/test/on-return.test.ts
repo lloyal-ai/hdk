@@ -216,6 +216,18 @@ describe('acceptFreeText end to end, and a tool that throws', () => {
     expect(result).toBe('forty-two');
   });
 
+  it('prose that ends the turn is the framework\'s own capture, and is repaired: a call cut off at its end goes, a fence left open is closed', async () => {
+    const w = await world(() => ({ content: 'forty-two\n```\nsee <tool_call>{"name":', toolCalls: [] }));
+    const result = await run(function* () {
+      yield* contexts(w);
+      return yield* scoped(function* () {
+        const a = yield* useAgent({ systemPrompt: 's', content: 't', acceptFreeText: true });
+        return a.result;
+      });
+    });
+    expect(result).toBe('forty-two\n```\nsee\n```');
+  });
+
   it('a tool that throws fails the agent — agent:failed with tool_error, no result — instead of returning the error as findings', async () => {
     class Explode extends Tool { readonly name = 'explode'; readonly description = 'd'; readonly parameters: JsonSchema = { type: 'object', properties: {} }; *execute(): Operation<unknown> { throw new Error('boom'); } }
     const policy: AgentPolicy = {
@@ -284,6 +296,14 @@ describe('afterAdmit ends the turn: nothing is written after the result it was a
     const result = await runWith(start, policyWith([{ afterAdmit: ({ tool }) => (tool === 'start' ? { type: 'end', result: 'Started.' } : undefined) }]));
     expect(result.outcomes[0].result).toBe('Started.');
     expect(turns).toBe(1);
+  });
+
+  it('the turn ends with the hook\'s result as the hook gave it: the framework repairs only what it captured itself', async () => {
+    // An open fence, a call-shaped tail and a trailing newline: each of them something the repair of a captured
+    // answer would change.
+    const given = 'Started.\n```\n<tool_call>{"name": "next"}\n';
+    const result = await runWith(new Start(), policyWith([{ afterAdmit: () => ({ type: 'end', result: given }) }]));
+    expect(result.outcomes[0].result).toBe(given);
   });
 
   it('a call retried after a transient failure ends its turn once its result is finally booked', async () => {
