@@ -23,7 +23,7 @@
  * @category Rig
  */
 import { createGunzip } from 'node:zlib';
-import { createReadStream, createWriteStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -109,20 +109,25 @@ function markerOf(slot: string, from: { sha256: string } | undefined): string {
 }
 
 /**
- * The files a bundle is made of, materialised beside its archive once, answering the **directory** a multi-file
- * engine opens.
+ * The files a bundle is made of, materialised once into `dir`, the directory the resolver owns for the archive,
+ * answering the **directory** a multi-file engine opens.
  *
  * A partial named for the writing process, renamed into place only when complete, and swept when that process is
- * gone: the same discipline a download has, because it is the same resolver answering both.
+ * gone: the same discipline a download has, because it is the same resolver answering both. What it replaces is only
+ * what it wrote: a directory carrying the marker of an older archive.
  *
  * @throws {Stopped} when the caller's signal ends the wait.
- * @throws {Error} when the archive does not begin with a manifest, names a file it does not hold, or carries an
- * entry that could escape the directory.
+ * @throws {Error} when something the resolver did not write stands at `dir`, or the archive does not begin with a
+ * manifest, names a file it does not hold, or carries an entry that could escape the directory.
  */
 export async function openBundle(slot: string, dir: string, opts: OpenOpts): Promise<string> {
   if (opts.signal?.aborted) throw stopped(opts.signal);
   const marker = markerOf(slot, opts.from);
-  if (seenMarker(dir) === marker) return dir;
+  const seen = seenMarker(dir);
+  if (seen === marker) return dir;
+  if (seen === null && existsSync(dir)) {
+    throw new Error(`${dir} is where ${slot} is unpacked, and something the resolver did not write is there: move it aside`);
+  }
 
   // The same staging a download uses: a partial that says who is writing, published by rename, discarded on a
   // failure or a stop, and swept when that writer is gone.

@@ -372,10 +372,10 @@ export interface ModelSpec {
 export type ArchiveFormat = 'gguf' | 'cact' | 'bundle';
 
 /** What a format does with a resolved slot: the identity for a single-file archive, materialise-and-answer for a
- *  bundle. It returns what the runtime opens, so a multi-file engine is handed a directory by the same call that
- *  gives a single-file engine a path. */
+ *  bundle, into `dir`, the directory the resolver owns for it. It returns what the runtime opens, so a multi-file
+ *  engine is handed a directory by the same call that gives a single-file engine a path. */
 export interface OpenAs {
-  (slot: string, opts: OpenOpts): Promise<string>;
+  (slot: string, dir: string, opts: OpenOpts): Promise<string>;
 }
 
 /** What a format is: the extension its slot carries, and how a file of it announces itself. One table, so the
@@ -393,10 +393,10 @@ const ARCHIVES: Record<ArchiveFormat, {
   gguf: { extension: '.gguf', name: 'GGUF', refusal: 'is not a GGUF model file', opens: isGguf, open: async slot => slot },
   cact: { extension: '.cact', name: '.cact', refusal: 'is not a .cact archive', opens: isCact, open: async slot => slot },
   // A model that is several files, shipped as one artifact: still one file, one digest, one slot. Materialised
-  // beside it as part of resolving it, so the plan, the presence check and the digest stay as they are.
+  // as part of resolving it, so the plan, the presence check and the digest stay as they are.
   bundle: {
     extension: '.tar.gz', name: 'bundle', refusal: 'is not a .tar.gz model bundle', opens: isGzip,
-    open: (slot, opts) => openBundle(slot, materialisedDir(slot, 'bundle'), opts),
+    open: (slot, dir, opts) => openBundle(slot, dir, opts),
   },
 };
 
@@ -429,11 +429,20 @@ function isCact(p: string): boolean {
   return head !== null && CACT_TAGS.includes(head.readUInt32LE(0));
 }
 
-/** Where a bundle's files go: its slot without the format's extension. One derivation, so the marker, the sweep
- *  and the extraction cannot disagree about the directory. */
-function materialisedDir(slot: string, format: ArchiveFormat): string {
+/**
+ * The directory the resolver owns for an artifact: where what it makes of the archive is written, and the only place
+ * it ever replaces. One derivation, so the marker, the sweep and the extraction cannot disagree about it.
+ *
+ * A slot is the resolver's own, so its directory is beside it: the slot without the format's extension. A file given
+ * by `path` is only the reader's, wherever it sits, so its directory is the project's: under `models/<role>/`, named
+ * for the file and the place it was given from, and nothing is written beside the file.
+ */
+function materialisedDir(located: Located, projectRoot: string, role: ModelRole, format: ArchiveFormat): string {
   const extension = ARCHIVES[format].extension;
-  return slot.endsWith(extension) ? slot.slice(0, -extension.length) : slot;
+  if (!located.given && located.slot.endsWith(extension)) return located.slot.slice(0, -extension.length);
+  const name = path.basename(located.slot, extension).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^[.-]+/, '') || 'model';
+  const place = createHash('sha256').update(located.slot).digest('hex').slice(0, 8);
+  return path.join(projectRoot, 'models', role, `${name}-${place}`);
 }
 
 /** A gzip stream: what a `.tar.gz` bundle begins with, read by the same helper as every other tag. */
@@ -485,22 +494,33 @@ export function archiveMismatch(role: ModelRole, id: string, format: ArchiveForm
  * Resolve a `(role, spec)` to a concrete local archive path, fetching +
  * verifying if needed. The walk (dx.md §3.2):
  *
- *   explicit `path:`                  → use as-is (no copy; trusted by possession — a file, opening as a GGUF)
+ *   explicit `path:`                  → use as-is (no copy; trusted by possession — a file, opening as the format
+ *                                       the runtime opens); a bundle is unpacked under `models/<role>/`
  *   `models/<role>/<id><ext>` present → use it
  *   `id:`                             → catalog fetch + fail-closed digest → write the slot
  *   no id                             → exactly one file of the required format in the role dir → adopt; >1 →
  *                                       fail clearly
  */
 export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
-  const { format = 'gguf' } = opts;
+  const { projectRoot, role, format = 'gguf' } = opts;
   // The walk finds the artifact; one step turns it into what the runtime opens. A fifth way to find a model cannot
   // forget to open it, because it does not return on its own.
-  const { slot, entry } = await locate(opts);
-  return ARCHIVES[format].open(slot, { signal: opts.signal, ...(entry === undefined ? {} : { from: { sha256: entry.sha256 } }) });
+  const located = await locate(opts);
+  const { slot, entry } = located;
+  return ARCHIVES[format].open(slot, materialisedDir(located, projectRoot, role, format), {
+    signal: opts.signal, ...(entry === undefined ? {} : { from: { sha256: entry.sha256 } }),
+  });
+}
+
+/** What the walk found: the artifact, its catalog entry when it has one, and whether it was given by `path`. */
+interface Located {
+  slot: string;
+  entry?: ModelCatalogEntry;
+  given?: true;
 }
 
 /** The resolver's walk: which artifact a role has, where it came from, and what it is in the catalog. */
-async function locate(opts: ResolveModelOpts): Promise<{ slot: string; entry?: ModelCatalogEntry }> {
+async function locate(opts: ResolveModelOpts): Promise<Located> {
   const { projectRoot, role, spec, format = 'gguf', onProgress, fetchImpl, signal } = opts;
   assertSafeSegment('role', role);
   const roleDir = path.join(projectRoot, 'models', role);
@@ -520,7 +540,7 @@ async function locate(opts: ResolveModelOpts): Promise<{ slot: string; entry?: M
     if (!ARCHIVES[format].opens(p)) {
       throw new Error(`Model path for role "${role}" ${ARCHIVES[format].refusal}: ${p}`);
     }
-    return { slot: p };
+    return { slot: p, given: true };
   }
 
   // 2/3. configured id → slot; fetch + verify if absent. Every resolve of a slot sweeps the partials nobody

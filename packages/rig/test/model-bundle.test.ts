@@ -8,9 +8,9 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { Stopped, resolveModel, sweepAbandonedPartials, slotOf } from '../src/models';
 
@@ -100,7 +100,8 @@ describe('a model that is several files', () => {
       ['unused.int8.onnx', 'CARRIED BUT NOT NAMED'],
     ]);
 
-    const resolved = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(archive).toBe(join(root, slotOf('transcription', 'parakeet', 'bundle')));
+    const resolved = await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'parakeet' }, format: 'bundle' });
     const dir = join(root, slotOf('transcription', 'parakeet', 'bundle').replace(/\.tar\.gz$/, ''));
     // What the runtime opens is the directory, not the tarball.
     expect(resolved).toBe(dir);
@@ -118,7 +119,8 @@ describe('a model that is several files', () => {
       ['manifest.json', manifest(WHISPER)],
       ['encoder.int8.onnx', 'ENCODER'],
     ]);
-    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }))
+    expect(archive).toBe(join(root, 'models', 'transcription', 'partial.tar.gz'));
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'partial' }, format: 'bundle' }))
       .rejects.toThrow(/names and does not hold: decoder\.int8\.onnx, tokens\.txt/);
     // No directory, and no partial: a refused bundle is not a half-materialised one.
     expect(existsSync(join(root, 'models', 'transcription', 'partial'))).toBe(false);
@@ -185,17 +187,17 @@ describe('a model that is several files', () => {
     const root = project();
     const archive = bundle(root, 'model', whisperFiles('first'));
     const dir = join(root, 'models', 'transcription', 'model');
-    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'model' }, format: 'bundle' });
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('first');
 
     // Same archive, same marker: the files on disk are the answer, not a rewrite.
     writeFileSync(join(dir, 'tokens.txt'), 'edited by hand');
-    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'model' }, format: 'bundle' });
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('edited by hand');
 
     // A different archive at the same path re-materialises: a new quant must not load the old bytes.
     bundle(root, 'model', whisperFiles('second'));
-    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'model' }, format: 'bundle' });
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('second');
   });
 
@@ -222,6 +224,62 @@ describe('a model that is several files', () => {
     expect(readFileSync(join(fresh, 'e.onnx'), 'utf8')).toBe('E2');
   });
 
+  it('keeps an archive given by a path whose name does not end in .tar.gz: it is unpacked, never replaced', async () => {
+    const root = project();
+    const tgz = join(root, 'elsewhere', 'speech.tgz');
+    mkdirSync(join(root, 'elsewhere'), { recursive: true });
+    renameSync(bundle(root, 'speech', whisperFiles('first')), tgz);
+
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(tgz), format: 'bundle' });
+    expect(dir).not.toBe(tgz);
+    expect(statSync(tgz).isFile()).toBe(true);
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('first');
+    // The next boot still finds the archive it was given.
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(tgz), format: 'bundle' })).toBe(dir);
+  });
+
+  it('never removes a folder it did not write, beside an archive given by a path', async () => {
+    const root = project();
+    const archive = join(root, 'elsewhere', 'parakeet.tar.gz');
+    mkdirSync(join(root, 'elsewhere', 'parakeet'), { recursive: true });
+    // The reader unpacked the archive by hand once, into the folder named for it.
+    writeFileSync(join(root, 'elsewhere', 'parakeet', 'notes.txt'), 'mine');
+    renameSync(bundle(root, 'parakeet', whisperFiles()), archive);
+
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' }).catch(() => undefined);
+    expect(readFileSync(join(root, 'elsewhere', 'parakeet', 'notes.txt'), 'utf8')).toBe('mine');
+    expect(statSync(archive).isFile()).toBe(true);
+  });
+
+  it('unpacks a bundle given by a path into the project\'s own models directory, one for each place a file is given from', async () => {
+    const root = project();
+    const [one, two] = [join(root, 'one', 'speech.tar.gz'), join(root, 'two', 'speech.tar.gz')];
+    mkdirSync(join(root, 'one'));
+    mkdirSync(join(root, 'two'));
+    renameSync(bundle(root, 'a', whisperFiles('one')), one);
+    renameSync(bundle(root, 'b', whisperFiles('two')), two);
+
+    const fromOne = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(one), format: 'bundle' });
+    const fromTwo = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(two), format: 'bundle' });
+    expect(dirname(fromOne)).toBe(join(root, 'models', 'transcription'));
+    expect(basename(fromOne)).toMatch(/^speech-[0-9a-f]{8}$/);
+    expect(fromTwo).not.toBe(fromOne);
+    expect(readFileSync(join(fromOne, 'tokens.txt'), 'utf8')).toBe('one');
+    expect(readFileSync(join(fromTwo, 'tokens.txt'), 'utf8')).toBe('two');
+    expect(existsSync(join(root, 'one', 'speech'))).toBe(false);
+  });
+
+  it('refuses to unpack over what it did not write, and leaves it where it is', async () => {
+    const root = project();
+    bundle(root, 'occupied', whisperFiles());
+    mkdirSync(join(root, 'models', 'transcription', 'occupied'));
+    writeFileSync(join(root, 'models', 'transcription', 'occupied', 'notes.txt'), 'mine');
+
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'occupied' }, format: 'bundle' }))
+      .rejects.toThrow(/something the resolver did not write is there/);
+    expect(readFileSync(join(root, 'models', 'transcription', 'occupied', 'notes.txt'), 'utf8')).toBe('mine');
+  });
+
   it('sweeps a partial directory whose process is gone, as it does for a download', async () => {
     const root = project();
     const archive = bundle(root, 'swept', whisperFiles());
@@ -232,7 +290,8 @@ describe('a model that is several files', () => {
 
     expect(sweepAbandonedPartials(join(root, 'models', 'transcription', 'swept'))).toContain('swept.999999.deadbeef.partial');
     expect(existsSync(dead)).toBe(false);
-    await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle' });
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'swept' }, format: 'bundle' }))
+      .toBe(archive.replace(/\.tar\.gz$/, ''));
   });
 
   it('stops when its caller says so, and leaves no partial behind', async () => {
@@ -241,8 +300,9 @@ describe('a model that is several files', () => {
     const controller = new AbortController();
     controller.abort();
 
+    expect(archive).toBe(join(root, 'models', 'transcription', 'stopped.tar.gz'));
     await expect(resolveModel({
-      projectRoot: root, role: 'transcription', spec: spec(archive), format: 'bundle', signal: controller.signal,
+      projectRoot: root, role: 'transcription', spec: { id: 'stopped' }, format: 'bundle', signal: controller.signal,
     })).rejects.toBeInstanceOf(Stopped);
 
     const dir = join(root, 'models', 'transcription', 'stopped');
