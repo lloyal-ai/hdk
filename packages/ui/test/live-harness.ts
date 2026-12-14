@@ -14,11 +14,14 @@ export interface HeldStream {
 }
 
 /** `answer` is what it says it offers, or null to say nothing; `carries: false` is a placement with no channel
- *  for a stream; `refuses` answers every open with that sentence. */
-export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: boolean; refuses?: string }) {
+ *  for a stream; `refuses` answers every open with that sentence; `handsOver: 'when told'` holds each stream's
+ *  channel until the test hands it over, or says why it cannot be had. */
+export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: boolean; refuses?: string; handsOver?: 'at once' | 'when told' }) {
   const events = new Set<(frame: Frame<LiveEvent>) => void>();
   const sent: LiveCommand[] = [];
   const streams: HeldStream[] = [];
+  /** The channels asked for and not yet handed over, by the stream's address. */
+  const asked = new Map<string, { handOver(): void; refuse(why: string): void }>();
   const push = (ev: LiveEvent): void => events.forEach((cb) => cb({ epoch: 1, seq: 1, ev }));
   const channelFor = (address: string): EngineChannel => {
     const hearing = new Set<(message: unknown) => void>();
@@ -49,7 +52,16 @@ export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: b
       else push({ type: 'live:opened', requestId: command.requestId, stream: `live://s${sent.filter((c) => c.type === 'live:open').length}` });
     },
     requestSnapshot: async () => ({ state: {}, epoch: 1, seq: 0 }),
-    ...(opts.carries === false ? {} : { live: async (address: string) => channelFor(address) }),
+    ...(opts.carries === false ? {} : {
+      live: (address: string) => (opts.handsOver !== 'when told' ? Promise.resolve(channelFor(address)) : new Promise<EngineChannel>((resolve, reject) => {
+        asked.set(address, { handOver: () => resolve(channelFor(address)), refuse: (why) => reject(new Error(why)) });
+      })),
+    }),
   };
-  return { bridge, sent, streams, push, listening: () => events.size };
+  /** Hand over a stream's channel, or say why it cannot be had. */
+  const channels = {
+    handOver: (address: string) => asked.get(address)!.handOver(),
+    refuse: (address: string, why: string) => asked.get(address)!.refuse(why),
+  };
+  return { bridge, sent, streams, push, channels, listening: () => events.size };
 }

@@ -220,6 +220,69 @@ describe('a live stream a view holds', () => {
     expect(sent.at(-1)).toEqual({ type: 'live:close', stream: 'live://s1' });
   });
 
+  it('closes a stream it stopped waiting for when that stream\'s channel arrives, and leaves the one opened after it alone', async () => {
+    const { bridge, sent, streams, channels } = harness({ handsOver: 'when told' });
+    const live = liveStream(bridge);
+    const first = live.use({});
+    live.send(speak('one'));
+    await turn();
+    // The last user leaves while the stream opens, and another comes and opens one of its own.
+    first();
+    const ends: (string | undefined)[] = [];
+    const second = live.use({ ended: (why) => ends.push(why) });
+    live.send(speak('two'));
+    await turn();
+    // The first stream's channel arrives after all, then the second's.
+    channels.handOver('live://s1');
+    await turn();
+    channels.handOver('live://s2');
+    await turn();
+    expect(streams.map(({ address, closed }) => [address, closed])).toEqual([['live://s1', true], ['live://s2', false]]);
+    expect(streams[0]!.said).toEqual([]);
+    expect(streams[1]!.said.map((c) => (c as { text: string }).text)).toEqual(['two']);
+    expect(sent).toContainEqual({ type: 'live:close', stream: 'live://s1' });
+    expect(live.address()).toBe('live://s2');
+    expect(ends).toEqual([]);
+    second();
+  });
+
+  it('says nothing to the users of a stream of what became of one it had stopped waiting for', async () => {
+    const { bridge, sent, streams, channels } = harness({ handsOver: 'when told' });
+    const live = liveStream(bridge);
+    const first = live.use({});
+    live.send(speak('one'));
+    await turn();
+    first();
+    const ends: (string | undefined)[] = [];
+    const second = live.use({ ended: (why) => ends.push(why) });
+    live.send(speak('two'));
+    await turn();
+    // The first stream's channel cannot be had: that is nobody's business now, and the engine is told to close it.
+    channels.refuse('live://s1', 'There is no channel for it.');
+    await turn();
+    expect(ends).toEqual([]);
+    expect(sent).toContainEqual({ type: 'live:close', stream: 'live://s1' });
+    channels.handOver('live://s2');
+    await turn();
+    expect(streams.map(({ address }) => address)).toEqual(['live://s2']);
+    expect(streams[0]!.said.map((c) => (c as { text: string }).text)).toEqual(['two']);
+    second();
+  });
+
+  it('closes on the engine a stream whose channel cannot be had, and says why to its users', async () => {
+    const { bridge, sent, channels } = harness({ handsOver: 'when told' });
+    const live = liveStream(bridge);
+    const ends: (string | undefined)[] = [];
+    const leave = live.use({ ended: (why) => ends.push(why) });
+    live.send(speak('one'));
+    await turn();
+    channels.refuse('live://s1', 'There is no channel for it.');
+    await turn();
+    expect(ends).toEqual(['There is no channel for it.']);
+    expect(sent).toContainEqual({ type: 'live:close', stream: 'live://s1' });
+    leave();
+  });
+
   it('sends nothing for nobody: a command with no user on the page opens no stream', async () => {
     const { bridge, sent } = harness();
     liveStream(bridge).send(speak('one'));

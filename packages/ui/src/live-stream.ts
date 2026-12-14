@@ -4,7 +4,10 @@
  * A harness that offers live streams is asked what it offers once for a bridge, when the first live control
  * arrives. A stream is something a view holds: it opens when it is first used, is shared by everything that uses
  * that hold of it, and closes when the last of them leaves. One that ends under its users is opened again the
- * next time it is used. Reading aloud and listening are things done on a stream, each on one of its own.
+ * next time it is used. Each opening answers only for itself: one the view stopped waiting for, because its last
+ * user left while it opened, is closed when it arrives, and nothing of it reaches a stream opened after it. A
+ * stream the engine opened and the view cannot hold is closed on the engine. Reading aloud and listening are
+ * things done on a stream, each on one of its own.
  *
  * @category UI
  */
@@ -51,13 +54,18 @@ interface Stream {
   channel: EngineChannel;
 }
 
+/** A stream being opened, and what was sent while it opens. */
+interface Opening {
+  readonly queued: LiveStreamCommand[];
+}
+
 /** A stream of the view's own over a bridge. `retain` asks for it to be kept when it closes, which a harness that
  *  keeps none refuses. */
 export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: boolean } = {}): LiveStreamHandle {
   const users = new Set<LiveHandlers>();
   let open: Stream | undefined;
-  /** What was sent while the stream opens; undefined when none is opening. */
-  let waiting: LiveStreamCommand[] | undefined;
+  /** The opening the view waits for; undefined when it waits for none. */
+  let opening: Opening | undefined;
   /** The view's own tracks on the stream as it is: how many samples of each have been sent. */
   const sounded = new Map<string, number>();
   /** Every track on the stream as it is, by either end, by name. */
@@ -71,7 +79,7 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
   /** The stream the view had is no longer its stream. */
   const letGo = (): void => {
     open = undefined;
-    waiting = undefined;
+    opening = undefined;
     sounded.clear();
     roster.clear();
   };
@@ -82,11 +90,10 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     for (const user of [...users]) user.ended?.(why);
   };
 
-  const held = (stream: Stream): void => {
-    // Nobody is left to use it: the last user went while it was opening.
-    if (waiting === undefined) return close(stream);
-    const queued = waiting;
-    waiting = undefined;
+  const held = (mine: Opening, stream: Stream): void => {
+    // The view stopped waiting for it: the last user went while it was opening, and whatever opened since is not it.
+    if (opening !== mine) return close(stream);
+    opening = undefined;
     open = stream;
     /** Why the engine closed the stream, once it has said. */
     let why: string | undefined;
@@ -102,27 +109,40 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     stream.channel.onClose(() => {
       if (open === stream) ended(why);
     });
-    for (const command of queued) stream.channel.send(command);
+    for (const command of mine.queued) stream.channel.send(command);
   };
 
-  const begin = (): void => {
-    waiting = [];
+  const begin = (): Opening => {
+    const mine: Opening = { queued: [] };
+    opening = mine;
+    /** What becomes of this opening is said to the stream's users only while the view still waits for it. */
+    const unless = (why: string): void => { if (opening === mine) ended(why); };
     const requestId = crypto.randomUUID();
     const answered = onReply(bridge, requestId, (reply) => {
       answered();
-      if (reply.type === 'live:error') return ended(reply.message);
+      if (reply.type === 'live:error') return unless(reply.message);
       if (reply.type !== 'live:opened') return;
-      if (!bridge.live) return ended('Nothing live can be carried here.');
-      bridge.live(reply.stream).then((channel) => held({ address: reply.stream, channel }), (error: unknown) => ended(sentenceOf(error, 'The live stream could not be opened.')));
+      const address = reply.stream;
+      /** The engine opened it and the view will not hold it: it is closed there. */
+      const closeThere = (): void => bridge.send({ type: 'live:close', stream: address });
+      if (opening !== mine) return closeThere();
+      if (!bridge.live) {
+        closeThere();
+        return ended('Nothing live can be carried here.');
+      }
+      bridge.live(address).then((channel) => held(mine, { address, channel }), (error: unknown) => {
+        closeThere();
+        unless(sentenceOf(error, 'The live stream could not be opened.'));
+      });
     });
     bridge.send({ type: 'live:open', requestId, ...(retain ? { retain } : {}) });
+    return mine;
   };
 
   const send = (command: LiveStreamCommand): void => {
     if (users.size === 0) return;
     if (open) return open.channel.send(command);
-    if (waiting === undefined) begin();
-    waiting?.push(command);
+    (opening ?? begin()).queued.push(command);
   };
 
   const present = whileUsed(() => () => {
