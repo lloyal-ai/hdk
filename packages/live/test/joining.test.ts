@@ -2,14 +2,65 @@
  * A stream as the harness holds it: handed over when it opens, for as long as it is open, with its record to
  * read, its tracks, a way to speak on it and a way to end it.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { all, each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
+import { asAttachment } from '@lloyal-labs/media';
+import type { Attachment } from '@lloyal-labs/media';
+import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import type { Speech } from '@lloyal-labs/rig';
 import type { LiveFact, LiveStream } from '../src/stream';
 import { factLine, has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
 
 const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
 const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
+
+/** Each test's content store is a folder of its own, removed after it. */
+const folders: string[] = [];
+afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
+
+/** A content store holding an image and a document: their roots, and the file the image's bytes are kept in. */
+function storeHolding(): { store: FileAttachmentStore; root: Attachment; document: Attachment; pixels: string } {
+  const folder = mkdtempSync(join(tmpdir(), 'live-store-'));
+  folders.push(folder);
+  const store = new FileAttachmentStore(folder);
+  const image = store.putBlob(new Uint8Array([1, 2, 3]), 'image/png');
+  return {
+    store,
+    root: store.putAttachment({ representations: [image] }),
+    document: store.putAttachment({ representations: [store.putBlob(new TextEncoder().encode('page one'), 'text/plain')] }),
+    pixels: join(folder, 'blobs', 'sha256', image.digest.slice('sha256:'.length)),
+  };
+}
+
+/** A root no store committed, read as a view's root is. */
+const LOST = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'c'.repeat(64)}`, size: 312 })!;
+
+/** The trunk's sight, as a harness that can see has it bound. */
+const SIGHT = { artifact: '/models/vision/projector.gguf' };
+
+/** What is heard, without the id each hearing is given, when the view announces its track and types each of
+ *  `writes` on it, on a harness holding `attachments` that sees where `vision` is bound. */
+async function heardWhenTyped(
+  setup: Pick<Parameters<typeof session>[0], 'attachments' | 'vision'>,
+  writes: readonly { text: string; attachments?: readonly Attachment[] }[],
+): Promise<Omit<Extract<LiveFact, { type: 'heard' }>, 'id'>[]> {
+  const record: LiveFact[] = [];
+  await session({ ...setup, transcription: listeningTranscriber([]), options: { *join(stream) {
+    for (const fact of yield* each(stream.facts)) {
+      record.push(fact);
+      yield* each.next();
+    }
+  } } }, function* (s) {
+    const view = s.hand(yield* s.open());
+    view.say(USER);
+    for (const write of writes) view.say({ type: 'write', track: 'user', ...write });
+    yield* s.until(() => record.filter((fact) => fact.type === 'heard').length === writes.length);
+  });
+  return record.flatMap((fact) => (fact.type === 'heard' ? [(({ id: _id, ...heard }) => heard)(fact)] : []));
+}
 
 describe('a stream, as the harness holds it', () => {
   it('is handed over once for each stream that opens, by its address, and let go when the stream closes', async () => {
@@ -276,8 +327,8 @@ describe('a stream, as the harness holds it', () => {
 
   it('hears what the view types on its own track as if it were said there, where the track has got to, with what was handed over', async () => {
     const record: LiveFact[] = [];
-    const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 312 };
-    const lines = await session({ transcription: listeningTranscriber([]), options: { *join(stream) {
+    const { store, root } = storeHolding();
+    const lines = await session({ attachments: store, vision: SIGHT, transcription: listeningTranscriber([]), options: { *join(stream) {
       for (const fact of yield* each(stream.facts)) {
         record.push(fact);
         yield* each.next();
@@ -299,6 +350,33 @@ describe('a stream, as the harness holds it', () => {
     ]);
     // Said to the view as it went on the record, as anything heard is.
     expect(lines.filter((line) => line.includes('"type":"heard"'))).toHaveLength(2);
+  });
+
+  it('hears with typed words only the roots the host admits, and names the ones it does not', async () => {
+    const { store, root } = storeHolding();
+    expect(await heardWhenTyped({ attachments: store, vision: SIGHT }, [
+      { text: 'these two', attachments: [root, LOST] },
+      // Nothing handed over is admitted: what was typed is still heard, and says so.
+      { text: '', attachments: [LOST] },
+    ])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'these two', attachments: [root], refused: [LOST] },
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: '', refused: [LOST] },
+    ]);
+  });
+
+  it('refuses a root handed over with typed words whose bytes in the content store no longer hash to their digest', async () => {
+    const { store, root, pixels } = storeHolding();
+    writeFileSync(pixels, new Uint8Array([9, 9, 9]));
+    expect(await heardWhenTyped({ attachments: store, vision: SIGHT }, [{ text: 'this one', attachments: [root] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'this one', refused: [root] },
+    ]);
+  });
+
+  it('refuses an image handed over with typed words where the harness cannot see, and hears a document', async () => {
+    const { store, root, document } = storeHolding();
+    expect(await heardWhenTyped({ attachments: store }, [{ text: 'read these', attachments: [root, document] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'read these', attachments: [document], refused: [root] },
+    ]);
   });
 
   it('refuses to speak for the harness where no voice is bound', async () => {

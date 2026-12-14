@@ -14,7 +14,8 @@
  * every listener that hears at its rate is subscribed to. What a listener finds is said to the view. When the view
  * ends a track of its own, its listeners finish with what they heard, and then the stream says the track has
  * ended. What the view types on a track of its own is heard there as if it had been said, where the track has got
- * to, with whatever was handed over with it.
+ * to, with whatever it handed over that the host admits; a root it does not admit is named as refused, so nothing
+ * that reads what was heard is handed a root it cannot read.
  *
  * The harness holds the stream as well. It is handed each stream that opens, for as long as it is open: its
  * address, its tracks, its record of what was heard and what was spoken, a way to speak on it and a way to end it.
@@ -27,6 +28,7 @@ import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
 import type { Attachment } from '@lloyal-labs/media';
+import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { reason } from './reason';
@@ -341,9 +343,17 @@ export function* serveStream(
       const own = sounds.get(track);
       // Typed on a track the view sends and has not ended, or it is nobody's word here.
       if (!own || own.ended) return;
+      const held: Attachment[] = [];
+      const refused: Attachment[] = [];
+      // Each root is admitted alone, so one the host cannot read is refused without the others.
+      for (const root of attachments) {
+        const admission = yield* admitted([root]);
+        ('refused' in admission ? refused : held).push(root);
+      }
       const heard: LiveHeard = {
         type: 'heard', id: randomUUID(), track, startSample: own.samples, endSample: own.samples, text,
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(held.length > 0 ? { attachments: held } : {}),
+        ...(refused.length > 0 ? { refused } : {}),
       };
       yield* report(heard);
     },

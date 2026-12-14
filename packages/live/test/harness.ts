@@ -9,8 +9,10 @@ import { ensure, resource, run, sleep } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
+import { Attachments } from '@lloyal-labs/lloyal-agents';
+import type { AttachmentStore } from '@lloyal-labs/media';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
-import type { CommandGroup, Speech, SpeechEdge, Transcriber, TurnDetector } from '@lloyal-labs/rig';
+import type { CommandGroup, Speech, SpeechEdge, Transcriber, Trunk, TurnDetector } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
 import type { LiveCommandsOptions } from '../src/commands';
 import type { LiveFact } from '../src/stream';
@@ -106,6 +108,10 @@ export async function session(
     transcription?: Transcriber;
     /** A turn detector bound beside the transcriber, or none. */
     turns?: TurnDetector;
+    /** The trunk's sight, where the harness can see, or none. */
+    vision?: Trunk;
+    /** The content store the harness has installed, or none. */
+    attachments?: AttachmentStore;
     /** What the harness passes the live group beyond its wire. */
     options?: Omit<LiveCommandsOptions, 'wire'>;
   },
@@ -120,9 +126,11 @@ export async function session(
       ...(setup.speech !== false ? { speech: fakeSpeech(timeline, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
       ...(setup.transcription ? { transcription: setup.transcription } : {}),
       ...(setup.turns ? { 'transcription-turn-detection': setup.turns } : {}),
+      ...(setup.vision ? { vision: setup.vision } : {}),
     });
     // The boot says where this session's stream channels arrive; a placement that can carry none says nothing.
     if (setup.shell !== false) yield* LiveChannelsCtx.set(channels);
+    if (setup.attachments) yield* Attachments.set(setup.attachments);
     const group = yield* useLiveCommands({
       wire: { *send(event) { timeline.push(event); } },
       ...setup.options,

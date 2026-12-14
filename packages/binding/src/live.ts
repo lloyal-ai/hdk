@@ -197,8 +197,10 @@ export interface LiveHearing {
  *  view typed on its track are heard the same way, on no stretch of sound, where the track had got to. */
 export interface LiveHeard extends Omit<LiveHearing, 'type'> {
   type: 'heard';
-  /** What was handed over with the words, where they were typed: roots in the content store. */
+  /** What was handed over with the words, where they were typed, that the host admitted: roots in the content store. */
   attachments?: readonly Attachment[];
+  /** What was handed over with the words that the host did not admit, so nothing is handed it to read. */
+  refused?: readonly Attachment[];
   /** How likely the app's turn detector judged this turn to have ended where it stopped, from 0 to 1, where one is
    *  bound. A turn it was not sure had ended was said only after a longer quiet. */
   ended?: number;

@@ -47,5 +47,8 @@
     "dist/",
     "LICENSE",
     "LICENSE-FAQ.md"
-  ]
+  ],
+  "devDependencies": {
+    "@lloyal-labs/lloyal-agents": "^8.0.0"
+  }
 }
