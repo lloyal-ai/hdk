@@ -94,16 +94,26 @@ export function transcribe(options: TranscribeOptions): Operation<CactusTranscri
   });
 }
 
-/** The child, alive for as long as this operation's scope is. */
+/** The child, alive for as long as this operation's scope is and no longer: the scope ends once it has exited, so
+ *  nothing it was given is removed from under it and no next run starts beside it. */
 function* started(bin: string, args: readonly string[]): Operation<ChildProcess> {
   return yield* resource(function* (provide) {
     const child = spawn(bin, [...args], { stdio: ['ignore', 'pipe', 'pipe'] });
-    try {
-      yield* spawnSignal(child);
-      yield* provide(child);
-    } finally {
-      child.kill('SIGKILL');
-    }
+    yield* ensure(() => gone(child));
+    yield* spawnSignal(child);
+    yield* provide(child);
+  });
+}
+
+/** The child killed, if it still runs, and waited for until it has exited. One that never started, or has exited
+ *  already, is gone. */
+function* gone(child: ChildProcess): Operation<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  yield* action<void>((resolve) => {
+    const exited = (): void => resolve();
+    child.once('exit', exited);
+    child.kill('SIGKILL');
+    return () => { child.off('exit', exited); };
   });
 }
 

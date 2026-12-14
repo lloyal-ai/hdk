@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run, sleep, spawn } from 'effection';
@@ -109,6 +109,32 @@ describe.skipIf(process.platform === 'win32')('the engine as a child process', (
     });
     expect(Date.now() - began).toBeLessThan(10_000);
   });
+
+  it('ends a run only once its child has exited, at its deadline and when its caller halts', async () => {
+    /** A child that says its process id, then sleeps as that process. */
+    const sleeper = (): { bin: string; pid: () => number | undefined } => {
+      const dir = mkdtempSync(join(tmpdir(), 'cactus-pid-'));
+      roots.push(dir);
+      const file = join(dir, 'pid');
+      const said = (): string => { try { return readFileSync(file, 'utf8').trim(); } catch { return ''; } };
+      return { bin: fake(`echo $$ > '${file}'\nexec sleep 30`), pid: () => (said() === '' ? undefined : Number(said())) };
+    };
+    /** Whether the process is still there: running, or killed and not yet waited for. */
+    const there = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    // A script written a moment ago can take a few hundred milliseconds to start, so the deadline leaves it room.
+    const timed = sleeper();
+    await expect(asr({ bin: timed.bin, model: 'whistle.cact', audio: wav, timeoutMs: 1_500 })).rejects.toMatchObject({ code: 'timeout' });
+    expect(there(timed.pid()!)).toBe(false);
+    const halted = sleeper();
+    await run(function* () {
+      const task = yield* spawn(() => transcribe({ bin: halted.bin, model: 'whistle.cact', audio: wav, timeoutMs: 60_000 }));
+      while (halted.pid() === undefined) yield* sleep(10);
+      yield* task.halt();
+    });
+    expect(there(halted.pid()!)).toBe(false);
+  }, 10_000);
 });
 
 describe('binding from a machine the caller names', () => {
