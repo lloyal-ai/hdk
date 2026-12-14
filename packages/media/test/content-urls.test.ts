@@ -100,6 +100,14 @@ describe('the addresses a citation is written in, read back by the parsers', () 
       expect(parseAttachmentMoment(momentAddress(root, tMs))).toEqual({ prefix: 'a1b2c3d4e5f6', tMs });
     }
   });
+
+  it('a moment between two hundredths is written to the millisecond, so a citation opens where it was cut and not before', () => {
+    expect(momentAddress(root, 254)).toBe('attachment://a1b2c3d4e5f6/t/0m0.254s');
+    expect(momentAddress(root, 65_001)).toBe('attachment://a1b2c3d4e5f6/t/1m5.001s');
+    for (const tMs of [1, 254, 255, 999, 65_001, 3_723_457]) {
+      expect(parseAttachmentMoment(momentAddress(root, tMs))).toEqual({ prefix: 'a1b2c3d4e5f6', tMs });
+    }
+  });
 });
 
 describe('a run\'s roots by the names addresses give them', () => {

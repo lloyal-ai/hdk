@@ -180,11 +180,13 @@ export const pageAddress = (root: Descriptor, page: number): string =>
 
 /** The address of a moment in a video, its time written as the video marks it
  *  to the model (`1m5.00s`: whole minutes, then seconds to the hundredth), so a
- *  model copies the mark it read and {@link parseAttachmentMoment} reads it back. */
+ *  model copies the mark it read and {@link parseAttachmentMoment} reads it back.
+ *  A time between two hundredths is written to the millisecond (`0m0.254s`), so
+ *  the address opens where the moment is and never before it. */
 export function momentAddress(root: Descriptor, tMs: number): string {
   const minutes = Math.floor(tMs / 60_000);
   const seconds = (tMs - minutes * 60_000) / 1000;
-  return `${ATTACHMENT_SCHEME}${attachmentId(root)}/t/${minutes}m${seconds.toFixed(2)}s`;
+  return `${ATTACHMENT_SCHEME}${attachmentId(root)}/t/${minutes}m${seconds.toFixed(tMs % 10 === 0 ? 2 : 3)}s`;
 }
 
 /** The citation grammar the documents ability emits and the model copies:
