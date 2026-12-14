@@ -90,8 +90,9 @@ export function stage(dest: string, signal?: AbortSignal): Staging {
           if (stale !== undefined) putBack(stale, dest);
           throw err;
         }
-        // Windows `rename` fails when the destination exists, and a concurrent writer may have published a verified
-        // copy there, so a destination that appeared is kept rather than reported as an error.
+        // A rename onto a destination that exists fails on Windows, and onto a directory that holds files fails
+        // everywhere. A concurrent writer may have published a verified copy there, so a destination that appeared is
+        // kept rather than reported as an error.
         rm(partial);
       }
       // Named as a partial of this writer, so what cannot be removed now is swept once this writer is gone.
