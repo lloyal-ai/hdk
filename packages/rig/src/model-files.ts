@@ -115,7 +115,9 @@ function markerOf(slot: string, from: { sha256: string } | undefined): string {
  *
  * A partial named for the writing process, renamed into place only when complete, and swept when that process is
  * gone: the same discipline a download has, because it is the same resolver answering both. What it replaces is only
- * what it wrote: a directory carrying the marker of an older archive.
+ * what it wrote: a directory carrying the marker of an older archive. An unpack takes a while and the directory is not
+ * one writer's alone meanwhile, so what stands there is asked again as it publishes: a writer of the same archive that
+ * finished first is kept, and something the resolver did not write is refused whenever it appeared.
  *
  * @throws {Stopped} when the caller's signal ends the wait.
  * @throws {Error} when something the resolver did not write stands at `dir`, or the archive does not begin with a
@@ -128,11 +130,9 @@ export async function openBundle(slot: string, dir: string, opts: OpenOpts): Pro
   // leave its partial there at model size for good.
   sweepAbandonedPartials(dir);
   const marker = markerOf(slot, opts.from);
-  const seen = seenMarker(dir);
-  if (seen === marker) return dir;
-  if (seen === null && existsSync(dir)) {
-    throw new Error(`${dir} is where ${slot} is unpacked, and something the resolver did not write is there: move it aside`);
-  }
+  const before = standing(dir, marker);
+  if (before === 'current') return dir;
+  if (before === 'foreign') throw notWritten(dir, slot);
 
   // The same staging a download uses: a partial that says who is writing, published by rename, discarded on a
   // failure or a stop, and swept when that writer is gone.
@@ -141,14 +141,38 @@ export async function openBundle(slot: string, dir: string, opts: OpenOpts): Pro
   try {
     await materialise(slot, staging.partial, opts.signal);
     writeFileSync(join(staging.partial, DIGEST_FILE), `${marker}\n`);
-    // A directory whose marker does not match is stale by definition: the archive it came from has changed.
-    staging.publish({ replace: true });
+    const now = standing(dir, marker);
+    if (now === 'foreign') throw notWritten(dir, slot);
+    // A writer of the same archive finished first, and its copy is the answer; a directory of an older archive is
+    // stale by definition, and replaced.
+    if (now === 'current') staging.discard();
+    else staging.publish({ replace: now === 'stale' });
   } catch (err) {
     staging.discard();
     throw err;
   }
+  // What appeared in the moment before the rename is kept by the publish, and is the answer only if it holds this
+  // archive.
+  if (standing(dir, marker) !== 'current') {
+    throw new Error(`${dir} is where ${slot} is unpacked, and something else took its place as it was published: nothing was replaced`);
+  }
   return dir;
 }
+
+/** Where a materialised directory stands against the archive asked for: not there yet, holding it, holding another
+ *  archive the resolver unpacked, or holding something the resolver did not write. Read from its marker alone. */
+type Standing = 'absent' | 'current' | 'stale' | 'foreign';
+
+function standing(dir: string, marker: string): Standing {
+  const seen = seenMarker(dir);
+  if (seen === marker) return 'current';
+  if (seen !== null) return 'stale';
+  return existsSync(dir) ? 'foreign' : 'absent';
+}
+
+/** One refusal, one wording: what the resolver did not write is never moved, replaced or removed. */
+const notWritten = (dir: string, slot: string): Error =>
+  new Error(`${dir} is where ${slot} is unpacked, and something the resolver did not write is there: move it aside`);
 
 /** The marker a materialised directory carries, or nothing when it is not one. */
 function seenMarker(dir: string): string | null {

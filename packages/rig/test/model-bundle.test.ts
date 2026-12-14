@@ -8,7 +8,8 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -89,6 +90,22 @@ function rawBundle(root: string, id: string, entries: readonly (readonly [string
   writeFileSync(out, gzipSync(Buffer.concat(parts)));
   return out;
 }
+
+/**
+ * A bundle in its slot that arrives only when the test sends it: the slot is a named pipe, so an unpack that opens it
+ * waits there, and the test can change the directory while it does.
+ */
+function arriving(root: string, id: string, entries: readonly (readonly [string, string])[]): { slot: string; send: () => Promise<void> } {
+  const slot = bundle(root, id, entries);
+  const bytes = readFileSync(slot);
+  unlinkSync(slot);
+  const fifo = spawnSync('mkfifo', [slot], { encoding: 'utf8' });
+  if (fifo.status !== 0) throw new Error(`mkfifo failed: ${fifo.stderr}`);
+  return { slot, send: () => writeFile(slot, bytes) };
+}
+
+/** Long enough for an open to have looked at the directory and be waiting on its archive. */
+const waitingOnTheArchive = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 50));
 
 /** The same archive stored rather than compressed, so its size follows from the sizes of its entries alone. */
 const stored = (archive: string): string => {
@@ -341,6 +358,39 @@ describe('a model that is several files', () => {
     expect(() => staging.publish({ replace: true })).toThrow();
     expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('old');
     expect(readdirSync(join(root, 'models', 'transcription'))).toEqual(['stale']);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses, and leaves alone, what appears at the directory while the bundle is unpacking', async () => {
+    const root = project();
+    const { slot, send } = arriving(root, 'appeared', whisperFiles());
+    const dir = slot.replace(/\.tar\.gz$/, '');
+    const opened = resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'appeared' }, format: 'bundle' });
+    await waitingOnTheArchive();
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'notes.txt'), 'mine');
+    await send();
+
+    await expect(opened).rejects.toThrow(/something the resolver did not write is there/);
+    expect(readdirSync(dir)).toEqual(['notes.txt']);
+    expect(readFileSync(join(dir, 'notes.txt'), 'utf8')).toBe('mine');
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps what a writer of the same archive published while this one was unpacking, and leaves no partial', async () => {
+    const root = project();
+    const { slot, send } = arriving(root, 'raced', whisperFiles('ours'));
+    const dir = slot.replace(/\.tar\.gz$/, '');
+    const marker = `${slot}:${statSync(slot).size}:${Math.round(statSync(slot).mtimeMs)}`;
+    const opened = resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'raced' }, format: 'bundle' });
+    await waitingOnTheArchive();
+    // The other writer finished first: the same archive, its marker, its files.
+    mkdirSync(dir);
+    writeFileSync(join(dir, '.digest'), `${marker}\n`);
+    writeFileSync(join(dir, 'tokens.txt'), 'theirs');
+    await send();
+
+    expect(await opened).toBe(dir);
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('theirs');
+    expect(readdirSync(join(root, 'models', 'transcription')).sort()).toEqual(['raced', 'raced.tar.gz']);
   });
 
   it('sweeps a partial whose process is gone on a resolve that finds the bundle already unpacked, as it does for a download', async () => {
