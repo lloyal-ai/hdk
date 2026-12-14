@@ -91,21 +91,22 @@ export interface OpenOpts {
   /** Ends the wait: a resolved slot whose files are still being written is a stop, not a failure. */
   readonly signal?: AbortSignal;
   /** The catalog entry the slot was fetched from, when it was: its digest is the archive's identity. A file that
-   *  came by `path:` has no catalog, and says what it is by its own size and mtime. */
+   *  came by `path:` has no catalog, and says what it is by where it is, its size and its mtime. */
   readonly from?: { readonly sha256: string };
 }
 
 /**
  * The identity of an archive, for the marker that decides whether a materialised directory is current.
  *
- * The catalog's digest when there is one, and the file's own size and mtime otherwise: rehashing a 662 MB archive on
- * every boot is a second integrity check nobody asked for, and a file given by `path:` was never checked against a
- * catalog digest in the first place.
+ * The catalog's digest when there is one, and otherwise the file itself: where it is, its size and its mtime.
+ * Rehashing a 662 MB archive on every boot is a second integrity check nobody asked for, and a file given by `path:`
+ * was never checked against a catalog digest in the first place. Where it is counts because archives of one name,
+ * given from different places, share a directory.
  */
 function markerOf(slot: string, from: { sha256: string } | undefined): string {
   if (from !== undefined) return from.sha256;
   const stat = statSync(slot);
-  return `${stat.size}:${Math.round(stat.mtimeMs)}`;
+  return `${slot}:${stat.size}:${Math.round(stat.mtimeMs)}`;
 }
 
 /**

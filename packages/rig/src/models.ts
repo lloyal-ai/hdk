@@ -433,16 +433,12 @@ function isCact(p: string): boolean {
  * The directory the resolver owns for an artifact: where what it makes of the archive is written, and the only place
  * it ever replaces. One derivation, so the marker, the sweep and the extraction cannot disagree about it.
  *
- * A slot is the resolver's own, so its directory is beside it: the slot without the format's extension. A file given
- * by `path` is only the reader's, wherever it sits, so its directory is the project's: under `models/<role>/`, named
- * for the file and the place it was given from, and nothing is written beside the file.
+ * It is in the role's directory, named for the archive: beside a slot, which is already there, and in the project for
+ * a file given by `path`, so nothing is written beside the reader's file. A role selects one archive at a time, and
+ * archives of one name share the directory: its marker says which one it holds, and any other is unpacked over it.
  */
-function materialisedDir(located: Located, projectRoot: string, role: ModelRole, format: ArchiveFormat): string {
-  const extension = ARCHIVES[format].extension;
-  if (!located.given && located.slot.endsWith(extension)) return located.slot.slice(0, -extension.length);
-  const name = path.basename(located.slot, extension).replace(/[^A-Za-z0-9._-]/g, '-').replace(/^[.-]+/, '') || 'model';
-  const place = createHash('sha256').update(located.slot).digest('hex').slice(0, 8);
-  return path.join(projectRoot, 'models', role, `${name}-${place}`);
+function materialisedDir(slot: string, projectRoot: string, role: ModelRole, format: ArchiveFormat): string {
+  return path.join(projectRoot, 'models', role, path.basename(slot, ARCHIVES[format].extension));
 }
 
 /** A gzip stream: what a `.tar.gz` bundle begins with, read by the same helper as every other tag. */
@@ -505,22 +501,14 @@ export async function resolveModel(opts: ResolveModelOpts): Promise<string> {
   const { projectRoot, role, format = 'gguf' } = opts;
   // The walk finds the artifact; one step turns it into what the runtime opens. A fifth way to find a model cannot
   // forget to open it, because it does not return on its own.
-  const located = await locate(opts);
-  const { slot, entry } = located;
-  return ARCHIVES[format].open(slot, materialisedDir(located, projectRoot, role, format), {
+  const { slot, entry } = await locate(opts);
+  return ARCHIVES[format].open(slot, materialisedDir(slot, projectRoot, role, format), {
     signal: opts.signal, ...(entry === undefined ? {} : { from: { sha256: entry.sha256 } }),
   });
 }
 
-/** What the walk found: the artifact, its catalog entry when it has one, and whether it was given by `path`. */
-interface Located {
-  slot: string;
-  entry?: ModelCatalogEntry;
-  given?: true;
-}
-
 /** The resolver's walk: which artifact a role has, where it came from, and what it is in the catalog. */
-async function locate(opts: ResolveModelOpts): Promise<Located> {
+async function locate(opts: ResolveModelOpts): Promise<{ slot: string; entry?: ModelCatalogEntry }> {
   const { projectRoot, role, spec, format = 'gguf', onProgress, fetchImpl, signal } = opts;
   assertSafeSegment('role', role);
   const roleDir = path.join(projectRoot, 'models', role);
@@ -540,7 +528,7 @@ async function locate(opts: ResolveModelOpts): Promise<Located> {
     if (!ARCHIVES[format].opens(p)) {
       throw new Error(`Model path for role "${role}" ${ARCHIVES[format].refusal}: ${p}`);
     }
-    return { slot: p, given: true };
+    return { slot: p };
   }
 
   // 2/3. configured id → slot; fetch + verify if absent. Every resolve of a slot sweeps the partials nobody

@@ -8,10 +8,10 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { Stopped, resolveModel, sweepAbandonedPartials, slotOf } from '../src/models';
 import { stage } from '../src/partials';
 
@@ -89,6 +89,12 @@ function rawBundle(root: string, id: string, entries: readonly (readonly [string
   writeFileSync(out, gzipSync(Buffer.concat(parts)));
   return out;
 }
+
+/** The same archive stored rather than compressed, so its size follows from the sizes of its entries alone. */
+const stored = (archive: string): string => {
+  writeFileSync(archive, gzipSync(gunzipSync(readFileSync(archive)), { level: 0 }));
+  return archive;
+};
 
 describe('a model that is several files', () => {
   it('materialises beside its slot as part of resolving it, taking only what the manifest names', async () => {
@@ -252,22 +258,27 @@ describe('a model that is several files', () => {
     expect(statSync(archive).isFile()).toBe(true);
   });
 
-  it('unpacks a bundle given by a path into the project\'s own models directory, one for each place a file is given from', async () => {
+  it('unpacks a bundle given by a path under its block\'s role, named for the file, and answers each archive of that name with its own files', async () => {
     const root = project();
     const [one, two] = [join(root, 'one', 'speech.tar.gz'), join(root, 'two', 'speech.tar.gz')];
     mkdirSync(join(root, 'one'));
     mkdirSync(join(root, 'two'));
-    renameSync(bundle(root, 'a', whisperFiles('one')), one);
-    renameSync(bundle(root, 'b', whisperFiles('two')), two);
+    // Two files of one name, one size and one modification time, holding different models.
+    renameSync(stored(rawBundle(root, 'a', whisperFiles('one'))), one);
+    renameSync(stored(rawBundle(root, 'b', whisperFiles('two'))), two);
+    const when = new Date(2026, 0, 1);
+    for (const file of [one, two]) utimesSync(file, when, when);
+    expect(statSync(two).size).toBe(statSync(one).size);
+    // And an id of the same name, in its slot.
+    bundle(root, 'speech', whisperFiles('id!'));
 
-    const fromOne = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(one), format: 'bundle' });
-    const fromTwo = await resolveModel({ projectRoot: root, role: 'transcription', spec: spec(two), format: 'bundle' });
-    expect(dirname(fromOne)).toBe(join(root, 'models', 'transcription'));
-    expect(basename(fromOne)).toMatch(/^speech-[0-9a-f]{8}$/);
-    expect(fromTwo).not.toBe(fromOne);
-    expect(readFileSync(join(fromOne, 'tokens.txt'), 'utf8')).toBe('one');
-    expect(readFileSync(join(fromTwo, 'tokens.txt'), 'utf8')).toBe('two');
-    expect(existsSync(join(root, 'one', 'speech'))).toBe(false);
+    const dir = join(root, 'models', 'transcription', 'speech');
+    for (const [selected, tokens] of [[spec(one), 'one'], [spec(two), 'two'], [{ id: 'speech' }, 'id!'], [spec(one), 'one']] as const) {
+      expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: selected, format: 'bundle' })).toBe(dir);
+      expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe(tokens);
+    }
+    // Nothing is written beside a file given by path.
+    expect(readdirSync(join(root, 'one'))).toEqual(['speech.tar.gz']);
   });
 
   it('refuses to unpack over what it did not write, and leaves it where it is', async () => {
