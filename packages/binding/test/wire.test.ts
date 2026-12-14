@@ -23,4 +23,14 @@ describe('the wire', () => {
     const frame = { t: 'command', payload: { type: 'x', n: [1, 2] } };
     expect(unpack(JSON.parse(JSON.stringify(pack(frame))))).toEqual(frame);
   });
+
+  it('carries a field named `__proto__` as a field, both ways, and never as what a record inherits', () => {
+    // As JSON.parse hands it over: an own field of that name, not a prototype.
+    const frame = JSON.parse('{"t":"command","payload":{"__proto__":{"type":"inherited"},"n":1}}') as Record<string, unknown>;
+    for (const crossed of [unpack(frame), pack(frame)] as { payload: Record<string, unknown> }[]) {
+      expect(Object.getPrototypeOf(crossed.payload)).toBe(Object.prototype);
+      expect(Object.hasOwn(crossed.payload, '__proto__')).toBe(true);
+      expect(crossed.payload.type).toBeUndefined();
+    }
+  });
 });

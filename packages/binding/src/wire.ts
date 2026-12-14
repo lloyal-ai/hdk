@@ -17,16 +17,17 @@
 /** The key bytes ride under. */
 const BYTES = "$b64";
 
+// A record is rebuilt with `Object.fromEntries`, which makes every key a field of its own: assigning one called
+// `__proto__` would set the record's prototype instead, and its value would arrive as what the record inherits.
+
 export function pack(value: unknown): unknown {
   if (value instanceof Uint8Array) return { [BYTES]: Buffer.from(value).toString("base64") };
   if (Array.isArray(value)) return value.map(pack);
   if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => {
       if (k === BYTES) throw new Error(`a frame may not carry a "${BYTES}" field: the wire reserves it for bytes`);
-      out[k] = pack(v);
-    }
-    return out;
+      return [k, pack(v)];
+    }));
   }
   return value;
 }
@@ -36,9 +37,7 @@ export function unpack(value: unknown): unknown {
   if (value !== null && typeof value === "object") {
     const record = value as Record<string, unknown>;
     if (typeof record[BYTES] === "string") return new Uint8Array(Buffer.from(record[BYTES], "base64"));
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(record)) out[k] = unpack(v);
-    return out;
+    return Object.fromEntries(Object.entries(record).map(([k, v]) => [k, unpack(v)]));
   }
   return value;
 }
