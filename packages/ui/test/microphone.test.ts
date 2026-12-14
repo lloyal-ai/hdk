@@ -68,6 +68,21 @@ describe('a microphone feeding a processor', () => {
     expect(page.nodes).toEqual([]);
   });
 
+  it('lets everything go at once when it is cancelled while the processor or the device is still starting', async () => {
+    for (const stalls of ['addModule', 'resume'] as const) {
+      const page = fakeMicrophone(undefined, { stalls });
+      const cancel = new AbortController();
+      let refused: unknown;
+      open({ signal: cancel.signal }).catch((error: unknown) => { refused = error; });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      cancel.abort();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(refused, stalls).toBeDefined();
+      expect(page.track.stopped, stalls).toBe(1);
+      expect(page.contexts[0]!.closed, stalls).toBe(1);
+    }
+  });
+
   it('turns the browser\'s refusal codes into one sentence a person can act on', () => {
     const refusal = (name: string) => Object.assign(new Error('Permission denied'), { name });
     expect(explainDenial(refusal('NotAllowedError'))).toBe('Microphone access was refused. Allow it for this app, then try again.');

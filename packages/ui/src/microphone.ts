@@ -49,46 +49,80 @@ export async function openMicrophone(opts: {
 }): Promise<Microphone> {
   opts.signal.throwIfAborted();
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access requires a secure page and a supported browser.');
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false })
-    .catch((error: unknown) => { throw new Error(explainDenial(error)); });
-  if (opts.signal.aborted) { stream.getTracks().forEach(track => track.stop()); opts.signal.throwIfAborted(); }
-  let context: AudioContext | undefined;
-  let source: MediaStreamAudioSourceNode | undefined;
-  let node: AudioWorkletNode | undefined;
-  let muted: GainNode | undefined;
+  /** How each thing opened for it is let go, in the order it was opened. */
+  const opened: (() => void)[] = [];
   let open = false;
   let closed = false;
-  /** What went away while it was still opening. */
-  let lost: Error | undefined;
   const close = (): void => {
     if (closed) return;
     closed = true;
-    stream.getTracks().forEach(track => { track.removeEventListener('ended', ended); track.stop(); });
-    source?.disconnect(); node?.disconnect(); muted?.disconnect();
-    if (node) { node.port.onmessage = null; node.port.close(); }
-    if (context && context.state !== 'closed') void context.close().catch(() => {});
+    for (const release of opened.splice(0).reverse()) release();
+  };
+  /** Keep what was just opened until the microphone is closed; what is opened once it is closed is let go at once. */
+  const hold = <T>(thing: T, release: (thing: T) => void): T => {
+    if (closed) release(thing);
+    else opened.push(() => release(thing));
+    return thing;
+  };
+
+  /** Why opening was given up, once it was: the caller cancelled, or the device or the processor went away first. */
+  let givenUp: { why: unknown } | undefined;
+  let refuse!: (why: unknown) => void;
+  /** Refused when opening is given up. Every wait on the browser races it, so a cancel or a loss is heard at once,
+   *  and what was opened is let go then, not when the wait ends, which it may never do. */
+  const unwanted = new Promise<never>((_resolve, reject) => { refuse = reject; });
+  unwanted.catch(() => {});
+  const giveUp = (why: unknown): void => {
+    if (closed) return;
+    givenUp = { why };
+    close();
+    refuse(why);
+  };
+  /** Wait on the browser while opening is wanted, and go on only if it still is. */
+  const step = async <T>(work: Promise<T>): Promise<T> => {
+    const done = await Promise.race([unwanted, work]);
+    if (givenUp) throw givenUp.why;
+    return done;
   };
   const gone = (error: Error): void => {
+    if (!open) return giveUp(error);
     if (closed) return;
     close();
-    if (open) opts.onLost(error); else lost = error;
+    opts.onLost(error);
   };
   const ended = (): void => gone(new Error('The microphone disconnected.'));
-  /** Opening goes on only while nobody has cancelled it and nothing has gone away. */
-  const stillWanted = (): void => { opts.signal.throwIfAborted(); if (lost) throw lost; };
-  stream.getTracks().forEach(track => track.addEventListener('ended', ended, { once: true }));
+  const cancelled = (): void => giveUp(opts.signal.reason);
+  opts.signal.addEventListener('abort', cancelled, { once: true });
   try {
-    context = new AudioContext({ sampleRate: opts.sampleRate });
+    // Held as it is granted, so a device granted after opening was given up is let go as it arrives.
+    const stream = await step(navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false }).then(
+      (granted) => hold(granted, (device) => device.getTracks().forEach((track) => track.stop())),
+      (error: unknown) => { throw new Error(explainDenial(error)); },
+    ));
+    // The device going away under it is heard for as long as it is held.
+    stream.getTracks().forEach((track) => track.addEventListener('ended', ended, { once: true }));
+    hold(stream, (device) => device.getTracks().forEach((track) => track.removeEventListener('ended', ended)));
+    const context = hold(new AudioContext({ sampleRate: opts.sampleRate }), (audio) => { if (audio.state !== 'closed') void audio.close().catch(() => {}); });
     const processorOptions = opts.processorOptions?.(context.sampleRate);
-    await context.audioWorklet.addModule(opts.workletUrl);
-    stillWanted();
-    node = new AudioWorkletNode(context, opts.processor, { channelCount: 1, channelCountMode: 'explicit', processorOptions });
+    await step(context.audioWorklet.addModule(opts.workletUrl));
+    const node = hold(new AudioWorkletNode(context, opts.processor, { channelCount: 1, channelCountMode: 'explicit', processorOptions }), (processor) => {
+      processor.disconnect();
+      processor.port.onmessage = null;
+      processor.port.close();
+    });
     node.onprocessorerror = () => gone(new Error('The microphone processor stopped unexpectedly.'));
-    source = context.createMediaStreamSource(stream); muted = context.createGain(); muted.gain.value = 0;
+    const source = hold(context.createMediaStreamSource(stream), (wire) => wire.disconnect());
+    const muted = hold(context.createGain(), (wire) => wire.disconnect());
+    muted.gain.value = 0;
     source.connect(node); node.connect(muted); muted.connect(context.destination);
-    await context.resume();
-    stillWanted();
+    await step(context.resume());
     open = true;
-    return { sampleRate: context.sampleRate, port: node.port, mute: () => stream.getTracks().forEach(track => track.stop()), close };
-  } catch (error) { close(); throw error; }
+    // Open, the microphone is the caller's to close.
+    opts.signal.removeEventListener('abort', cancelled);
+    return { sampleRate: context.sampleRate, port: node.port, mute: () => stream.getTracks().forEach((track) => track.stop()), close };
+  } catch (error) {
+    opts.signal.removeEventListener('abort', cancelled);
+    close();
+    throw error;
+  }
 }

@@ -21,8 +21,9 @@ export interface FakeMicrophone {
   }[];
 }
 
-/** Put a microphone in the page. `given` is the rate the browser hands back whatever is asked for. */
-export function fakeMicrophone(given?: number): FakeMicrophone {
+/** Put a microphone in the page. `given` is the rate the browser hands back whatever is asked for; `stalls` is a
+ *  step of opening that never finishes. */
+export function fakeMicrophone(given?: number, { stalls }: { stalls?: 'addModule' | 'resume' } = {}): FakeMicrophone {
   const ended = new Set<() => void>();
   const fake: FakeMicrophone = { track: { stopped: 0, ends: () => [...ended].forEach((cb) => cb()) }, contexts: [], nodes: [] };
   const track = {
@@ -37,7 +38,9 @@ export function fakeMicrophone(given?: number): FakeMicrophone {
     state = 'running';
     readonly destination = {};
     private readonly record: FakeMicrophone['contexts'][number];
-    readonly audioWorklet = { addModule: async (url: string) => { this.record.modules.push(url); } };
+    readonly audioWorklet = {
+      addModule: (url: string) => { this.record.modules.push(url); return stalls === 'addModule' ? new Promise<void>(() => {}) : Promise.resolve(); },
+    };
     constructor(options?: { sampleRate?: number }) {
       this.sampleRate = given ?? options?.sampleRate ?? 48_000;
       this.record = { asked: options?.sampleRate, sampleRate: this.sampleRate, closed: 0, modules: [] };
@@ -45,7 +48,7 @@ export function fakeMicrophone(given?: number): FakeMicrophone {
     }
     createMediaStreamSource() { return wire(); }
     createGain() { return { ...wire(), gain: { value: 1 } }; }
-    async resume() {}
+    resume() { return stalls === 'resume' ? new Promise<void>(() => {}) : Promise.resolve(); }
     async close() { this.state = 'closed'; this.record.closed += 1; }
   });
   vi.stubGlobal('AudioWorkletNode', class {
