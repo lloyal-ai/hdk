@@ -30,14 +30,25 @@ function fakeProcess() {
     say(m: unknown) { for (const l of listeners['message'] ?? []) l(m); },
     exit(code: number) { alive = false; for (const l of listeners['exit'] ?? []) l(code); },
   } as never;
-  // The handle speaks the wire; the fake's own verbs stay reachable for the test to drive the engine.
-  return Object.assign(engineChildOf(proc), {
+  // The handle speaks the wire; the fake's own verbs stay reachable for the test to drive the engine. Built as a
+  // literal so what the fake reports is read when it is asked, not copied once when the handle is made.
+  return {
+    ...engineChildOf(proc),
     say: (m: unknown) => proc.say(m),
     exit: (code: number) => proc.exit(code),
     get posted() { return proc.posted; },
     get killed() { return proc.killed; },
-  });
+  };
 }
+
+describe('the utility process a test drives', () => {
+  it('says whether it has been killed, so a test that asks is told the truth', () => {
+    const proc = fakeProcess();
+    expect(proc.killed).toBe(false);
+    proc.kill();
+    expect(proc.killed).toBe(true);
+  });
+});
 
 describe('createEngine', () => {
   it('numbers and forwards every event within one epoch, and answers the snapshot from its own fold', () => {
