@@ -11,8 +11,16 @@ import { Tasks } from './tasks';
 /** Said where the tools run with no call's tasks in scope. */
 const NO_CALL = { error: 'There is no call here to hand work to.' };
 
-/** The numbers a call names, as integers. */
-const numbersIn = (value: unknown): number[] => (Array.isArray(value) ? value : []).map(Number).filter(Number.isInteger);
+/** A task's number as a call wrote it: a whole number, or one written out in digits as a string. Nothing else names
+ *  a task, however `Number` would read it (`true`, `null`, `''`, `'0x10'`). */
+const numberOf = (value: unknown): number | undefined => {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^-?\d+$/.test(value) ? Number(value) : Number.NaN;
+  return Number.isSafeInteger(n) ? n : undefined;
+};
+
+/** The numbers a call names, each read as {@link numberOf} reads it. */
+const numbersIn = (value: unknown): number[] =>
+  (Array.isArray(value) ? value : []).map(numberOf).filter((n): n is number => n !== undefined);
 
 /** Start work: a sub-agent for each task, for the source it names. The call returns once each is seated, or says
  *  which could not be and why; what each finds is told to the agent later. Fan-out, so the pool's loop goes on while
@@ -101,8 +109,12 @@ export class UpdateTasks extends Tool<{ tasks?: unknown }> {
     const notUpdated: { n: unknown; why: string }[] = [];
     for (const item of Array.isArray(args.tasks) ? args.tasks : []) {
       const { n, change } = (item ?? {}) as { n?: unknown; change?: unknown };
-      const number = Number(n), said = typeof change === 'string' ? change.trim() : '';
-      const why = !Number.isInteger(number) || !said ? 'Say its number and the change.' : yield* tasks.change(number, said);
+      const number = numberOf(n), said = typeof change === 'string' ? change.trim() : '';
+      if (number === undefined || !said) {
+        notUpdated.push({ n, why: 'Say its number and the change.' });
+        continue;
+      }
+      const why = yield* tasks.change(number, said);
       if (why === null) updated.push(number);
       else notUpdated.push({ n, why });
     }

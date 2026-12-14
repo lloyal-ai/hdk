@@ -48,6 +48,16 @@ describe('the conversation\'s tools ask the call\'s tasks', () => {
     expect(asked).toEqual([['progress', [2, 3]], ['change', 2, 'use the maker\'s page'], ['end', 2, true]]);
   });
 
+  it('takes as a task\'s number only a whole number, or one written as a string, and nothing else Number would turn into one', async () => {
+    const { tasks, asked } = desk();
+    const unnumbered = [true, null, '', '0x10', '1e1', 1.5];
+    await call(new ReadTasks(), { tasks: [...unnumbered, 2, '3'] }, tasks);
+    expect(await call(new UpdateTasks(), { tasks: unnumbered.map((n) => ({ n, change: 'use the maker\'s page' })) }, tasks))
+      .toEqual({ updated: [], notUpdated: unnumbered.map((n) => ({ n, why: 'Say its number and the change.' })) });
+    expect(await call(new DeleteTasks(), { tasks: unnumbered }, tasks)).toEqual({ deleted: [] });
+    expect(asked).toEqual([['progress', [2, 3]]]);
+  });
+
   it('starts and ends work beside the pool\'s loop, so a harness that waits on its pool to end a task holds up nothing', () => {
     expect([new CreateTasks(), new DeleteTasks()].map((tool) => [tool.name, tool.fanout])).toEqual([['create_task', true], ['delete_task', true]]);
   });
