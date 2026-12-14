@@ -320,6 +320,19 @@ describe('a model that is several files', () => {
     }
   });
 
+  it('sweeps a partial whose process is gone on a resolve that finds the bundle already unpacked, as it does for a download', async () => {
+    const root = project();
+    bundle(root, 'cached', whisperFiles());
+    const dir = await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'cached' }, format: 'bundle' });
+    // A second writer that died mid-way, after the first had published.
+    const dead = join(root, 'models', 'transcription', 'cached.999999.deadbeef.partial');
+    mkdirSync(dead);
+    writeFileSync(join(dead, 'tokens.txt'), 'half');
+
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'cached' }, format: 'bundle' })).toBe(dir);
+    expect(existsSync(dead)).toBe(false);
+  });
+
   it('sweeps a partial directory whose process is gone, as it does for a download', async () => {
     const root = project();
     const archive = bundle(root, 'swept', whisperFiles());

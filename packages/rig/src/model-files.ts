@@ -30,7 +30,7 @@ import { Readable, Transform } from 'node:stream';
 import { z } from 'zod';
 import { extract as untar } from 'tar-stream';
 import { isStop, stopped } from './stops';
-import { stage } from './partials';
+import { stage, sweepAbandonedPartials } from './partials';
 import type { ModelRole } from './models';
 
 /** What a bundle may serve: a service, or the file a service's runtime pairs with its model. */
@@ -122,6 +122,10 @@ function markerOf(slot: string, from: { sha256: string } | undefined): string {
  */
 export async function openBundle(slot: string, dir: string, opts: OpenOpts): Promise<string> {
   if (opts.signal?.aborted) throw stopped(opts.signal);
+  // Every open sweeps the partials nobody owns beside the directory, unpacked or not, as every resolve of a slot
+  // does: a directory one writer published is not unpacked again, so a writer that died beside it would otherwise
+  // leave its partial there at model size for good.
+  sweepAbandonedPartials(dir);
   const marker = markerOf(slot, opts.from);
   const seen = seenMarker(dir);
   if (seen === marker) return dir;
