@@ -2,9 +2,9 @@
  * A microphone feeding one worklet processor.
  *
  * Opening one asks for the device, builds the audio graph around a processor from a worklet module, and starts it.
- * Everything opened for it has one lifetime: it is let go, once, when the microphone is closed, when the device or
- * the processor goes away under it, or when opening does not finish. What the processor posts, and what is made of
- * that, is the caller's.
+ * Everything opened for it has one lifetime: it is let go, once, when the microphone is closed, when the caller's
+ * signal aborts, when the device or the processor goes away under it, or when opening does not finish. What the
+ * processor posts, and what is made of that, is the caller's.
  *
  * @category UI
  */
@@ -36,7 +36,8 @@ export function explainDenial(error: unknown): string {
 export async function openMicrophone(opts: {
   /** The worklet module the processor is registered in. */
   workletUrl: string;
-  /** Aborting it stops an opening that has not finished. Once open, the microphone is the caller's to close. */
+  /** The microphone's whole life: aborting it gives up an opening that has not finished, and lets go of a
+   *  microphone that has opened, the moment it was handed over included. */
   signal: AbortSignal;
   /** The rate to capture at. A browser may choose another; `sampleRate` on what is opened says which. */
   sampleRate: number;
@@ -91,8 +92,10 @@ export async function openMicrophone(opts: {
     opts.onLost(error);
   };
   const ended = (): void => gone(new Error('The microphone disconnected.'));
-  const cancelled = (): void => giveUp(opts.signal.reason);
+  const cancelled = (): void => (open ? close() : giveUp(opts.signal.reason));
+  // Heard for as long as anything is held, so a cancel is never lost between the opening and its caller.
   opts.signal.addEventListener('abort', cancelled, { once: true });
+  hold(cancelled, (listener) => opts.signal.removeEventListener('abort', listener));
   try {
     // Held as it is granted, so a device granted after opening was given up is let go as it arrives.
     const stream = await step(navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false }).then(
@@ -117,11 +120,8 @@ export async function openMicrophone(opts: {
     source.connect(node); node.connect(muted); muted.connect(context.destination);
     await step(context.resume());
     open = true;
-    // Open, the microphone is the caller's to close.
-    opts.signal.removeEventListener('abort', cancelled);
     return { sampleRate: context.sampleRate, port: node.port, mute: () => stream.getTracks().forEach((track) => track.stop()), close };
   } catch (error) {
-    opts.signal.removeEventListener('abort', cancelled);
     close();
     throw error;
   }

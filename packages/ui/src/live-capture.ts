@@ -42,7 +42,7 @@ export async function liveCapture(opts: {
     },
     onLost: opts.onLost,
   });
+  // The microphone is let go when the signal aborts: it is the microphone's own signal.
   microphone.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; level: number }>) => opts.onSound(data.samples, data.level);
-  opts.signal.addEventListener('abort', microphone.close, { once: true });
   return { mute: (muted) => microphone.port.postMessage({ muted }) };
 }

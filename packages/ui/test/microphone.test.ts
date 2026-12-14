@@ -83,6 +83,16 @@ describe('a microphone feeding a processor', () => {
     }
   });
 
+  it('lets everything go when it is cancelled after it has opened, so a cancel that comes as the caller takes it is not lost', async () => {
+    const page = fakeMicrophone();
+    const cancel = new AbortController();
+    await open({ signal: cancel.signal });
+    cancel.abort();
+    expect(page.track.stopped).toBe(1);
+    expect(page.contexts[0]!.closed).toBe(1);
+    expect(page.nodes[0]!.portClosed).toBe(1);
+  });
+
   it('turns the browser\'s refusal codes into one sentence a person can act on', () => {
     const refusal = (name: string) => Object.assign(new Error('Permission denied'), { name });
     expect(explainDenial(refusal('NotAllowedError'))).toBe('Microphone access was refused. Allow it for this app, then try again.');
