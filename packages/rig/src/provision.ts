@@ -78,12 +78,16 @@ function selectedBlock<K extends Service>(name: K, model: ModelFamily): ModelBlo
   return derived ? { ...block, ...derived } : block;
 }
 
+/** What a block selects: its `path`, which shadows any `id` beside it, else its `id`. */
+const selectionOf = (block: ModelSpec): ModelSpec | undefined =>
+  block.path ? { path: block.path } : block.id ? { id: block.id } : undefined;
+
 /** The block's selection: `path`, else `id`, else what the row derives. A block that names neither and derives
  *  nothing asked for a service and chose no model — a request nothing can satisfy, refused by the keys that would.
  *  A selection the row still cannot bind is refused here too, on the first step that can know. */
 export function specOf(name: Service, model: ModelFamily): ModelSpec {
   const block: ModelSpec = selectedBlock(name, model);
-  const spec = block.path ? { path: block.path } : block.id ? { id: block.id } : undefined;
+  const spec = selectionOf(block);
   if (!spec) {
     throw new Error(
       `\`model.${name}\` names no model${derivationNote(runtimeOf(name, block))} — ` +
@@ -129,8 +133,9 @@ export function refusalOf<K extends Service>(name: K, model: ModelFamily): strin
   const refused = runtimeOf(name, block).refuse?.(block);
   if (refused !== undefined) return refused;
   // A catalog id of another archive format is refused here, before the walk fetches anything: the same answer
-  // `resolveModel` gives, asked where a plan can show it.
-  return block.id === undefined ? undefined : archiveMismatch(name, block.id, archiveFor(model, name));
+  // `resolveModel` gives, asked where a plan can show it. A block that selects a file is judged by the file.
+  const selected = selectionOf(block);
+  return selected?.id === undefined ? undefined : archiveMismatch(name, selected.id, archiveFor(model, name));
 }
 
 /**
