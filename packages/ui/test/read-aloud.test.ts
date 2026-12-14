@@ -156,6 +156,22 @@ describe('reading an answer aloud', () => {
     expect(button('Read one aloud')).toBeDefined();
   });
 
+  it('is finished when the harness hushes it after every passage was spoken, with the last of it still sounding', async () => {
+    const { streams } = await setup();
+    await click('Read one aloud');
+    const [first, second] = said(streams[0]!, 'speak');
+    await act(async () => {
+      streams[0]!.say(AGENT);
+      streams[0]!.say(audio(0));
+      streams[0]!.say({ type: 'spoken', requestId: first!.requestId, track: 'agent', startSample: 0, endSample: 4, text: 'said' });
+      streams[0]!.say(audio(4));
+      streams[0]!.say({ type: 'spoken', requestId: second!.requestId, track: 'agent', startSample: 4, endSample: 8, text: 'said' });
+    });
+    expect(button('Stop reading one')).toBeDefined();
+    await act(async () => streams[0]!.say({ type: 'hushed', track: 'agent' }));
+    expect(button('Read one aloud')).toBeDefined();
+  });
+
   it('stops at once: the sound stops, the engine is told, and what still arrives of it is not played', async () => {
     const { streams, sound } = await setup();
     await click('Read one aloud');

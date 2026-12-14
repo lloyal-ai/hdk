@@ -20,7 +20,8 @@ export interface LiveSoundOptions {
   wanted?(audio: LiveAudio): boolean;
   /** Told as samples are given to the audio device. */
   onSound?(): void;
-  /** Told each time everything given to the audio device has sounded. */
+  /** Told each time nothing given to the audio device is left to sound: the last of it has sounded, or a hush has
+   *  dropped what was left. */
   onIdle?(): void;
   /** Told how far a track has sounded: as each piece of it ends, and when it is hushed. */
   played?(track: string, sample: number): void;
@@ -57,8 +58,11 @@ export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () =
       },
       hushed({ track }) {
         if (!playback) return;
+        const sounding = playback.sounding();
         playback.stop(track);
         played?.(track, playback.played(track));
+        // A hush that leaves nothing to sound ends what was sounding, as its last piece ending would have.
+        if (sounding && !playback.sounding()) onIdle?.();
       },
     },
     open() {
