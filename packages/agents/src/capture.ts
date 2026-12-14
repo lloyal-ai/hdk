@@ -3,6 +3,7 @@
  * voluntary return) and the applier (a salvaged or recovered report), so the
  * two paths cannot disagree on what a call without a `result` field yields.
  */
+import type { Resolved } from './hooks';
 
 /** Strip a trailing UNCLOSED envelope from text captured as an agent result —
  *  a truncated call must not ride into another agent's prompt as an in-context
@@ -16,13 +17,10 @@
  *  format (Qwen `</think>`, Magistral `[/THINK]`); empty when it does not think.
  *  Only a TRAILING close goes — prose that mentions a tag mid-body is prose.
  *
- *  Who strips: the framework repairs only what it captured ITSELF — the
- *  frame's default capture of a terminal call, a free-text return, the salvage
- *  of a call cut mid-argument. A contributor's capture (a tool's `onReturn`, a
- *  harness's) keeps its bytes: typed data may legitimately contain the marker,
- *  and only the capture knows which of its strings is prose. A capture that
- *  appends to prose (a citation trailer) strips first, itself, or the
- *  fragment is buried where this end-anchored match cannot see it. */
+ *  Who strips is {@link captured}'s to say: the framework repairs only what it
+ *  captured itself. A contributor's capture that appends to prose (a citation
+ *  trailer) strips first, itself, or the fragment is buried where this
+ *  end-anchored match cannot see it. */
 export function stripDanglingToolCall(text: string, thinkingEndTags: readonly string[] = []): string {
   const open = text.search(/<tool_call>(?:(?!<\/tool_call>)[\s\S])*$/);
   if (open === -1) return text.trimEnd();
@@ -94,4 +92,22 @@ export function closeOpenFence(text: string): string {
  *  goes first, so a fence the restart began is not what gets closed. */
 export function repairCapture(text: string, thinkingEndTags: readonly string[] = []): string {
   return closeOpenFence(stripDanglingToolCall(text, thinkingEndTags));
+}
+
+/**
+ * A result as an agent keeps it, by who captured it: the framework repairs
+ * only what it captured itself, and a contributor's string keeps its bytes.
+ * Every way a turn ends sets its result through this, so the rule is decided
+ * here and nowhere else.
+ *
+ * The framework's capture (`frame`) is the model's own words: as a policy
+ * routes them from `onProduced` (a terminal call's capture, a free-text
+ * return), a salvage of a call cut mid-argument, or what a turn the spine took
+ * had written. A contributor's (`tool`, `policy`) is a string a tool or a
+ * harness gave, accepted at `onReturn` or as an `afterAdmit` end: typed data
+ * may legitimately contain the marker, and only the capture knows which of its
+ * strings is prose.
+ */
+export function captured(text: string, by: Resolved<unknown>['by'], thinkingEndTags: readonly string[]): string {
+  return by === 'frame' ? repairCapture(text, thinkingEndTags) : text;
 }

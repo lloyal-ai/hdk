@@ -84,7 +84,7 @@ describe('extractTerminalResult', () => {
  * fence, and a model continues what it is handed. The frame closes it at the
  * capture, beside the envelope strip, and only for its own captures.
  */
-import { closeOpenFence, repairCapture } from '../src/capture';
+import { captured, closeOpenFence, repairCapture } from '../src/capture';
 
 describe('closeOpenFence', () => {
   it('leaves prose and balanced fences alone', () => {
@@ -117,6 +117,15 @@ describe('repairCapture', () => {
   it('strips the dangling envelope first, then closes an open fence', () => {
     const cut = 'Finding:\n\n```json\n{"a": 1' + '\n' + QWEN + '\n<tool_call>\n<function=report>';
     expect(repairCapture(cut, [QWEN])).toBe('Finding:\n\n```json\n{"a": 1\n```');
+  });
+});
+
+describe('captured', () => {
+  it('repairs what the framework captured, and keeps whole a string a tool or a harness gave', () => {
+    const cut = 'Finding:\n\n```json\n{"a": 1' + '\n' + QWEN + '\n<tool_call>\n<function=report>';
+    expect(captured(cut, 'frame', [QWEN])).toBe(repairCapture(cut, [QWEN]));
+    expect(captured(cut, 'tool', [QWEN])).toBe(cut);
+    expect(captured(cut, 'policy', [QWEN])).toBe(cut);
   });
 });
 

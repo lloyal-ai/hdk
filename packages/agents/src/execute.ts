@@ -13,14 +13,14 @@ import { Agent, parseHistoryArgs, type FormatConfig } from './Agent';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Completion, AfterAdmitDecision } from './Tool';
-import { decideAfterExecute, decideAfterAdmit, type Frame } from './hooks';
+import { decideAfterExecute, decideAfterAdmit, type Frame, type Resolved } from './hooks';
 import type { Emitter, Transition, SettleBatch } from './emit';
 import { ContextPressure } from './pressure';
 import { prepareBatch } from './prepare-content';
 import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
-import { repairCapture } from './capture';
+import { captured } from './capture';
 import { FastForwardRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
@@ -333,10 +333,10 @@ export class Executor {
     const d = this.d;
     const admitted: Agent[] = [];
     const order: SettleBatch = [];
-    // What afterAdmit decided at booking, by agent: a follow-up, prefilled after
-    // the rails (the wire's word for the placement is `probe`), or the end of the
-    // turn, which is then not stepped again.
-    const decided = new Map<number, AfterAdmitDecision>();
+    // What afterAdmit decided at booking, and who decided it, by agent: a
+    // follow-up, prefilled after the rails (the wire's word for the placement is
+    // `probe`), or the end of the turn, which is then not stepped again.
+    const decided = new Map<number, Resolved<AfterAdmitDecision>>();
     // Admissions to announce once the rails are done: `prefilled` rides the
     // bus as well as the trace, and a bus send may suspend, so it leaves the
     // synchronous bookkeeping below and is emitted from this generator.
@@ -370,11 +370,10 @@ export class Executor {
       // follow-up and cannot touch the admission above.
       if (it.kind === 'recovery') return;
       try {
-        const { decision } = decideAfterAdmit(
+        decided.set(a.id, decideAfterAdmit(
           { agent: a, tool: it.toolName, args: parseHistoryArgs(it.args), outcome: it.kind, result: it.result },
           { frame: d.frame, tool: d.tools.get(it.toolName), policy: d.policy },
-        );
-        decided.set(a.id, decision);
+        ));
       } catch (err) {
         d.emit.trace({ kind: 'toolError', agent: a, tool: it.toolName, error: `afterAdmit: ${toError(err).message}` });
       }
@@ -424,7 +423,7 @@ export class Executor {
       const followUpPairs: [Branch, number[]][] = [];
       const followUpMeta: { agent: Agent; cells: number; text: string }[] = [];
       for (const a of admitted) {
-        const decision = decided.get(a.id);
+        const decision = decided.get(a.id)?.decision;
         if (decision?.type !== 'followUp' || !decision.message) continue;
         const text = decision.message;
         const tokens = d.ctx.tokenizeSync(text, false);
@@ -443,9 +442,9 @@ export class Executor {
       // ended at booking is not: it ends with its result, unless the agent is
       // writing its recovery report, which goes on.
       for (const a of admitted) {
-        const decision = decided.get(a.id);
-        if (decision?.type === 'end' && !a.extracting) {
-          yield* d.emit.emit(endInProse(a, decision.result));
+        const resolved = decided.get(a.id);
+        if (resolved?.decision.type === 'end' && !a.extracting) {
+          yield* d.emit.emit(endInProse(a, captured(resolved.decision.result, resolved.by, a.fmt.thinkingEndTags)));
           continue;
         }
         a.transition('active');
@@ -952,8 +951,7 @@ export class Executor {
       throw err;
     }
     const positions = d.spine.position - positionBefore;
-    // What the turn had written is the framework's own capture of the model's prose, cut wherever the turn stood.
-    const returned = running ? endInProse(a, repairCapture(said, a.fmt.thinkingEndTags)) : null;
+    const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
     a.transition('disposed');
     d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
     yield* this.halt(a);

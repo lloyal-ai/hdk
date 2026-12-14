@@ -8,7 +8,7 @@ import type { Tool } from './Tool';
 import { TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Emitter, Transition } from './emit';
 import { decideBeforeDispatch, decideOnReturn, AUTH_REJECT_GUARD, type Frame, type Resolved } from './hooks';
-import { repairCapture, salvageTerminalResult } from './capture';
+import { captured, salvageTerminalResult } from './capture';
 import { ContextPressure } from './pressure';
 import { recoveryFor, nudgeItem } from './scheduler';
 import {
@@ -201,8 +201,7 @@ export class Applier {
     const result = returned ? (returned.decision as { type: 'accept'; result: string }).result
       : !terminal && parsed.content ? parsed.content : '';
     if (result) {
-      // As at the voluntary return: the framework's own capture is repaired, a contributor's is kept whole.
-      a.setResult(!returned || returned.by === 'frame' ? repairCapture(result, a.fmt.thinkingEndTags) : result, 'recovery');
+      a.setResult(captured(result, returned ? returned.by : 'frame', a.fmt.thinkingEndTags), 'recovery');
       yield* this.d.emit.emit({ kind: 'recovered', agent: a, result: a.result! });
       return true;
     }
@@ -287,8 +286,7 @@ export class Applier {
     const action = this.d.policy.onProduced(a, parsed, S.pressure, this.d.config);
     switch (action.type) {
       case 'free_text_return':
-        // The framework's own capture of the model's prose, repaired as a terminal call's capture is.
-        yield* this.d.emit.emit(endInProse(a, repairCapture(action.content, a.fmt.thinkingEndTags)));
+        yield* this.d.emit.emit(endInProse(a, captured(action.content, 'frame', a.fmt.thinkingEndTags)));
         return;
       case 'idle': {
         // The span ends here, and so does the decision: every drop decides its
@@ -325,10 +323,7 @@ export class Applier {
           yield* this.nudge(a, decision.message, tc);
           return;
         }
-        // The framework repairs only what it captured itself — the default's free text, where a truncated
-        // call may trail. A contributor's capture (a tool's, a harness's) is its own bytes: typed data may
-        // legitimately contain the marker, and only the capture knows which of its strings is prose.
-        a.setResult(by === 'frame' ? repairCapture(decision.result, a.fmt.thinkingEndTags) : decision.result, 'voluntary_return');
+        a.setResult(captured(decision.result, by, a.fmt.thinkingEndTags), 'voluntary_return');
         a.transition('idle');
         a.incrementToolCalls();
         this.d.totals.toolCalls++;
@@ -465,8 +460,8 @@ export class Applier {
 
 /** A turn ends as the agent's answer in prose: its result, the end of its span, and the announcement the caller
  *  sends. Shared with the executor, which ends a turn this way when an `afterAdmit` hook ends it and when the spine
- *  takes a running agent's branch. `content` is the result as given: whoever captured it has repaired what needed
- *  repair. */
+ *  takes a running agent's branch. `content` is the result as {@link captured}
+ *  settled it. */
 export function endInProse(a: Agent, content: string): Transition {
   a.setResult(content, 'free_text');
   a.transition('idle');
