@@ -59,6 +59,16 @@ describe('playing a live stream\'s tracks', () => {
     expect(audio.started[0]!.rate).toBe(RATE);
   });
 
+  it('sounds a chunk that arrives just before the one before it ends directly after it, with no gap', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    // Ten milliseconds before the first chunk ends: in time, though less than the lead a quiet track starts with.
+    audio.context.currentTime = audio.started[0]!.at + 0.49;
+    playback.play(AGENT, chunk(12_000, 0.25), RATE);
+    expect(audio.started[1]!.at).toBeCloseTo(audio.started[0]!.at + 0.5, 6);
+  });
+
   it('sounds two tracks together, each from its own place, and knows how far each has sounded', () => {
     const audio = device();
     const playback = livePlayback(audio.context);

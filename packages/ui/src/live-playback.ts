@@ -58,7 +58,7 @@ export interface LivePlayback {
   close(): void;
 }
 
-/** How far ahead of the clock a chunk is scheduled when nothing is sounding, so its start is never in the past. */
+/** How far ahead of the clock a chunk is scheduled when its track has gone quiet, so its start is never in the past. */
 const LEAD_SECONDS = 0.03;
 
 /** How finely a chunk's loudness is kept, in seconds: fine enough to follow a voice from one syllable to the next. */
@@ -136,7 +136,9 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       const source = context.createBufferSource();
       const chunk: Scheduled = {
         source,
-        at: Math.max(lane.next, context.currentTime + LEAD_SECONDS),
+        // Directly after what is queued while that is still ahead of the clock; the lead only for a track that has
+        // gone quiet, so a chunk that arrives just in time is never pushed back by it.
+        at: lane.next > context.currentTime ? lane.next : context.currentTime + LEAD_SECONDS,
         seconds: pcm.length / sampleRate,
         startSample,
         rate: sampleRate,
