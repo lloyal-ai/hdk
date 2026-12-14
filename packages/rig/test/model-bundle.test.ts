@@ -292,7 +292,7 @@ describe('a model that is several files', () => {
     expect(readFileSync(join(root, 'models', 'transcription', 'occupied', 'notes.txt'), 'utf8')).toBe('mine');
   });
 
-  it('replaces a stale directory whose files cannot be removed, rather than answering with the old model', async () => {
+  it.skipIf(process.getuid?.() === 0)('replaces a stale directory whose files cannot be removed, rather than answering with the old model', async () => {
     const root = project();
     const models = join(root, 'models', 'transcription');
     bundle(root, 'locked', whisperFiles('first'));
@@ -312,7 +312,7 @@ describe('a model that is several files', () => {
     }
   });
 
-  it('leaves a stale directory whole, and says so, when it cannot be moved aside for its replacement', () => {
+  it.skipIf(process.getuid?.() === 0)('leaves a stale directory whole, and says so, when it cannot be moved aside for its replacement', () => {
     const root = project();
     const models = join(root, 'models', 'transcription');
     const dir = join(models, 'stale');
@@ -329,6 +329,18 @@ describe('a model that is several files', () => {
     } finally {
       chmodSync(models, 0o755);
     }
+  });
+
+  it('puts a stale directory back, and says so, when its replacement cannot take its place', () => {
+    const root = project();
+    const dir = join(root, 'models', 'transcription', 'stale');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'tokens.txt'), 'old');
+    // A replacement that is not there to rename into place.
+    const staging = stage(dir);
+    expect(() => staging.publish({ replace: true })).toThrow();
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('old');
+    expect(readdirSync(join(root, 'models', 'transcription'))).toEqual(['stale']);
   });
 
   it('sweeps a partial whose process is gone on a resolve that finds the bundle already unpacked, as it does for a download', async () => {

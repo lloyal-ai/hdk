@@ -18,11 +18,11 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Remove the partials nobody owns: a download's partial is named for the process writing it, so one whose
- * process is gone — killed mid-download, crashed, the machine off — belongs to nobody and would sit in the
- * slot at model size for good. Swept on every resolve of the slot — the one moment it is looked at, full or
- * not — and before every fetch into it. A partial whose process is alive is another fetch in flight and is
- * left alone. Returns what was removed.
+ * Remove the partials nobody owns: a partial is named for the process writing it, so one whose process is gone —
+ * killed mid-write, crashed, the machine off — belongs to nobody and would sit beside its destination at model size
+ * for good. Swept whenever the destination is looked at, full or not — every resolve of a slot and every open of a
+ * materialised directory — and before every write into it. A partial whose process is alive is another write in
+ * flight and is left alone. Returns what was removed.
  *
  * @category Rig
  */
@@ -56,8 +56,9 @@ export interface Staging {
    * By default an existing destination wins: a concurrent writer may already have published a verified copy, and the
    * download's answer is that copy rather than an error. `replace` is for a destination known to be stale — a
    * materialised directory whose archive changed — where keeping the old bytes would be the bug. The stale one is
-   * moved aside whole, under a partial's name, before the new one takes its place, and removed after; one that cannot
-   * be moved is left where it was and the publish throws.
+   * moved aside whole, under a partial's name, before the new one takes its place, and removed after. A publish that
+   * throws leaves the destination as it was: one that cannot be moved stays, and one whose replacement cannot take
+   * its place is put back.
    */
   publish(opts?: { replace?: boolean }): void;
   /** Remove it: a failed attempt, or a stop. */
@@ -81,17 +82,20 @@ export function stage(dest: string, signal?: AbortSignal): Staging {
       if (signal?.aborted) throw stopped(signal);
       // Moved, not removed in place: a removal that fails part-way would leave neither the old one nor the new.
       const stale = opts.replace === true ? moveAside(dest) : undefined;
-      // Windows `rename` fails when the destination exists, and a concurrent writer may have published a verified
-      // copy there, so a destination that appeared is kept rather than reported as an error.
       try {
         fs.renameSync(partial, dest);
       } catch (err) {
-        if (!fs.existsSync(dest)) throw err;
+        // Nothing took its place: the stale one goes back, so a publish that fails leaves the destination as it was.
+        if (!fs.existsSync(dest)) {
+          if (stale !== undefined) putBack(stale, dest);
+          throw err;
+        }
+        // Windows `rename` fails when the destination exists, and a concurrent writer may have published a verified
+        // copy there, so a destination that appeared is kept rather than reported as an error.
         rm(partial);
-      } finally {
-        // Named as a partial of this writer, so what cannot be removed now is swept once this writer is gone.
-        if (stale !== undefined) rm(stale);
       }
+      // Named as a partial of this writer, so what cannot be removed now is swept once this writer is gone.
+      if (stale !== undefined) rm(stale);
     },
     discard(): void {
       rm(partial);
@@ -115,6 +119,16 @@ function moveAside(dest: string): string | undefined {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
+  }
+}
+
+/** Return what was moved aside to its place. When something has taken the place meanwhile, it stays aside under its
+ *  partial's name, for the sweep. */
+function putBack(aside: string, dest: string): void {
+  try {
+    fs.renameSync(aside, dest);
+  } catch {
+    /* the place is taken: left for the sweep */
   }
 }
 
