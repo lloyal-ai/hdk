@@ -8,11 +8,12 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { Stopped, resolveModel, sweepAbandonedPartials, slotOf } from '../src/models';
+import { stage } from '../src/partials';
 
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(dir => rmSync(dir, { recursive: true, force: true })));
@@ -278,6 +279,45 @@ describe('a model that is several files', () => {
     await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'occupied' }, format: 'bundle' }))
       .rejects.toThrow(/something the resolver did not write is there/);
     expect(readFileSync(join(root, 'models', 'transcription', 'occupied', 'notes.txt'), 'utf8')).toBe('mine');
+  });
+
+  it('replaces a stale directory whose files cannot be removed, rather than answering with the old model', async () => {
+    const root = project();
+    const models = join(root, 'models', 'transcription');
+    bundle(root, 'locked', whisperFiles('first'));
+    const dir = join(models, 'locked');
+    await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'locked' }, format: 'bundle' });
+    // A directory whose files cannot be removed one by one, as when it is read-only.
+    chmodSync(dir, 0o555);
+    bundle(root, 'locked', whisperFiles('second'));
+    try {
+      expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'locked' }, format: 'bundle' })).toBe(dir);
+      expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('second');
+      // What could not be removed is left under a partial's name, for the sweep to collect once this writer is gone.
+      const left = readdirSync(models).filter(name => !['locked', 'locked.tar.gz'].includes(name));
+      expect(left.every(name => /^locked\.\d+\.[0-9a-f]+\.partial$/.test(name))).toBe(true);
+    } finally {
+      for (const name of readdirSync(models)) chmodSync(join(models, name), 0o755);
+    }
+  });
+
+  it('leaves a stale directory whole, and says so, when it cannot be moved aside for its replacement', () => {
+    const root = project();
+    const models = join(root, 'models', 'transcription');
+    const dir = join(models, 'stale');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'tokens.txt'), 'old');
+    const staging = stage(dir);
+    mkdirSync(staging.partial);
+    writeFileSync(join(staging.partial, 'tokens.txt'), 'new');
+    // Nothing in the directory that holds them can be renamed or removed now.
+    chmodSync(models, 0o555);
+    try {
+      expect(() => staging.publish({ replace: true })).toThrow();
+      expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('old');
+    } finally {
+      chmodSync(models, 0o755);
+    }
   });
 
   it('sweeps a partial directory whose process is gone, as it does for a download', async () => {

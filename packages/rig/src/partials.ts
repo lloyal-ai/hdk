@@ -55,7 +55,9 @@ export interface Staging {
    *
    * By default an existing destination wins: a concurrent writer may already have published a verified copy, and the
    * download's answer is that copy rather than an error. `replace` is for a destination known to be stale — a
-   * materialised directory whose archive changed — where keeping the old bytes would be the bug.
+   * materialised directory whose archive changed — where keeping the old bytes would be the bug. The stale one is
+   * moved aside whole, under a partial's name, before the new one takes its place, and removed after; one that cannot
+   * be moved is left where it was and the publish throws.
    */
   publish(opts?: { replace?: boolean }): void;
   /** Remove it: a failed attempt, or a stop. */
@@ -72,12 +74,13 @@ export interface Staging {
  */
 export function stage(dest: string, signal?: AbortSignal): Staging {
   sweepAbandonedPartials(dest);
-  const partial = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.partial`;
+  const partial = partialOf(dest);
   return {
     partial,
     publish(opts: { replace?: boolean } = {}): void {
       if (signal?.aborted) throw stopped(signal);
-      if (opts.replace === true) rm(dest);
+      // Moved, not removed in place: a removal that fails part-way would leave neither the old one nor the new.
+      const stale = opts.replace === true ? moveAside(dest) : undefined;
       // Windows `rename` fails when the destination exists, and a concurrent writer may have published a verified
       // copy there, so a destination that appeared is kept rather than reported as an error.
       try {
@@ -85,12 +88,34 @@ export function stage(dest: string, signal?: AbortSignal): Staging {
       } catch (err) {
         if (!fs.existsSync(dest)) throw err;
         rm(partial);
+      } finally {
+        // Named as a partial of this writer, so what cannot be removed now is swept once this writer is gone.
+        if (stale !== undefined) rm(stale);
       }
     },
     discard(): void {
       rm(partial);
     },
   };
+}
+
+/** The name a write beside `dest` goes by while it is not finished: the process writing it, so the sweep can tell
+ *  whose it is, and a random part, so two writes in one process never share one. */
+function partialOf(dest: string): string {
+  return `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.partial`;
+}
+
+/** Move a destination out of the way whole, under a partial's name; nothing when there is none. A move that fails
+ *  throws, and the destination is where it was. */
+function moveAside(dest: string): string | undefined {
+  const aside = partialOf(dest);
+  try {
+    fs.renameSync(dest, aside);
+    return aside;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
 }
 
 /** Remove a partial, file or directory, without caring which it turned out to be. */
