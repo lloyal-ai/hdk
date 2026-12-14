@@ -99,11 +99,12 @@ function assertSafeSegment(kind: 'role' | 'id', value: string): void {
   }
 }
 
-/** The archive an id is: what its catalog entry says, or — for an id this catalog does not know — the format
- *  the caller's runtime opens. The ONE owner of that fallback, so a caller that knows the runtime and one that
- *  does not still agree about where the id lives. */
+/** The archive an id is: what its catalog entry says, GGUF when the entry names none, or — for an id this catalog
+ *  does not know — the format the caller's runtime opens. The ONE owner of that fallback, so a caller that knows
+ *  the runtime and one that does not still agree about where the id lives. */
 export function formatOf(role: ModelRole, id: string, preferred: ArchiveFormat = 'gguf'): ArchiveFormat {
-  return catalogEntry(role, id)?.format ?? preferred;
+  const entry = catalogEntry(role, id);
+  return entry === undefined ? preferred : entry.format ?? 'gguf';
 }
 
 /** Where a catalog id lives once fetched — ONE derivation of the slot, so a caller asking "is this here?" and the

@@ -11,7 +11,7 @@ vi.mock('../src/models', async original => ({
   isModelPresent: (_root: string, role: string, id: string) => present.has(`${role}/${id}`),
 }));
 const { install, planInstall } = await import('../src/install');
-const { configuredServices, resolveServices, trunkOptions } = await import('../src/provision');
+const { configuredServices, refusalOf, resolveServices, trunkOptions } = await import('../src/provision');
 const decoder = 'qwen3-asr-0.6b-q8';
 const projector = 'qwen3-asr-0.6b-mmproj-q8';
 const family = (transcription: object = { id: decoder }): ModelFamily =>
@@ -48,6 +48,11 @@ describe('transcription provisioning', () => {
     expect(planInstall(explicit).slice(2).map(s => s.spec)).toEqual([{ path: '/asr.gguf' }, { path: '/audio.gguf' }]);
     expect(() => planInstall(family({ id: decoder, path: '/asr.gguf' }))).toThrow(/transcription.projector/);
     expect(() => planInstall(family({ id: decoder, projector: { id: 'qwen3.5-4b-mmproj' } }))).toThrow(/projector|compatible/i);
+  });
+
+  it('refuses at plan time a GGUF catalog id under a runtime that opens another archive', () => {
+    expect(refusalOf('transcription', family({ id: decoder, runner: 'cactus' }))).toMatch(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens \.cact/s);
+    expect(refusalOf('transcription', family({ id: decoder, runner: 'sherpa' }))).toMatch(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens bundle/s);
   });
 
   it('refuses an incomplete pair before any acquisition, including the reasoning model', async () => {

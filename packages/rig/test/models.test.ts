@@ -203,6 +203,19 @@ describe('the archive format: one table decides the slot, the scan and the check
       .rejects.toThrow(/whistle.*is a \.cact archive.*opens GGUF/s);
   });
 
+  it('a catalog entry that names no format is GGUF whichever runtime asks: refused, before fetching, by one that opens another', async () => {
+    // Only an id the catalog does not know takes the format of the runtime that asks for it.
+    expect(slotOf('transcription', 'qwen3-asr-0.6b-q8', 'cact')).toBe('models/transcription/qwen3-asr-0.6b-q8.gguf');
+    expect(slotOf('transcription', 'not-in-the-catalog', 'cact')).toBe('models/transcription/not-in-the-catalog.cact');
+    let fetched = 0;
+    const fetchImpl = (async () => { fetched++; throw new Error('nothing is fetched for a refused id'); }) as unknown as typeof fetch;
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'qwen3-asr-0.6b-q8' }, format: 'cact', fetchImpl }))
+      .rejects.toThrow(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens \.cact/s);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'qwen3-asr-0.6b-q8' }, format: 'bundle', fetchImpl }))
+      .rejects.toThrow(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens bundle/s);
+    expect(fetched).toBe(0);
+  });
+
   it('the catalog carries Whistle as a `.cact` whose digest and size are pinned', () => {
     const entry = MODEL_CATALOG.find((e) => e.id === 'whistle');
     expect(entry?.format).toBe('cact');
