@@ -144,10 +144,9 @@ export async function openBundle(slot: string, dir: string, opts: OpenOpts): Pro
     writeFileSync(join(staging.partial, MARKER_FILE), `${marker}\n`);
     const now = standing(dir, marker);
     if (now === 'foreign') throw notWritten(dir, slot);
-    // A writer of the same archive finished first, and its copy is the answer; a directory of an older archive is
-    // stale by definition, and replaced.
-    if (now === 'current') staging.discard();
-    else staging.publish({ replace: now === 'stale' });
+    // A directory of an older archive is stale by definition, and replaced. One that a writer of the same archive
+    // published first wins, as a download's does, and the publish discards ours: every way out passes the stop check.
+    staging.publish({ replace: now === 'stale' });
   } catch (err) {
     staging.discard();
     throw err;

@@ -415,6 +415,33 @@ describe('a model that is several files', () => {
     expect(readdirSync(join(root, 'models', 'transcription')).sort()).toEqual(['raced', 'raced.tar.gz']);
   });
 
+  it.skipIf(process.platform === 'win32')('stops when its caller says so as the unpack completes, even when a writer of the same archive finished first', async () => {
+    const root = project();
+    const models = join(root, 'models', 'transcription');
+    const { slot, send } = arriving(root, 'late', whisperFiles('ours'));
+    const dir = slot.replace(/\.tar\.gz$/, '');
+    const marker = `${slot}:${statSync(slot).size}:${Math.round(statSync(slot).mtimeMs)}`;
+    // A stop that arrives the moment this writer's unpack is complete, its marker written: nothing inside the unpack
+    // can see it, only what the open does next.
+    const unpacked = (): boolean =>
+      readdirSync(models).some(name => name.endsWith('.partial') && existsSync(join(models, name, '.lloyal-rig-unpacked')));
+    const signal = {
+      get aborted() { return unpacked(); },
+      throwIfAborted() { if (unpacked()) throw new Stopped(); },
+      addEventListener() {}, removeEventListener() {},
+    } as unknown as AbortSignal;
+    const opened = resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'late' }, format: 'bundle', signal });
+    await waitingOnTheArchive();
+    mkdirSync(dir);
+    writeFileSync(join(dir, '.lloyal-rig-unpacked'), `${marker}\n`);
+    writeFileSync(join(dir, 'tokens.txt'), 'theirs');
+    await send();
+
+    await expect(opened).rejects.toBeInstanceOf(Stopped);
+    expect(readFileSync(join(dir, 'tokens.txt'), 'utf8')).toBe('theirs');
+    expect(readdirSync(models).sort()).toEqual(['late', 'late.tar.gz']);
+  });
+
   it('sweeps a partial whose process is gone on a resolve that finds the bundle already unpacked, as it does for a download', async () => {
     const root = project();
     bundle(root, 'cached', whisperFiles());
