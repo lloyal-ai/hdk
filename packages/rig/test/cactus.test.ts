@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { run, sleep, spawn } from 'effection';
 import { createCactusTranscriber } from '../src/providers/cactus-transcription';
 import { CactusError } from '../src/providers/cactus/types';
@@ -41,6 +41,12 @@ describe.skipIf(process.platform === 'win32')('the engine as a child process', (
     } catch (e) {
       expect((e as CactusError).code).toBe('no-binary');
     }
+  });
+
+  it('gives back the engine it checked: a relative path is made absolute, so the file checked is the file run', () => {
+    // A bare or relative name would be looked up on PATH when spawned, not where it was checked.
+    const bin = fake('exit 0');
+    expect(resolveCactus({ LLOYAL_CACTUS_BIN: relative(process.cwd(), bin) })).toEqual({ bin });
   });
 
   it('refuses a folder, or a file it may not run, as the engine: before anything is downloaded for it', () => {
