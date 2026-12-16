@@ -132,6 +132,9 @@ function readPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission>): PcmW
   return { meta: { format: 'pcm', channels, sampleRate, bitsPerSample, frames, durationSeconds, silent }, samples };
 }
 
+/** A PCM WAV header's bytes, ahead of its samples. */
+export const WAV_HEADER_BYTES = 44;
+
 /** Inspect integer PCM framing before storage or native allocation; no decoding or resampling occurs here. */
 export function inspectPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission> = {}): AudioMeta {
   return readPcmWav(bytes, overrides).meta;

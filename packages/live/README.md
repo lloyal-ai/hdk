@@ -17,6 +17,8 @@ npm i @lloyal-labs/live
 - **Several voices.** The harness speaks as any participant it names, each on a track of its own. One participant's utterances come in the order they were asked for; two participants can talk at once.
 - **Words typed on the call.** What the person types is heard on their track as if they had said it, with whatever they attached that the host admits. A root the host does not admit is named in `refused`, so nothing downstream is handed content it cannot read.
 - **One clock.** Every track says when it started on the engine's clock, and everything on it says where it sits in samples, so what was said and what was heard line up.
+- **Keep a call.** `retain: 'asked'` keeps a stream whose view asks, `retain: 'always'` keeps every stream. Each track is stored as a WAV in the run's content store when the stream closes, and `live:closed` names the kept tracks.
+- **One record.** The stream's messages, utterances, hushes and listening edges are recorded in the session trace under the stream's own scope.
 
 ## What a harness needs
 
@@ -86,7 +88,7 @@ import { useLiveCommands } from '@lloyal-labs/live';
 import type { LiveCommandsOptions, LiveStream, LiveFact, Listener } from '@lloyal-labs/live';
 ```
 
-- **`useLiveCommands(options)`**: the live command group. Options: `wire`, `join`, `listeners`, `models` (what the view calls each bound model), and the transcription policy (`bias`, `transcript`).
+- **`useLiveCommands(options)`**: the live command group. Options: `wire`, `join`, `listeners`, `models` (what the view calls each bound model), `retain` (`asked` or `always`), and the transcription policy (`bias`, `transcript`).
 - **`LiveStream`**: one open stream, as the harness holds it. `address`; `tracks`, each with whose it is, its rate and when it started; `facts`, its record; `speak(text, { participant, voice, pauseAfterMs })`, which answers what was said and where once it is said; `hush(participant)`; `close(reason)`.
 - **`LiveFact`**: what goes on the record. A track joining (`track`) and ending (`end`); what is being said (`hearing`) and what was said (`heard`); what the harness said (`spoken`); a voice hushed (`hushed`); how far the view has played a track of the harness's (`played`).
 - **`Listener`**: something else that hears. Each listener a harness passes hears every track the view sends at its rate, from its first sample, beside the transcriber.

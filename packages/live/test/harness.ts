@@ -9,7 +9,8 @@ import { ensure, resource, run, sleep } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
-import { Attachments } from '@lloyal-labs/lloyal-agents';
+import { Attachments, Trace } from '@lloyal-labs/lloyal-agents';
+import type { TraceEvent, TraceId, TraceWriter } from '@lloyal-labs/lloyal-agents';
 import type { AttachmentStore } from '@lloyal-labs/media';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup, Speech, SpeechEdge, Transcriber, Trunk, TurnDetector } from '@lloyal-labs/rig';
@@ -18,6 +19,18 @@ import type { LiveCommandsOptions } from '../src/commands';
 import type { LiveFact } from '../src/stream';
 
 export type Plan = readonly number[] | 'endless' | Error;
+
+/** A trace writer that keeps every event for a scenario's assertions. */
+export class CapturingTrace implements TraceWriter {
+  events: TraceEvent[] = [];
+  private next = 1;
+  nextId(): TraceId { return this.next++; }
+  write(event: TraceEvent): void { this.events.push(event); }
+  flush(): void {}
+  ofType<T extends TraceEvent['type']>(type: T): Extract<TraceEvent, { type: T }>[] {
+    return this.events.filter((event): event is Extract<TraceEvent, { type: T }> => event.type === type);
+  }
+}
 
 /** A speech service that makes the chunks a text is scripted to, one per turn of the event loop, and records when
  *  it is handed an utterance, in which voice when it is given one, and when it has let go of it. Letting go takes a
@@ -83,7 +96,7 @@ export interface Session {
   /** The shell handing the engine a channel for an address. */
   hand(stream: string): ReturnType<typeof channelToView>;
   /** Open a stream and answer its address. */
-  open(requestId?: string): Operation<string>;
+  open(requestId?: string, retain?: boolean): Operation<string>;
   /** Wait until the timeline shows something. */
   until(seen: (shown: string[]) => boolean): Operation<void>;
 }
@@ -114,6 +127,8 @@ export async function session(
     attachments?: AttachmentStore;
     /** What the harness passes the live group beyond its wire. */
     options?: Omit<LiveCommandsOptions, 'wire'>;
+    /** A trace writer to install for the session. */
+    trace?: TraceWriter;
   },
   body: (s: Session) => Operation<void>,
 ): Promise<string[]> {
@@ -131,6 +146,7 @@ export async function session(
     // The boot says where this session's stream channels arrive; a placement that can carry none says nothing.
     if (setup.shell !== false) yield* LiveChannelsCtx.set(channels);
     if (setup.attachments) yield* Attachments.set(setup.attachments);
+    if (setup.trace) yield* Trace.set(setup.trace);
     const group = yield* useLiveCommands({
       wire: { *send(event) { timeline.push(event); } },
       ...setup.options,
@@ -152,8 +168,8 @@ export async function session(
         listener?.(stream, view.channel);
         return view;
       },
-      *open(requestId = 'open-1') {
-        yield* group.handlers['live:open']!({ type: 'live:open', requestId });
+      *open(requestId = 'open-1', retain?: boolean) {
+        yield* group.handlers['live:open']!({ type: 'live:open', requestId, ...(retain ? { retain } : {}) });
         const answer = (): { stream: string } | undefined => timeline.find((e): e is { type: 'live:opened'; requestId: string; stream: string } =>
           typeof e === 'object' && e !== null && (e as { type?: unknown }).type === 'live:opened' && (e as { requestId?: unknown }).requestId === requestId);
         // The stream says its own address once it has begun, which is after the command was handled.

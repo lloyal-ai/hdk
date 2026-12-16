@@ -120,7 +120,7 @@ export const NSeqMax = createContext<number>('lloyal.nSeqMax');
  *
  * @category Agents
  */
-export const TraceParent = createContext<TraceId>('lloyal.traceParent');
+export const TraceParent = createContext<TraceId | null>('lloyal.traceParent', null);
 
 /**
  * Effection context holding the calling agent during DISPATCH

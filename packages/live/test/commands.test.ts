@@ -265,9 +265,9 @@ describe('a stream ending', () => {
     expect(lines.slice(-3).sort()).toEqual([
       'engine lets go of "long"',
       'the engine closes the channel',
-      `{"type":"live:closed","stream":"${stream}"}`,
+      `{"type":"live:closed","stream":"${stream}","retained":[]}`,
     ].sort());
-    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${stream}"}`);
+    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${stream}","retained":[]}`);
   });
 
   it('when the view goes away: what was being spoken is let go and the stream is said to be closed', async () => {
@@ -281,7 +281,7 @@ describe('a stream ending', () => {
       yield* s.until(has('"live:closed"'));
     });
     expect(lines.indexOf('engine lets go of "long"')).toBeGreaterThan(-1);
-    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${stream}"}`);
+    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${stream}","retained":[]}`);
   });
 
   it('before its channel ever arrived: it closes, and a channel that arrives afterwards is closed', async () => {

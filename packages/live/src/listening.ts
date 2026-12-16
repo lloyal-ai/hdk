@@ -31,6 +31,7 @@ import { all, createChannel, each, spawn } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { LiveHeard, LiveHearing } from '@lloyal-labs/binding';
 import type { SpeechEdge, Transcriber, TranscriptionPolicy, TurnDetector } from '@lloyal-labs/rig';
+import { currentTrace } from './trace';
 
 /** Something that listens to a track. */
 export interface Listener {
@@ -164,6 +165,7 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
   return {
     sampleRate,
     *listen(track, sound, found) {
+      const trace = yield* currentTrace();
       const live = yield* transcriber.listen(bias?.());
       /** How much of the track has been heard, and where speech has started and stopped since the reader last looked. */
       let heard = 0;
@@ -180,17 +182,23 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
         let pieces = 0;
         const fresh = (): string => `${track}-${pieces += 1}`;
         /** What a stretch of the track says, in the harness's own spelling, or nothing where there are no words in it. */
-        function* reading(startSample: number, endSample: number): Operation<Said | undefined> {
+        function* reading(piece: string, startSample: number, endSample: number, forKind: 'hearing' | 'stop'): Operation<Said | undefined> {
+          const began = performance.now();
           const read = yield* live.read(startSample, endSample);
           const { text, language } = transcript ? yield* transcript(read) : read;
-          return text.trim() === '' ? undefined : { text: text.trim(), ...(language ? { language } : {}) };
+          const words = text.trim();
+          trace.write({ type: 'stream:reading', track, piece, for: forKind, startSample, endSample, text: words, ms: performance.now() - began });
+          return words === '' ? undefined : { text: words, ...(language ? { language } : {}) };
         }
         /** How likely the turn that began at `startSample` and has just stopped is to have ended, where a turn
          *  detector is bound. It is handed the turn so far, from a little before its first word to the quiet it
          *  has fallen into, as much of its end as it hears, from the sound the transcriber holds. */
-        function* weighed(startSample: number): Operation<Pick<Stop, 'ended'>> {
+        function* weighed(piece: string, startSample: number, sample: number): Operation<Pick<Stop, 'ended'>> {
           if (!turns) return {};
-          return { ended: yield* turns.ended(live.sound(Math.max(startSample - heardBefore, heard - turns.window, 0), heard)) };
+          const began = performance.now();
+          const ended = yield* turns.ended(live.sound(Math.max(startSample - heardBefore, heard - turns.window, 0), heard));
+          trace.write({ type: 'stream:weighed', track, piece, sample, ended, ms: performance.now() - began });
+          return { ended };
         }
         /** Take a step: what is being said moves on, and what the step asks for is done. Nothing is said of a
          *  stretch with no words in it. */
@@ -198,7 +206,7 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
           piece = next;
           if (hearing) {
             const { endSample, piece: { id, startSample } } = hearing;
-            const said = yield* reading(startSample, endSample);
+            const said = yield* reading(id, startSample, endSample, 'hearing');
             if (said) yield* found({ type: 'hearing', id, track, startSample, endSample, ...said });
           }
           if (over?.stop?.said) {
@@ -207,8 +215,8 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
           }
           if (stopped && piece?.stop) {
             // Read and weighed together, where it stopped: both are known before the quiet has lasted.
-            const { startSample, stop: { at } } = piece;
-            const [said, weight] = yield* all([reading(startSample, at), weighed(startSample)]);
+            const { id, startSample, stop: { at } } = piece;
+            const [said, weight] = yield* all([reading(id, startSample, at, 'stop'), weighed(id, startSample, at)]);
             piece = { ...piece, stop: { at, ...(said ? { said } : {}), ...weight } };
           }
         }
@@ -224,7 +232,10 @@ export function transcriptionListener(transcriber: NonNullable<Transcriber['live
       });
 
       for (const samples of yield* each(sound)) {
-        edges.push(...live.hear(samples));
+        for (const edge of live.hear(samples)) {
+          trace.write({ type: 'stream:speech', track, edge: edge.speaking ? 'started' : 'stopped', sample: edge.speaking ? edge.startSample : edge.endSample });
+          edges.push(edge);
+        }
         heard += samples.length;
         yield* more.send();
         yield* each.next();

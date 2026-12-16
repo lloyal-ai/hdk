@@ -80,12 +80,22 @@ export type LiveCapabilities =
       transcription?: { model: string; sampleRate: number; bias: BiasMechanism };
     };
 
+/** One track kept when a retained stream closed, as it passed: a view's track as the engine received it, a voice's
+ *  as the engine sent it. `root` is the recording in the content store. */
+export interface LiveRetainedTrack {
+  track: string;
+  participant: string;
+  sampleRate: number;
+  samples: number;
+  root: Attachment;
+}
+
 export type LiveEvent =
   | { type: 'live:capabilities'; capabilities: LiveCapabilities }
   | { type: 'live:opened'; requestId: string; stream: string }
-  /** `root` is the retained stream, when it was retained. Why it closed, where someone gave a reason, is said on the
-   *  stream itself. */
-  | { type: 'live:closed'; stream: string; root?: Attachment }
+  /** `retained` lists each track kept when the stream closed, empty when none was. Why it closed, where someone gave
+   *  a reason, is said on the stream itself. */
+  | { type: 'live:closed'; stream: string; retained: readonly LiveRetainedTrack[] }
   | { type: 'live:error'; requestId: string; message: string };
 
 /** A track announced on a stream, by whichever end it belongs to: whose it is and its rate, said before its first
@@ -154,7 +164,6 @@ const isPause = (value: unknown): boolean =>
 const isName = (value: unknown): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 /** A count of samples: a rate, or a position on a track. */
 const isCount = (value: unknown, least: number): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value >= least;
-
 /** Values a view hands over as roots in the content store: each one media's own reader accepts as a root. */
 const isRoots = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((root) => asAttachment(root) !== null);
 /** Whether a write says something: words, or something handed over. */

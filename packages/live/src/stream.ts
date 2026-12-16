@@ -32,6 +32,9 @@ import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { reason } from './reason';
+import { liveMessageForTrace, sendStreamEvent } from './trace';
+import type { StreamTrace } from './trace';
+import type { StreamRecording } from './recording';
 
 /** The participant a harness speaks as when it names none: its own voice, on a track of the same name. */
 const AGENT = 'agent';
@@ -122,14 +125,14 @@ interface Utterance {
   readonly whenCancelled: Operation<void>;
   /** Its ending, for whoever asked and waits for it. */
   readonly whenEnded: Operation<Ending>;
-  cancel(): void;
+  cancel(by: 'view' | 'hush' | 'asker'): void;
   end(ending: Ending): void;
 }
 
 /** What is asked to be spoken, by the view or the harness. */
 type Asked = Pick<Utterance, 'requestId' | 'text' | 'participant' | 'voice'> & { readonly pauseAfterMs?: number };
 
-function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: Asked): Utterance {
+function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: Asked, trace: StreamTrace): Utterance {
   const cancelling = withResolvers<void>();
   const ending = withResolvers<Ending>();
   let cancelled = false;
@@ -142,8 +145,10 @@ function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: 
     get cancelled() { return cancelled; },
     whenCancelled: cancelling.operation,
     whenEnded: ending.operation,
-    cancel() {
+    cancel(by) {
+      if (cancelled) return;
       cancelled = true;
+      trace.write({ type: 'stream:utterance', requestId, participant, step: 'cancelAsked', by });
       cancelling.resolve();
     },
     end: ending.resolve,
@@ -152,10 +157,17 @@ function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: 
 
 /** Speak each utterance of one participant in the order it was asked for, on one count of its track's samples.
  *  What is spoken goes on the stream's record. */
-function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, report: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void): Operation<void> {
+function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, never>, say: (event: LiveStreamEvent) => void, report: (fact: Spoken) => Operation<void>, ended: (utterance: Utterance) => void, trace: StreamTrace): Operation<void> {
   let position = 0;
+  let current: Utterance | undefined;
+  let firstAudioSent = false;
   const sound = (pcm: Float32Array): void => {
-    say({ type: 'audio', track, startSample: position, pcm });
+    const startSample = position;
+    say({ type: 'audio', track, startSample, pcm });
+    if (!firstAudioSent && current) {
+      trace.write({ type: 'stream:utterance', requestId: current.requestId, participant: current.participant, step: 'firstAudioSent', startSample });
+      firstAudioSent = true;
+    }
     position += pcm.length;
   };
   function* voiced({ text, voice }: Utterance): Operation<void> {
@@ -173,6 +185,8 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
     const { value: utterance } = yield* asked.next();
     const { requestId, text } = utterance;
     const startSample = position;
+    current = utterance;
+    firstAudioSent = false;
     try {
       // The race ends a cancelled utterance only once the speech service has let go of it.
       if (!utterance.cancelled) yield* race([utterance.whenCancelled, voiced(utterance)]);
@@ -180,14 +194,17 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
       if (utterance.cancelled) {
         say({ type: 'cancelled', requestId });
         utterance.end({ cancelled: true });
+        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'cancelled' });
       } else {
         const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
         yield* report(spoken);
         utterance.end({ spoken });
+        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'spoken' });
       }
     } catch (error) {
       say({ type: 'error', requestId, message: reason(error) });
       utterance.end({ failed: error });
+      trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'failed' });
     } finally {
       ended(utterance);
     }
@@ -219,8 +236,13 @@ export function* serveStream(
   { channel, inbox }: StreamChannel,
   { speaking, listeners, join }: StreamServing,
   about: Pick<LiveStream, 'address' | 'retained' | 'close'>,
+  trace: StreamTrace,
+  recording: StreamRecording,
 ): Operation<void> {
-  const say = (event: LiveStreamEvent): void => channel.send(event);
+  const say = (event: LiveStreamEvent): void => {
+    sendStreamEvent(channel, trace, event);
+    if (event.type === 'audio') recording.append(event.track, event.pcm);
+  };
   const asked = createQueue<Utterance, never>();
   /** Every utterance asked for whose ending has not been said. */
   const unended = new Map<string, Utterance>();
@@ -233,7 +255,10 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   /** A track is on the stream from when it is announced. */
-  const announced = (track: LiveTrack): void => { tracks.set(track.track, { ...track, startedAt: Date.now() }); };
+  const announced = (track: LiveTrack): void => {
+    tracks.set(track.track, { ...track, startedAt: Date.now() });
+    recording.announce(track);
+  };
 
   /** What the engine has to say of the stream is said to the view and goes on the record, so the two say one thing:
    *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
@@ -261,9 +286,10 @@ export function* serveStream(
   /** Ask for something to be spoken, in its participant's turn. The name is the app's from this request on. */
   const ask = (speak: Asked): Utterance => {
     claimed.add(speak.participant);
-    const utterance = utteranceOf(speak);
+    const utterance = utteranceOf(speak, trace);
     unended.set(speak.requestId, utterance);
     asked.add(utterance);
+    trace.write({ type: 'stream:utterance', requestId: speak.requestId, participant: speak.participant, step: 'asked', text: speak.text });
     return utterance;
   };
 
@@ -277,7 +303,7 @@ export function* serveStream(
       const track: LiveTrack = { type: 'track', track: participant, participant, sampleRate: speech.sampleRate };
       announced(track);
       yield* report(track);
-      yield* spawn(() => speakInTurn(speech, participant, turn, say, report, (ended) => unended.delete(ended.requestId)));
+      yield* spawn(() => speakInTurn(speech, participant, turn, say, report, (ended) => unended.delete(ended.requestId), trace));
       return turn;
     }
     for (;;) {
@@ -301,7 +327,7 @@ export function* serveStream(
       ask({ requestId, text, participant, pauseAfterMs });
     },
     *cancel({ requestId }) {
-      unended.get(requestId)?.cancel();
+      unended.get(requestId)?.cancel('view');
     },
     *track({ track, participant, sampleRate }) {
       const owner = ownerOf(track);
@@ -364,13 +390,16 @@ export function* serveStream(
       // track's sound is sent on in order with none missing.
       if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);
       heard.samples += pcm.length;
+      recording.append(track, pcm);
       yield* heard.sound.send(pcm);
     },
   };
   /** Act on what the view sends, until its end of the channel goes. */
   function* fromView(): Operation<void> {
     for (const message of yield* each(inbox)) {
-      if (isLiveStreamCommand(message)) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
+      const valid = isLiveStreamCommand(message);
+      trace.write({ type: 'stream:received', message: liveMessageForTrace(message), valid });
+      if (valid) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
       yield* each.next();
     }
   }
@@ -386,7 +415,7 @@ export function* serveStream(
         ending = yield* utterance.whenEnded;
       } finally {
         // Whoever asked has gone before it ended: nobody is left to say it to.
-        if (!ending) utterance.cancel();
+        if (!ending) utterance.cancel('asker');
       }
       if ('spoken' in ending) return ending.spoken;
       throw 'failed' in ending ? ending.failed : new Error('What was being said was stopped.');
@@ -394,9 +423,11 @@ export function* serveStream(
     *hush(participant = AGENT) {
       if (!appSpokeOn(participant)) return;
       const saying = [...unended.values()].filter((utterance) => utterance.participant === participant);
-      for (const utterance of saying) utterance.cancel();
+      trace.write({ type: 'stream:hush', participant, step: 'asked', utterances: saying.length });
+      for (const utterance of saying) utterance.cancel('hush');
       for (const utterance of saying) yield* utterance.whenEnded;
       yield* report({ type: 'hushed', track: participant });
+      trace.write({ type: 'stream:hush', participant, step: 'done' });
     },
   };
 

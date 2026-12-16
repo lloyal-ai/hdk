@@ -34,6 +34,8 @@ export { createToolkit } from './toolkit';
 export { initAgents } from './init';
 export { withSpine } from './spine';
 export { NullTraceWriter, JsonlTraceWriter } from './trace-writer';
+export { writeTrace } from './emit';
+export type { TraceBody } from './emit';
 // The content vocabulary is NOT re-exported. It lives in `@lloyal-labs/media`
 // and eighteen symbols of it used to surface here, in the package whose job is
 // orchestration — `agents` NAMES attachments, it does not define them. What it

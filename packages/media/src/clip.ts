@@ -115,8 +115,7 @@ export interface SoundtrackWindow { bytes: Uint8Array; startMs: number; endMs: n
 
 /** The highest rate a window is written at, unless the host's admission takes less; higher sources are decimated. */
 const MAX_WINDOW_RATE = 48_000;
-/** A PCM WAV header's bytes, ahead of its samples. */
-const WAV_HEADER_BYTES = 44;
+import { WAV_HEADER_BYTES } from './audio';
 /** How far past its nominal length the cutter may end a window: a fifth, its search slack. */
 const CUT_SLACK = 1 / 5;
 

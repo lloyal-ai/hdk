@@ -423,7 +423,7 @@ describe('a stream, as the harness holds it', () => {
     const said = lines.indexOf('{"type":"closed","message":"The call was ended."}');
     expect(said).toBeGreaterThan(-1);
     expect(lines.indexOf('the engine closes the channel')).toBeGreaterThan(said);
-    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${address}"}`);
+    expect(lines.at(-1)).toBe(`{"type":"live:closed","stream":"${address}","retained":[]}`);
   });
 
   it('ends when the harness closes it, saying why, and when what the harness was doing on it fails', async () => {

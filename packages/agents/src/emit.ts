@@ -3,7 +3,7 @@ import type { ParseChatOutputResult } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import type { AgentEvent } from './types';
-import type { TraceEvent } from './trace-types';
+import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
 import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
 import type { AgentTurnRecord } from './replay';
@@ -358,14 +358,19 @@ export class Emitter {
   }
 
   private write(body: TraceBody): void {
-    const { traceId, ts, parentTraceId, ...rest } = body;
-    this.tw.write({
-      traceId: traceId ?? this.tw.nextId(),
-      parentTraceId: parentTraceId === undefined ? this.scopeId : parentTraceId,
-      ts: ts ?? performance.now(),
-      ...rest,
-    } as TraceEvent);
+    writeTrace(this.tw, this.scopeId, body);
   }
 
   nextId(): number { return this.tw.nextId(); }
+}
+
+/** Write one trace event, stamping the writer's envelope; the one place the envelope is built. */
+export function writeTrace(writer: TraceWriter, parentTraceId: TraceId | null, body: TraceBody): void {
+  const { traceId, ts, parentTraceId: explicit, ...rest } = body;
+  writer.write({
+    traceId: traceId ?? writer.nextId(),
+    parentTraceId: explicit === undefined ? parentTraceId : explicit,
+    ts: ts ?? performance.now(),
+    ...rest,
+  } as TraceEvent);
 }

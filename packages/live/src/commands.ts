@@ -12,10 +12,10 @@
  * @category Live
  */
 import { randomUUID } from 'node:crypto';
-import { ensure, race, resource, useScope, withResolvers } from 'effection';
+import { ensure, race, resource, scoped, useScope, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import { isRequestId, liveAddress } from '@lloyal-labs/binding';
-import type { LiveCapabilities, LiveCommand, LiveEvent, LiveStreamEvent } from '@lloyal-labs/binding';
+import type { LiveCapabilities, LiveCommand, LiveEvent, LiveRetainedTrack, LiveStreamEvent } from '@lloyal-labs/binding';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
 import type { CommandGroup } from '@lloyal-labs/rig';
 import type { TranscriptionPolicy } from '@lloyal-labs/rig';
@@ -23,11 +23,16 @@ import { reason } from './reason';
 import { transcriptionListener } from './listening';
 import type { Listener } from './listening';
 import { heardFrom, serveStream } from './stream';
+import { currentTrace, openStreamTrace, sendStreamEvent } from './trace';
+import { StreamRecording } from './recording';
+import type { RetentionResult } from './recording';
 import type { LiveStream, StreamChannel, StreamServing, StreamSpeech } from './stream';
 
 /** What is heard on a stream is transcribed under the harness's transcription policy. */
 export interface LiveCommandsOptions extends TranscriptionPolicy {
   wire: { send(event: LiveEvent): Operation<void> };
+  /** Whether streams are kept: `asked` keeps one whose view asked, `always` keeps every stream, absent keeps none. */
+  retain?: 'asked' | 'always';
   /** What each bound model is called where a view names it. */
   models?: { speech?: string; transcription?: string };
   /** Listeners of the harness's own, beside the transcriber: each hears every track a view sends at its rate. */
@@ -47,9 +52,15 @@ interface Carried {
   offered?: Offered;
 }
 
-/** What a view may ask for beyond what the harness does by itself: a stream kept when it closes, an utterance
- *  spoken in a voice the view brings. */
-const ADMITS = { retain: false, voice: false } as const;
+/** What a view may ask for beyond what the harness does by itself: an utterance spoken in a voice the view brings. */
+const ADMITS = { voice: false } as const;
+
+/** One rule for a retain mode and a view's request: what it advertises, whether it refuses the request, whether it keeps. */
+function retentionOf(mode: 'asked' | 'always' | undefined, asked: boolean): { advertise: boolean; refuse: boolean; keep: boolean } {
+  if (mode === undefined) return { advertise: false, refuse: asked, keep: false };
+  if (mode === 'always') return { advertise: true, refuse: false, keep: true };
+  return { advertise: true, refuse: false, keep: asked };
+}
 
 /** A stream that has been opened: the channel handed over for it, and how it is told to close. */
 interface Opened {
@@ -60,7 +71,7 @@ interface Opened {
 }
 
 /** The commands that describe, open and close a live stream. */
-export function useLiveCommands({ wire, models = {}, listeners = [], join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
+export function useLiveCommands({ wire, retain, models = {}, listeners = [], join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
     const { speech, transcription, 'transcription-turn-detection': turns } = (yield* Services.get()) ?? {};
@@ -84,7 +95,7 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
     // carried on it.
     const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0) ? { speaking, listeners: hearing, join } : undefined;
     const capabilities: LiveCapabilities = serving
-      ? Object.assign({ enabled: true as const, retain: ADMITS.retain }, ...carried.map((part) => part.offered))
+      ? Object.assign({ enabled: true as const, retain: retentionOf(retain, false).advertise }, ...carried.map((part) => part.offered))
       : { enabled: false };
     const streams = new Map<string, Opened>();
 
@@ -97,11 +108,12 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
     });
     yield* ensure(() => { stopArriving?.(); });
 
-    /** What a stream opened by this command is served with, or the sentence that refuses it. */
-    function admitted(command: Extract<LiveCommand, { type: 'live:open' }>): { serving: StreamServing } | { refused: string } {
+    /** What a stream opened by this command is served with and whether it is kept, or the sentence that refuses it. */
+    function admitted(command: Extract<LiveCommand, { type: 'live:open' }>): { serving: StreamServing; retained: boolean } | { refused: string } {
       if (!serving) return { refused: 'Nothing live is available here.' };
-      if (command.retain === true && !ADMITS.retain) return { refused: 'This app does not keep live streams.' };
-      return { serving };
+      const policy = retentionOf(retain, command.retain === true);
+      if (policy.refuse) return { refused: 'This app does not keep live streams.' };
+      return { serving, retained: policy.keep };
     }
 
     yield* provide({
@@ -114,10 +126,11 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
           const { requestId } = command;
           const admission = admitted(command);
           if ('refused' in admission) {
+            (yield* currentTrace()).write({ type: 'stream:refused', requestId, reason: admission.refused });
             yield* wire.send({ type: 'live:error', requestId, message: admission.refused });
             return;
           }
-          const serving = admission.serving;
+          const { serving, retained: kept } = admission;
           const stream = liveAddress(randomUUID());
           const arrived = withResolvers<StreamChannel>();
           /** Settled when the stream is told to close, with the reason if whoever closed it gave one. */
@@ -131,29 +144,47 @@ export function useLiveCommands({ wire, models = {}, listeners = [], join, bias,
           };
           streams.set(stream, opened);
           yield* owner.spawn(function* () {
+            const trace = yield* openStreamTrace(stream);
+            const recording = new StreamRecording(kept);
+            let closed = false;
+            let channelClosed = false;
+            const closeChannel = (): void => {
+              if (channelClosed) return;
+              channelClosed = true;
+              opened.held?.channel.close();
+            };
+            const closeStream = function* (message?: string, announce = false): Operation<void> {
+              if (closed) return;
+              closed = true;
+              streams.delete(stream);
+              const retention = yield* recording.finish();
+              if (message !== undefined && opened.held) sendStreamEvent(opened.held.channel, trace, { type: 'closed', message });
+              closeChannel();
+              trace.write({
+                type: 'stream:closed',
+                ...(message !== undefined ? { reason: message } : {}),
+                retained: retention.retained,
+                ...(retention.failed.length > 0 ? { retentionFailed: retention.failed } : {}),
+              });
+              if (announce) yield* wire.send({ type: 'live:closed', stream, retained: retention.retained });
+            };
+            yield* ensure(function* () { yield* closeStream(); });
+            trace.write({ type: 'stream:opened', requestId, retained: kept });
             function* served(): Operation<void> {
-              yield* serveStream(yield* arrived.operation, serving, { address: stream, retained: command.retain === true, close: closing.resolve });
+              const channel = yield* arrived.operation;
+              trace.write({ type: 'stream:connected' });
+              yield* scoped(function* () {
+                yield* serveStream(channel, serving, { address: stream, retained: kept, close: closing.resolve }, trace, recording);
+              });
             }
             let message: string | undefined;
             try {
-              // The address is said from here, by the task that will close whatever arrives for it: no channel
-              // can be handed over for a stream that has not begun.
               yield* wire.send({ type: 'live:opened', requestId, stream });
-              // The race returns once the loser has been torn down, so what was being spoken is let go before
-              // the channel is closed, and the channel is closed before the stream is said to be closed.
               message = (yield* race([closing.operation, served()])) ?? undefined;
             } catch (error) {
               message = reason(error);
-            } finally {
-              streams.delete(stream);
-              // Why it closed is the last thing said on the stream, so it reaches whoever holds it in order with
-              // everything else said there.
-              if (message !== undefined) opened.held?.channel.send({ type: 'closed', message } satisfies LiveStreamEvent);
-              // Closed here and not by whoever was serving it: a channel that arrived as the stream was ending
-              // was never taken up, and is closed all the same.
-              opened.held?.channel.close();
             }
-            yield* wire.send({ type: 'live:closed', stream });
+            yield* closeStream(message, true);
           });
         },
         *'live:close'({ stream }) {
