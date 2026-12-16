@@ -34,6 +34,7 @@ import { run } from 'effection';
 import { Attachments } from '../../agents/src';
 import { FileAttachmentStore } from '../../media/src/file-store';
 import { createAudioIngress } from '../../media/src/audio-ingress';
+import { decodePcmWav } from '../../media/src/audio';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scoped } from 'effection';
@@ -125,17 +126,17 @@ describe.skipIf(!bundle || !wav)('the sherpa runtime, with the real addon', () =
   }, 60_000);
 });
 
-/** A recording's samples at the rate a live transcriber hears, with quiet before and after so its edges are real. */
+/** A recording's samples at the rate a live transcriber hears, with quiet before and after so its edges are real.
+ *  Media owns the WAV layout and PCM widths; this helper only resamples its decoded mono samples. */
 function at16k(wavBytes: Uint8Array): Float32Array {
-  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
-  const rate = view.getUint32(24, true);
-  const pcm = new Int16Array(wavBytes.buffer.slice(wavBytes.byteOffset + 44, wavBytes.byteOffset + 44 + Math.floor((wavBytes.byteLength - 44) / 2) * 2));
-  const spoken = Math.floor(pcm.length * 16_000 / rate);
+  const { meta, samples } = decodePcmWav(wavBytes, { maxBytes: wavBytes.byteLength, maxDurationSeconds: 600, maxChannels: 2, maxSampleRate: 192_000 });
+  const rate = meta.sampleRate;
+  const spoken = Math.floor(samples.length * 16_000 / rate);
   const out = new Float32Array(16_000 + spoken + 16_000);
   for (let i = 0; i < spoken; i += 1) {
     const x = i * rate / 16_000;
     const a = Math.floor(x);
-    out[16_000 + i] = ((pcm[a] ?? 0) * (1 - (x - a)) + (pcm[a + 1] ?? pcm[a] ?? 0) * (x - a)) / 32768;
+    out[16_000 + i] = (samples[a] ?? 0) * (1 - (x - a)) + (samples[a + 1] ?? samples[a] ?? 0) * (x - a);
   }
   return out;
 }

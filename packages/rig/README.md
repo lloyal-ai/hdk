@@ -188,7 +188,7 @@ Two more things worth knowing about that runtime. Its bias is a **decode-time ke
 decoder among words it can already spell: it steers a name like `Shavorn`, and it cannot produce a spelling outside
 the vocabulary, so `lloyal` stays `loyal` at any strength. A dictionary's guarantee is the replacement step after
 transcription, never the bias. And the weights arrive through the ordinary model installer like any other model:
-`id: whistle`.
+`id: parakeet-tdt-0.6b-v2-int8`.
 
 ## Node-only surface (`@lloyal-labs/rig/node`)
 

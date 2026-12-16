@@ -39,6 +39,14 @@ describe('admitted audio', () => {
     expect(materialize(content, [root], { audio: media.audioAdmission() }).skipped).toEqual([]);
   });
 
+  it('decodes integer PCM WAV to mono samples, averaging channels', () => {
+    const decoded = media.decodePcmWav(pcmWav({ frames: 4, rate: 16000, channels: 2 }));
+    expect(decoded.meta).toMatchObject({ channels: 2, sampleRate: 16000, frames: 4, bitsPerSample: 16 });
+    expect(decoded.samples).toHaveLength(4);
+    expect(decoded.samples[0]).toBeCloseTo(8192 / 32768 / 2);
+    expect(decoded.samples[1]).toBe(0);
+  });
+
   it('identifies digital silence from samples, not from headers or the model output', async () => {
     const content = store();
     const root = await createContentIngress(content).ingest(pcmWav({ silent: true }));

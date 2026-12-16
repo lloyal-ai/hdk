@@ -77,8 +77,13 @@ export function audioLimitsAt(admission: AudioAdmission, sampleRate: number): Au
   return { maxBytes: admission.maxBytes, maxSamples: Math.ceil(admission.maxDurationSeconds * sampleRate) + 1 };
 }
 
-/** Inspect integer PCM framing before storage or native allocation; no decoding or resampling occurs here. */
-export function inspectPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission> = {}): AudioMeta {
+interface PcmWav {
+  meta: AudioMeta;
+  samples: Uint8Array;
+}
+
+/** Read and validate the RIFF chunks once; the format's framing lives here, not in its consumers. */
+function readPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission>): PcmWav {
   const limits = audioAdmission(overrides);
   if (bytes.byteLength > limits.maxBytes) throw new Error('audio exceeds the encoded byte limit');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -124,7 +129,39 @@ export function inspectPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmissi
   if (sampleRate > limits.maxSampleRate) throw new Error('audio exceeds the sample rate limit');
   if (durationSeconds > limits.maxDurationSeconds) throw new Error('audio exceeds the duration limit');
   const silent = samples.every(sample => sample === (bitsPerSample === 8 ? 128 : 0));
-  return { format: 'pcm', channels, sampleRate, bitsPerSample, frames, durationSeconds, silent };
+  return { meta: { format: 'pcm', channels, sampleRate, bitsPerSample, frames, durationSeconds, silent }, samples };
+}
+
+/** Inspect integer PCM framing before storage or native allocation; no decoding or resampling occurs here. */
+export function inspectPcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission> = {}): AudioMeta {
+  return readPcmWav(bytes, overrides).meta;
+}
+
+/** Decode an admitted integer PCM WAV to mono samples in [-1, 1], averaging channels; the format's chunks and
+ *  sample widths are read here, not by its consumers. */
+export function decodePcmWav(bytes: Uint8Array, overrides: Partial<AudioAdmission> = {}): { meta: AudioMeta; samples: Float32Array } {
+  const { meta, samples } = readPcmWav(bytes, overrides);
+  const view = new DataView(samples.buffer, samples.byteOffset, samples.byteLength);
+  const width = meta.bitsPerSample / 8;
+  const out = new Float32Array(meta.frames);
+  const sampleAt = (frame: number, channel: number): number => {
+    const at = (frame * meta.channels + channel) * width;
+    switch (meta.bitsPerSample) {
+      case 8: return (samples[at]! - 128) / 128;
+      case 16: return view.getInt16(at, true) / 32768;
+      case 24: {
+        const value = samples[at]! | (samples[at + 1]! << 8) | (samples[at + 2]! << 16);
+        return ((value & 0x800000) ? value | ~0xffffff : value) / 8388608;
+      }
+      default: return view.getInt32(at, true) / 2147483648;
+    }
+  };
+  for (let frame = 0; frame < meta.frames; frame += 1) {
+    let sum = 0;
+    for (let channel = 0; channel < meta.channels; channel += 1) sum += sampleAt(frame, channel);
+    out[frame] = sum / meta.channels;
+  }
+  return { meta, samples: out };
 }
 
 export function asAudioMeta(value: unknown): AudioMeta | null {
