@@ -2,7 +2,7 @@ import { ensure } from 'effection';
 import type { Operation } from 'effection';
 import { prefill, prefillBranch, prefillBranchMultimodal, measureCells } from './execute';
 import {
-  Branch, buildAssistantDelta, buildToolResultDelta,
+  Branch, buildToolResultDelta,
   buildToolResultDeltaMultimodal, buildTurnDelta, MEDIA_MARKER,
 } from '@lloyal-labs/sdk';
 import type { MultimodalDelta, MultimodalInput } from '@lloyal-labs/sdk';
@@ -294,6 +294,8 @@ export function* replayTurns(
  * fast-forwarded to the agent's branch records all of it.
  */
 export type AgentTurnRecord =
+  /** What the agent wrote in one turn, as it sampled it: written into the turn that the delta before it opened (its
+   *  suffix, a result, a nudge), which the delta after it closes. */
   | { kind: 'assistant'; text: string }
   | {
       kind: 'toolResult'; resultStr: string; callId: string;
@@ -342,8 +344,12 @@ export type ReplayStep =
 export interface PreparedReplay { steps: ReplayStep[]; cells: number }
 
 /**
- * Build every delta of a record ONCE, with the same builders the live path
- * uses, and price them. The admission that decides a heal reads `cells`;
+ * Build every delta of a record ONCE, as the live path put it on the branch,
+ * and price them. What the pool put there is built by the builders that built
+ * it; what the agent wrote is tokenized as the text it was, into the turn left
+ * open for it, as its sampled tokens were committed there: formatted as an
+ * assistant turn of its own, it would close the open turn empty and open
+ * another. The admission that decides a heal reads `cells`;
  * {@link runReplay} prefills exactly the steps that were priced. Media-bearing
  * results resolve through `materialize()` here, so a record whose content is
  * gone fails at pricing, before any fork exists.
@@ -362,10 +368,9 @@ export function* prepareReplay(
     cells += tokens.length;
   };
   for (const r of records) {
-    if (r.kind === 'assistant') {
-      tokenStep(buildAssistantDelta(ctx, r.text, opts));
-    } else if (r.kind === 'probe') {
-      tokenStep(ctx.tokenizeSync(r.text, false));
+    if (r.kind === 'assistant' || r.kind === 'probe') {
+      // A turn in which the agent wrote nothing committed no token: the delta after it closes the open turn empty.
+      if (r.text !== '') tokenStep(ctx.tokenizeSync(r.text, false));
     } else if (r.kind === 'nudge') {
       tokenStep(buildToolResultDelta(ctx, r.resultStr, r.callId, opts));
     } else if (r.attachments && r.attachments.length > 0) {

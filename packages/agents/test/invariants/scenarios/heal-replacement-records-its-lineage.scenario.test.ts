@@ -69,6 +69,12 @@ describe('scenario: a heal\'s replacement records the lineage replayed onto it',
     expect(replacement.records[2]).toEqual({ kind: 'assistant', text: 't4' });
     // The nudge was formatted once, when the original was sent it, and not again for the replacement.
     expect(ctx!.formatChatCalls.filter((msgs) => msgs.includes('Look again.'))).toHaveLength(1);
+    // The replacement's suffix opened its turn as the original's had, and the original's first turn is replayed into
+    // it as the text the original wrote: never formatted as a turn of its own, which would close the open turn empty
+    // before it. No path of the run formats an agent's turn: the live one commits what it samples.
+    expect(ctx!.tokenizeCalls).toContain(original.records[0]!.kind === 'assistant' ? original.records[0]!.text : null);
+    const formattedTurns = ctx!.formatChatCalls.filter((msgs) => (JSON.parse(msgs) as Array<{ role: string }>).at(-1)?.role === 'assistant');
+    expect(formattedTurns, 'an agent turn formatted as a new assistant message').toEqual([]);
     expect(replacement.result).toBe('healed');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });

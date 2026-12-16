@@ -21,6 +21,7 @@ import {
   extractSpineSeed,
   extractSpineCheckpoint,
   reconstructBranch,
+  prepareReplay,
   type AgentTurnRecord,
   type BranchCheckpoint,
 } from '../src/replay';
@@ -187,7 +188,7 @@ describe('replay primitives — round-trip', () => {
     expect(extractSpineCheckpoint(events, { poolTraceId: 10 }).turns).toHaveLength(1);
   });
 
-  it('reconstructBranch rebuilds a kept branch from its prompt and its record, by the builders that wrote it', async () => {
+  it('reconstructBranch rebuilds a kept branch as it was held: its prompt, then each turn as the text it wrote, each result as built', async () => {
     const checkpoint = extractSpineCheckpoint([makeTrace()[0], keptTurn(1)]);
     const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
     const store = new BranchStore(ctx);
@@ -207,22 +208,24 @@ describe('replay primitives — round-trip', () => {
 
     // The agent's own prompt is tokenized as its suffix was, with no template round trip.
     expect(ctx.tokenizeCalls).toContain(KEPT_PROMPT);
-    // Each delta is built as the live path built it: the turn that called, the result, the nudge, the turn cut short.
+    // The prompt opened the agent's turn, and the agent wrote into it: what it wrote is tokenized as the text it was,
+    // never formatted as a turn of its own, which would close the open one empty and open another.
+    const sent = ctx.tokenizeCalls.slice(ctx.tokenizeCalls.indexOf(KEPT_PROMPT) + 1);
+    expect(sent).toHaveLength(4);
+    expect([sent[0], sent[3]]).toEqual(['I will look it up.', 'It is']);
+    // Only what the pool put there is built by the template, as the live path built it: the result and the nudge.
     const formatted = ctx.formatChatCalls.map((msgs) => JSON.parse(msgs) as Array<{ role: string; content: string; tool_call_id?: string }>);
     expect(formatted.map((msgs) => msgs[msgs.length - 1])).toEqual([
-      { role: 'assistant', content: 'I will look it up.' },
       { role: 'tool', content: '{"found":true}', tool_call_id: 'c1' },
       { role: 'tool', content: '{"error":"Not that tool."}', tool_call_id: 'c2' },
-      { role: 'assistant', content: 'It is' },
     ]);
-    // Every one of them was decoded onto the rebuilt branch: the seed, the suffix with its separator, four deltas.
+    // Every one of them was decoded onto the rebuilt branch: the seed, the suffix with its separator, the two turns
+    // as written, and the two results, each after the separator that closes the turn before it.
     const cells = (text: string): number => Math.max(1, Math.ceil(text.length / 4));
-    const deltas = ctx.tokenizeCalls.slice(ctx.tokenizeCalls.indexOf(KEPT_PROMPT) + 1);
-    expect(deltas).toHaveLength(4);
     expect(position).toBe(
       cells(makeTrace()[0].type === 'prompt:format' ? (makeTrace()[0] as { promptText: string }).promptText : '')
       + 1 + cells(KEPT_PROMPT)
-      + deltas.reduce((sum, text) => sum + 1 + cells(text), 0),
+      + cells(sent[0]) + (1 + cells(sent[1])) + (1 + cells(sent[2])) + cells(sent[3]),
     );
   });
 
@@ -264,5 +267,23 @@ describe('replay primitives — round-trip', () => {
     // We can't read the branch object directly here (out of scope), so
     // assert via the mock's internal state by inspecting children/active.
     expect(branchHandle).toBeGreaterThan(0);
+  });
+});
+
+describe('replay of an agent turn in which it wrote nothing', () => {
+  it('puts nothing on the branch: no step and no cells, as the live turn committed no token', async () => {
+    const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
+    const replayed = await run(function* () {
+      yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
+      yield* Attachments.set(new MemoryAttachmentStore());
+      return yield* prepareReplay([
+        { kind: 'assistant', text: '' },
+        { kind: 'toolResult', resultStr: '{"found":true}', callId: 'c1' },
+        { kind: 'assistant', text: '' },
+      ]);
+    });
+    // The result between them is the one thing on the branch: an empty turn is the open turn closed by what follows it.
+    expect(replayed.steps).toHaveLength(1);
+    expect(replayed.cells).toBe(replayed.steps[0]!.kind === 'tokens' ? replayed.steps[0]!.tokens.length : -1);
   });
 });

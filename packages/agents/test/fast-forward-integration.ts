@@ -6,7 +6,9 @@
  * fast-forwarded to it. The same turn is then decoded directly onto a second line: the same prompt, prefilled,
  * and a reply sampled and committed on that line with nothing forked. Both sample greedily, so if a kept fork
  * were anything but the state the line holds, the two would part: in the reply, in where they stand, in the
- * next-token distribution, or in what a second turn forked from each goes on to say.
+ * next-token distribution, or in what a second turn forked from each goes on to say. The turn is then rebuilt from
+ * what the spine recorded of it, as a trace replay and a heal rebuild one, and that must stand where the line stands
+ * too.
  *
  * SmolLM2, on the local native build:
  *   LLOYAL_LOCAL=1 GGML_METAL_NO_RESIDENCY=1 npm run test:text -w packages/agents
@@ -23,7 +25,9 @@ import { useAgentPool } from '../src/agent-pool';
 import { priceSpawn } from '../src/execute';
 import { alive } from '../src/state';
 import { Ctx, Store, Events, Trace, Attachments, Ingress } from '../src/context';
-import { NullTraceWriter } from '../src/trace-writer';
+import { replayTurns } from '../src/replay';
+import type { TraceWriter } from '../src/trace-writer';
+import type { TraceEvent } from '../src/trace-types';
 import type { AgentPolicy } from '../src/AgentPolicy';
 import type { Orchestrator } from '../src/orchestrators';
 import type { AgentEvent } from '../src/types';
@@ -57,14 +61,15 @@ const header = (): number[] => ctx.tokenizeSync(
 const suffixFor = (content: string): Promise<number[]> =>
   run(function* () { return (yield* priceSpawn({ systemPrompt: '', content }, ctx, false)).suffixTokens; });
 
-/** Sample greedily on a branch to its stop token, committing each token where it stands. */
-async function write(branch: Branch): Promise<string> {
+/** Sample greedily on a branch to its stop token, committing each token where it stands; `tokens` collects them. */
+async function write(branch: Branch, tokens: number[] = []): Promise<string> {
   let text = '';
   for (let n = 0; ; n++) {
     assert.ok(n < 200, 'a one-sentence answer reaches its stop token');
     const produced = branch.produceSync();
     if (produced.isStop) return text;
     await branch.commit(produced.token);
+    tokens.push(produced.token);
     text += produced.text;
   }
 }
@@ -77,16 +82,25 @@ const policy: AgentPolicy = {
   onRecovery: () => ({ type: 'skip' }),
 };
 
+/** Everything the pools here write to the trace, in order. */
+const written: TraceEvent[] = [];
+const recorder: TraceWriter = { write: (event) => { written.push(event); }, nextId: () => written.length + 1, flush: () => {} };
+
+/** The agents framework's own context, for anything here that runs on it. */
+function* framework() {
+  yield* Ctx.set(ctx);
+  yield* Store.set(new BranchStore(ctx));
+  const events: Channel<AgentEvent, void> = createChannel();
+  yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
+  yield* Trace.set(recorder);
+  const content = new MemoryAttachmentStore();
+  yield* Attachments.set(content);
+  yield* Ingress.set(rawIngress(content));
+}
+
 async function pool(spine: Branch, orchestrate: Orchestrator): Promise<void> {
   await run(function* () {
-    yield* Ctx.set(ctx);
-    yield* Store.set(new BranchStore(ctx));
-    const events: Channel<AgentEvent, void> = createChannel();
-    yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
-    yield* Trace.set(new NullTraceWriter());
-    const content = new MemoryAttachmentStore();
-    yield* Attachments.set(content);
-    yield* Ingress.set(rawIngress(content));
+    yield* framework();
     yield* scoped(function* () {
       const sub = yield* useAgentPool({ spine, orchestrate, toolsJson: '', tools: new Map(), policy, enableThinking: false });
       let next = yield* sub.next();
@@ -131,8 +145,10 @@ test('a turn kept by fast-forward leaves the spine where decoding it in place le
   try {
     const opening = header();
     await line.prefill(opening);
-    await line.prefill([...ctx.getTurnSeparator(), ...ctx.tokenizeSync(kept.prompt, false)]);
-    const reply = await write(line);
+    const suffix = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(kept.prompt, false)];
+    await line.prefill(suffix);
+    const sampled: number[] = [];
+    const reply = await write(line, sampled);
     const logits = line.getLogits();
 
     assert.equal(kept.reply, reply, 'the same reply, token for token');
@@ -151,6 +167,32 @@ test('a turn kept by fast-forward leaves the spine where decoding it in place le
     console.log(`second turn: ${JSON.stringify(second)}`);
     assert.ok(second.trim().length > 0, 'the model answered the second turn');
     assert.equal(kept.second, second, 'a turn forked from the kept spine goes on as one forked from the line');
+
+    // ── Rebuilt: the turn as the spine recorded it, replayed onto the same opening by the framework's own replay. It
+    // holds what the line holds when its record is the line's tokens and it stands where the line stands. A replay
+    // prefills what the line decoded a token at a time, and the two paths' arithmetic differs in the last digits, so
+    // its distribution is held to the line's choice of the next token, and how far apart they are is reported. ──
+    const recorded = written.find((e): e is Extract<TraceEvent, { type: 'spine:fastForward' }> => e.type === 'spine:fastForward');
+    assert.ok(recorded, 'the spine recorded the turn it took');
+    const wrote = recorded.records.map((r) => (r.kind === 'assistant' ? r.text : '')).join('');
+    assert.deepEqual(ctx.tokenizeSync(wrote, false), sampled, 'what the spine recorded of the turn is the tokens the line sampled');
+    const rebuilt = Branch.create(ctx, 0, GREEDY);
+    try {
+      await rebuilt.prefill(opening);
+      await run(function* () {
+        yield* framework();
+        yield* replayTurns(rebuilt, [{ kind: 'fastForward', prompt: recorded.prompt, records: recorded.records, enableThinking: recorded.enableThinking }]);
+      });
+      const again = rebuilt.getLogits();
+      const choice = (scores: Float32Array): number => scores.reduce((best, score, i) => (score > scores[best] ? i : best), 0);
+      let off = 0;
+      for (let i = 0; i < again.length; i++) off = Math.max(off, Math.abs(again[i] - logits[i]));
+      console.log(`rebuilt from the record: at ${rebuilt.position}, the line at ${line.position}; next-token logits apart by at most ${off}`);
+      assert.equal(rebuilt.position, line.position, 'the rebuilt turn stands where the line stands');
+      assert.equal(choice(again), choice(logits), 'and would write the same next token');
+    } finally {
+      rebuilt.pruneSubtreeSync();
+    }
   } finally {
     line.pruneSubtreeSync();
   }
