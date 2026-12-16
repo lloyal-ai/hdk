@@ -7,6 +7,7 @@
  */
 import { afterEach, describe, it, expect } from 'vitest';
 import { isLiveAddress, isLiveStreamCommand, liveAddress, liveSocketPath, readLiveSocketPath } from '../src/live';
+import { isLiveViewReport } from '../src/view';
 import { engineChildOf, liveSocketChannel, tryLiveChannels } from '../src/node';
 import type { EngineChannel, UtilityChild } from '../src/node';
 
@@ -269,5 +270,37 @@ describe('what a view may send on a stream', () => {
     ]) {
       expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
     }
+  });
+});
+
+describe('what the view reports', () => {
+  const base = { type: 'view', at: 1000 };
+  it('accepts each kind with its fields and the view clocks', () => {
+    for (const report of [
+      { ...base, kind: 'phase', phase: 'starting' },
+      { ...base, kind: 'phase', phase: 'error', detail: 'No microphone.', audioTime: 12.5 },
+      { ...base, kind: 'microphone', state: 'opening' },
+      { ...base, kind: 'microphone', state: 'refused', detail: 'No microphone.' },
+      { ...base, kind: 'mute', muted: true, by: 'ringing' },
+      { ...base, kind: 'output', state: 'opened', sampleRate: 48_000, baseLatency: 0.01, outputLatency: 0.02 },
+      { ...base, kind: 'scheduled', track: 'agent', startSample: 0, samples: 1024, startsIn: 0.03, queuedAhead: 0.4 },
+      { ...base, kind: 'dropped', track: 'agent', playedTo: 512, samples: 1024, queuedAhead: 0.2 },
+      { ...base, kind: 'idle' },
+    ]) expect(isLiveViewReport(report), JSON.stringify(report)).toBe(true);
+  });
+  it('refuses an unknown kind and missing or mistaking fields', () => {
+    for (const other of [
+      { ...base, kind: 'sing' },
+      { type: 'view', kind: 'idle' },
+      { type: 'view', at: Number.NaN, kind: 'idle' },
+      { ...base, kind: 'phase', phase: 'paused' },
+      { ...base, kind: 'microphone', state: 'closed' },
+      { ...base, kind: 'mute', muted: true },
+      { ...base, kind: 'mute', muted: true, by: '   ' },
+      { ...base, kind: 'output', state: 'opened', sampleRate: 0 },
+      { ...base, kind: 'output', state: 'closed', baseLatency: -1 },
+      { ...base, kind: 'scheduled', track: 'agent', startSample: -1, samples: 1, startsIn: 0, queuedAhead: 0 },
+      { ...base, kind: 'dropped', track: 'agent', playedTo: 0, samples: 1, queuedAhead: -1 },
+    ]) expect(isLiveViewReport(other), JSON.stringify(other)).toBe(false);
   });
 });

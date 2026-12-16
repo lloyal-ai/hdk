@@ -45,8 +45,9 @@ export interface LiveSound {
 }
 
 /** The sound of a stream: `live` is the stream it is heard on, which knows each track's rate. */
-export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () => true, onSound, onIdle, played }: LiveSoundOptions = {}): LiveSound {
+export function liveSound(live: Pick<LiveStreamHandle, 'track' | 'report'>, { wanted = () => true, onSound, onIdle, played }: LiveSoundOptions = {}): LiveSound {
   let playback: LivePlayback | undefined;
+  const settle = (): void => { onIdle?.(); live.report({ kind: 'idle' }); };
 
   return {
     heard: {
@@ -62,13 +63,16 @@ export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () =
         playback.stop(track);
         played?.(track, playback.played(track));
         // A hush that leaves nothing to sound ends what was sounding, as its last piece ending would have.
-        if (sounding && !playback.sounding()) onIdle?.();
+        if (sounding && !playback.sounding()) settle();
       },
     },
     open() {
       if (playback) return;
       playback = livePlayback();
-      playback.onIdle(() => onIdle?.());
+      live.report({ kind: 'output', state: 'opened', ...playback.device });
+      playback.onIdle(settle);
+      playback.onScheduled(({ audioTime, ...event }) => live.report(event, audioTime));
+      playback.onDropped(({ audioTime, ...event }) => live.report(event, audioTime));
       if (played) playback.onPlayed(played);
     },
     sounding: () => playback?.sounding() ?? false,
@@ -77,6 +81,7 @@ export function liveSound(live: Pick<LiveStreamHandle, 'track'>, { wanted = () =
       playback?.stop();
     },
     close() {
+      if (playback) live.report({ kind: 'output', state: 'closed' });
       playback?.close();
       playback = undefined;
     },

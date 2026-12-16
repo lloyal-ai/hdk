@@ -2,6 +2,7 @@ import { asAttachment } from '@lloyal-labs/media';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
 import type { BiasMechanism } from './voice';
+import { isCount, isName } from './live-rules';
 
 /**
  * A live stream: sound that is heard and spoken as it happens, on a channel of its own.
@@ -140,7 +141,7 @@ export interface LiveWrite {
   attachments?: readonly Attachment[];
 }
 
-/** What a view sends on a stream's own channel. */
+/** Commands a view sends on a stream's own channel; view reports are `LiveViewReport`, validated separately. */
 export type LiveStreamCommand =
   /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
    *  another. `voice` is a recording to speak in, for this utterance alone. Refused unless capabilities permit it.
@@ -156,17 +157,8 @@ export type LiveStreamCommand =
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
-
-const isPause = (value: unknown): boolean =>
-  value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
-
-/** A track's or a participant's name. */
-const isName = (value: unknown): boolean => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
-/** A count of samples: a rate, or a position on a track. */
-const isCount = (value: unknown, least: number): boolean => typeof value === 'number' && Number.isSafeInteger(value) && value >= least;
-/** Values a view hands over as roots in the content store: each one media's own reader accepts as a root. */
+const isPause = (value: unknown): boolean => value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
 const isRoots = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((root) => asAttachment(root) !== null);
-/** Whether a write says something: words, or something handed over. */
 const saysSomething = (text: string, handed: unknown): boolean => text.trim() !== '' || (Array.isArray(handed) && handed.length > 0);
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */

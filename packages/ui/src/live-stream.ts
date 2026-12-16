@@ -12,7 +12,7 @@
  * @category UI
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveWrite } from '@lloyal-labs/binding';
+import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveViewEvent, LiveViewReport, LiveWrite } from '@lloyal-labs/binding';
 import { useAvailability, useHarness } from './provider.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { onCapabilities, onReply } from './reply.js';
@@ -36,6 +36,11 @@ export interface LiveStreamHandle {
   use(handlers: LiveHandlers): () => void;
   /** Send on the stream, opening it at first use. What is sent while it opens goes in the order it was sent. */
   send(command: LiveStreamCommand): void;
+  /** Begin opening the stream now, before anything is sent on it. */
+  open(): void;
+  /** Report something that happened on the view's side, stamped with the view's wall clock and, where given, its
+   *  audio device's clock. Reports observe an existing stream and never open one. */
+  report(event: LiveViewEvent, audioTime?: number): void;
   /** Send a piece of one of the view's own tracks. The track is announced on the stream before the first thing sent
    *  on it, and each piece is placed after the last; on another stream it starts again from its first sample. */
   sound(track: Omit<LiveTrack, 'type'>, pcm: Float32Array): void;
@@ -59,7 +64,7 @@ interface Stream {
 
 /** A stream being opened, and what was sent while it opens. */
 interface Opening {
-  readonly queued: LiveStreamCommand[];
+  readonly queued: (LiveStreamCommand | LiveViewReport)[];
 }
 
 /** A stream of the view's own over a bridge. `retain` asks for it to be kept when it closes, which a harness that
@@ -143,10 +148,16 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     return mine;
   };
 
+  /** Send to the open channel, or queue on the opening one; false when neither exists. */
+  const deliver = (message: LiveStreamCommand | LiveViewReport): boolean => {
+    if (open) { open.channel.send(message); return true; }
+    if (opening) { opening.queued.push(message); return true; }
+    return false;
+  };
+
   const send = (command: LiveStreamCommand): void => {
     if (users.size === 0) return;
-    if (open) return open.channel.send(command);
-    (opening ?? begin()).queued.push(command);
+    if (!deliver(command)) (opening ?? begin()).queued.push(command);
   };
 
   /** One of the view's own tracks is announced on the stream before the first thing sent on it. Answers where its
@@ -178,6 +189,13 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
       };
     },
     send,
+    open() {
+      if (users.size === 0 || open || opening) return;
+      begin();
+    },
+    report(event, audioTime) {
+      deliver({ type: 'view', at: performance.timeOrigin + performance.now(), ...(audioTime !== undefined ? { audioTime } : {}), ...event } as LiveViewReport);
+    },
     sound(track, pcm) {
       if (users.size === 0) return;
       const startSample = announced(track);

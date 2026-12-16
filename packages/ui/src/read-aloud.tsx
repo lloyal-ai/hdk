@@ -135,6 +135,7 @@ function readerOver(live: LiveStreamHandle): Reader {
     read(id, passages) {
       hush();
       // Taken in the gesture that asked for sound, which is where a browser lets an audio device start.
+      live.open();
       sound.open();
       set({ phase: 'starting', reading: id });
       for (const { text, pauseAfterMs } of passages.filter((passage) => passage.text.trim() !== '')) {

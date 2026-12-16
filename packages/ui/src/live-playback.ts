@@ -10,6 +10,7 @@
  *
  * @category UI
  */
+import type { LiveViewEvent } from '@lloyal-labs/binding';
 
 /** One scheduled sound, as far as playback uses one. */
 interface PlaybackSource {
@@ -24,6 +25,9 @@ interface PlaybackSource {
 export interface PlaybackContext {
   readonly currentTime: number;
   readonly destination: unknown;
+  readonly sampleRate?: number;
+  readonly baseLatency?: number;
+  readonly outputLatency?: number;
   createBuffer(channels: number, length: number, sampleRate: number): { copyToChannel(source: Float32Array<ArrayBuffer>, channel: number): void };
   createBufferSource(): PlaybackSource;
   resume(): Promise<unknown>;
@@ -35,6 +39,12 @@ export interface TrackSamples {
   startSample: number;
   pcm: Float32Array;
 }
+
+/** A chunk given to the audio device, as the view reports it. */
+export type ScheduledChunk = Extract<LiveViewEvent, { kind: 'scheduled' }> & { audioTime: number };
+
+/** What a hush dropped on a track, as the view reports it. */
+export type DroppedChunk = Extract<LiveViewEvent, { kind: 'dropped' }> & { audioTime: number };
 
 export interface LivePlayback {
   /** Queue samples of a track to sound directly after what is already queued on that track. */
@@ -51,6 +61,12 @@ export interface LivePlayback {
   /** Told each time nothing is left queued on any track: the last chunk has ended and nothing follows. Returns the
    *  detach. */
   onIdle(listener: () => void): () => void;
+  /** Told each chunk given to the device. Returns the detach. */
+  onScheduled(listener: (chunk: ScheduledChunk) => void): () => void;
+  /** Told when a stop drops queued chunks on a track. Returns the detach. */
+  onDropped(listener: (chunk: DroppedChunk) => void): () => void;
+  /** The audio device's rate and latencies, as the browser states them. */
+  readonly device: { sampleRate?: number; baseLatency?: number; outputLatency?: number };
   /** Stop sounding at once and drop what is queued: on one track, or on every track. Each position stays where it
    *  had reached. */
   stop(track?: string): void;
@@ -69,6 +85,7 @@ interface Scheduled {
   source: PlaybackSource;
   at: number;
   seconds: number;
+  samples: number;
   startSample: number;
   rate: number;
   peaks: Float32Array;
@@ -101,9 +118,12 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
   const lanes = new Map<string, Lane>();
   const idle = new Set<() => void>();
   const heard = new Set<(track: string, sample: number) => void>();
+  const scheduled = new Set<(chunk: ScheduledChunk) => void>();
+  const droppedListeners = new Set<(chunk: DroppedChunk) => void>();
   void context.resume().catch(() => {});
 
   const laneOf = (track: string): Lane => lanes.get(track) ?? lanes.set(track, { queued: new Set(), next: 0, reached: 0 }).get(track)!;
+  const queuedSeconds = (lane: Lane): number => [...lane.queued].reduce((sum, chunk) => sum + chunk.samples / chunk.rate, 0);
 
   /** Where on its track a chunk has sounded up to, at `now`. */
   const soundedOf = (chunk: Scheduled, now: number): number =>
@@ -115,14 +135,20 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
     return lane.reached;
   };
 
-  const drop = (lane: Lane): void => {
-    played(lane);
+  const drop = (track: string, lane: Lane, notify: boolean): void => {
+    const playedTo = played(lane);
     const dropped = [...lane.queued];
+    const audioTime = context.currentTime;
+    const ahead = queuedSeconds(lane);
     lane.queued.clear();
     lane.next = 0;
     for (const chunk of dropped) {
       chunk.source.onended = null;
       chunk.source.stop();
+    }
+    if (notify && dropped.length > 0) {
+      const samples = dropped.reduce((sum, chunk) => sum + chunk.samples, 0);
+      for (const listener of [...droppedListeners]) listener({ kind: 'dropped', track, playedTo, samples, queuedAhead: ahead, audioTime });
     }
   };
 
@@ -140,6 +166,7 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
         // gone quiet, so a chunk that arrives just in time is never pushed back by it.
         at: lane.next > context.currentTime ? lane.next : context.currentTime + LEAD_SECONDS,
         seconds: pcm.length / sampleRate,
+        samples: pcm.length,
         startSample,
         rate: sampleRate,
         peaks: peaksOf(pcm, sampleRate),
@@ -155,6 +182,9 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       lane.next = chunk.at + chunk.seconds;
       lane.queued.add(chunk);
       source.start(chunk.at);
+      const audioTime = context.currentTime;
+      const ahead = queuedSeconds(lane);
+      for (const listener of [...scheduled]) listener({ kind: 'scheduled', track, startSample, samples: pcm.length, startsIn: Math.max(0, chunk.at - audioTime), queuedAhead: ahead, audioTime });
     },
     played: (track) => {
       const lane = lanes.get(track);
@@ -174,11 +204,24 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
       idle.add(listener);
       return () => idle.delete(listener);
     },
+    onScheduled(listener) {
+      scheduled.add(listener);
+      return () => scheduled.delete(listener);
+    },
+    onDropped(listener) {
+      droppedListeners.add(listener);
+      return () => droppedListeners.delete(listener);
+    },
+    device: {
+      ...(context.sampleRate !== undefined ? { sampleRate: context.sampleRate } : {}),
+      ...(context.baseLatency !== undefined ? { baseLatency: context.baseLatency } : {}),
+      ...(context.outputLatency !== undefined ? { outputLatency: context.outputLatency } : {}),
+    },
     stop(track) {
-      for (const [name, lane] of lanes) if (track === undefined || name === track) drop(lane);
+      for (const [name, lane] of lanes) if (track === undefined || name === track) drop(name, lane, true);
     },
     close() {
-      for (const lane of lanes.values()) drop(lane);
+      for (const [name, lane] of lanes) drop(name, lane, false);
       void context.close().catch(() => {});
     },
   };

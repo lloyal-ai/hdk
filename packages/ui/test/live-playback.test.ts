@@ -263,4 +263,21 @@ describe('playing a live stream\'s tracks', () => {
     expect(audio.closed).toBe(true);
     expect(audio.started[0]!.stopped).toBe(true);
   });
+
+  it('reports each scheduled chunk and each dropped chunk with counts and the audio clock', () => {
+    const audio = device();
+    const playback = livePlayback(audio.context);
+    const scheduled: unknown[] = [];
+    const dropped: unknown[] = [];
+    playback.onScheduled((chunk) => scheduled.push(chunk));
+    playback.onDropped((chunk) => dropped.push(chunk));
+    playback.play(AGENT, chunk(0, 0.5), RATE);
+    playback.play(AGENT, chunk(12_000, 0.5), RATE);
+    expect(scheduled).toEqual([
+      expect.objectContaining({ track: AGENT, startSample: 0, samples: 12_000, startsIn: 0.03, queuedAhead: 0.5, audioTime: 0 }),
+      expect.objectContaining({ track: AGENT, startSample: 12_000, samples: 12_000, startsIn: 0.53, queuedAhead: 1, audioTime: 0 }),
+    ]);
+    playback.stop(AGENT);
+    expect(dropped).toEqual([expect.objectContaining({ track: AGENT, playedTo: 0, samples: 24_000, queuedAhead: 1, audioTime: 0 })]);
+  });
 });

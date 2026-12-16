@@ -189,6 +189,7 @@ export const has = (needle: string) => (lines: string[]): boolean => lines.some(
 export const factLine = (fact: LiveFact): string =>
   fact.type === 'track' || fact.type === 'end' || fact.type === 'hushed' ? `${fact.type} ${fact.track}`
   : fact.type === 'played' ? `played ${fact.track} ${fact.sample}`
+  : fact.type === 'view' ? `view ${fact.kind}`
   : `${fact.type} ${fact.endSample}`;
 export const TRACK = '{"type":"track","track":"agent","participant":"agent","sampleRate":24000}';
 

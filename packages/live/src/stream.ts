@@ -25,8 +25,8 @@
 import { randomUUID } from 'node:crypto';
 import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
-import { isLiveStreamCommand } from '@lloyal-labs/binding';
-import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd } from '@lloyal-labs/binding';
+import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
+import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
 import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
@@ -54,10 +54,10 @@ export interface StreamSpeech {
 }
 
 /** Something on a stream's record: each track as it joins, by either end, and as it ends; what was heard on a
- *  track as it was said and once it was; what a participant the harness speaks as said, and when it was hushed; and
- *  how far the view has sounded each of the app's tracks. Each is what one end sent the other, so the record and the
- *  stream say one thing. */
-export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed;
+ *  track as it was said and once it was; what a participant the harness speaks as said, and when it was hushed; how
+ *  far the view has sounded each of the app's tracks; and what the view reported about its own side. Each is what one
+ *  end sent the other, so the record and the stream say one thing. */
+export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed | LiveViewReport;
 
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
@@ -397,9 +397,11 @@ export function* serveStream(
   /** Act on what the view sends, until its end of the channel goes. */
   function* fromView(): Operation<void> {
     for (const message of yield* each(inbox)) {
-      const valid = isLiveStreamCommand(message);
-      trace.write({ type: 'stream:received', message: liveMessageForTrace(message), valid });
-      if (valid) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
+      const command = isLiveStreamCommand(message);
+      const view = !command && isLiveViewReport(message);
+      trace.write({ type: 'stream:received', message: liveMessageForTrace(message), valid: command || view });
+      if (view) yield* record.send(message);
+      else if (command) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
       yield* each.next();
     }
   }

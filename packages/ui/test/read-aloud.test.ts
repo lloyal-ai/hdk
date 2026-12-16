@@ -55,6 +55,9 @@ function player() {
     level: () => 0,
     onPlayed: () => () => {},
     onIdle: (listener) => { idle.add(listener); return () => { idle.delete(listener); }; },
+    onScheduled: () => () => {},
+    onDropped: () => () => {},
+    device: {},
     stop: () => { calls.stops += 1; queued = 0; },
     close: () => { calls.closes += 1; queued = 0; },
   }));

@@ -43,7 +43,7 @@ function Call() {
       disabled: !listening.available,
       onClick: () => (on ? listening.stop() : listening.start()),
     }),
-    createElement('button', { 'aria-label': 'Mute', 'data-muted': String(listening.muted), onClick: () => listening.mute(!listening.muted) }),
+    createElement('button', { 'aria-label': 'Mute', 'data-muted': String(listening.muted), onClick: () => listening.mute(!listening.muted, 'button') }),
     createElement('button', { 'aria-label': 'Write', onClick: () => listening.write('take a look at this', [asAttachment(ROOT)!]) }),
     createElement('ol', null, listening.captions.map((caption) => createElement('li', {
       key: caption.id, 'data-final': String(caption.final), 'data-participant': caption.participant,
@@ -94,6 +94,9 @@ function speaker() {
       level: (track) => device.loud.get(track) ?? 0,
       onPlayed: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
       onIdle: () => () => {},
+      onScheduled: () => () => {},
+      onDropped: () => () => {},
+      device: {},
       stop: (track) => { device.stopped.push(track); },
       close: () => { device.closed = true; },
     };
@@ -129,10 +132,11 @@ describe('listening on a page', () => {
   const captions = (): [string, string][] => [...container.querySelectorAll('li')].map((li) => [li.textContent ?? '', li.getAttribute('data-final') ?? '']);
   /** Who said each caption, in order. */
   const sayers = (): string[] => [...container.querySelectorAll('li')].map((li) => li.getAttribute('data-participant') ?? '');
-  const sound = (stream: { said: { type: string }[] }) => stream.said.map((message) => {
+  const sound = (stream: { said: unknown[] }) => (stream.said as { type: string }[]).filter((m) => m.type !== 'view').map((message) => {
     const m = message as { type: string; startSample?: number; pcm?: Float32Array };
     return m.type === 'audio' ? `audio ${m.startSample}+${m.pcm!.length}` : m.type;
   });
+  const views = (stream: { said: unknown[] }) => (stream.said as { type: string }[]).filter((m) => m.type === 'view') as ({ type: 'view' } & Record<string, unknown>)[];
   /** A call that is under way: the control pressed and the microphone open. */
   async function calling() {
     const page = await setup();
@@ -164,7 +168,7 @@ describe('listening on a page', () => {
   it('sends what the microphone hears on the page\'s stream as its own track, and shows how loud it is', async () => {
     const { captures, streams } = await calling();
     await act(async () => { captures[0]!.opts.onSound(new Float32Array(1600), 0.4); captures[0]!.opts.onSound(new Float32Array(1600), 0.2); });
-    expect(streams[0]!.said[0]).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
+    expect(streams[0]!.said.find((m) => m.type === 'track')).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
     expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'audio 1600+1600']);
     expect(control().getAttribute('data-level')).toBe('0.2');
   });
@@ -251,10 +255,16 @@ describe('listening on a page', () => {
     expect(streams[0]!.closed).toBe(true);
   });
 
-  it('a call that never sent a sound opens no stream to end', async () => {
-    const { sent } = await calling();
-    await press();
-    expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(0);
+  it('reports the call starting and the microphone opening first, opening the stream before any sound', async () => {
+    const { sent, streams } = await calling();
+    expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(1);
+    expect(views(streams[0]!)).toEqual([
+      expect.objectContaining({ kind: 'phase', phase: 'starting' }),
+      expect.objectContaining({ kind: 'microphone', state: 'opening' }),
+      expect.objectContaining({ kind: 'output', state: 'opened' }),
+      expect.objectContaining({ kind: 'microphone', state: 'open' }),
+      expect.objectContaining({ kind: 'phase', phase: 'listening' }),
+    ]);
   });
 
   it('sends what the person types on their own track, with what they hand over, and nothing once the call is over', async () => {
@@ -274,7 +284,7 @@ describe('listening on a page', () => {
     await press();
     await act(async () => writeControl().click());
     expect(sound(streams[0]!)).toEqual(['track', 'write']);
-    expect(streams[0]!.said[0]).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
+    expect(streams[0]!.said.find((m) => m.type === 'track')).toEqual({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
     await act(async () => captures[0]!.opens());
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     expect(sound(streams[0]!)).toEqual(['track', 'write', 'audio 0+1600']);
@@ -430,12 +440,30 @@ describe('listening on a page', () => {
     expect(container.querySelector('[role=alert]')?.textContent).toBe('A call can start once the run settles.');
   });
 
-  it('lets the microphone go and says so when the stream ends under the call', async () => {
-    const { captures, streams } = await calling();
+  it('lets the microphone go and says so when the stream ends under the call, without opening a replacement stream', async () => {
+    const { captures, streams, sent } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.end());
     expect(captures[0]!.opts.signal.aborted).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('error');
     expect(container.querySelector('[role=alert]')?.textContent).toBe('The live stream ended.');
+    expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(1);
+  });
+
+  it('reports mute with its cause, microphone loss and phase, and sends the last observations before the track end', async () => {
+    const { captures, streams } = await calling();
+    await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
+    await act(async () => muteControl().click());
+    expect(views(streams[0]!).at(-1)).toMatchObject({ kind: 'mute', muted: true, by: 'button' });
+    await press();
+    const said = streams[0]!.said as { type: string; kind?: string; phase?: string; state?: string }[];
+    const endAt = said.findIndex((m) => m.type === 'end');
+    expect(endAt).toBeGreaterThan(0);
+    expect(said.slice(0, endAt).some((m) => m.type === 'view' && (m as { kind?: string }).kind === 'phase' && (m as { phase?: string }).phase === 'idle')).toBe(true);
+    expect(said.slice(0, endAt).some((m) => m.type === 'view' && (m as { kind?: string }).kind === 'microphone' && (m as { state?: string }).state === 'released')).toBe(true);
+    const failed = await setup();
+    await press();
+    await act(async () => failed.captures[0]!.refuses(new Error('No microphone.')));
+    expect(views(failed.streams[0]!).map((v) => v.kind === 'microphone' ? `mic:${String(v.state)}` : v.kind === 'phase' ? `phase:${String(v.phase)}` : String(v.kind))).toEqual(expect.arrayContaining(['mic:opening', 'mic:refused', 'phase:error']));
   });
 });

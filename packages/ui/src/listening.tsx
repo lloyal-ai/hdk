@@ -10,9 +10,9 @@
  * speaks as once it is said, each with whose it is, by its track on the stream. What the person types on the call is
  * sent on their track and heard there as if they had said it, with whatever they hand over with it.
  *
- * A call is a stream: it opens with the first thing the call sends, its first sound or what the person types first,
- * and is held until the call is over, so a harness holding it knows when a call begins and ends. Ending a call ends the view's track, and the stream is let go once the
- * harness has said the last of what was being said on it, so that is still shown.
+ * A call is a stream: it opens when the call starts, with its phase and microphone reports, and is held until the call
+ * is over, so a harness holding it knows when a call begins and ends. Ending a call ends the view's track, and the
+ * stream is let go once the harness has said the last of what was being said on it, so that is still shown.
  *
  * The hook gives a control its state and its actions and says nothing about layout: a view draws its own call.
  *
@@ -72,8 +72,8 @@ export interface Listening {
   start(): void;
   /** Let the microphone go. What was said stays, and what was being said is still finished. */
   stop(): void;
-  /** Mute the person, or let them be heard again. A new call starts unmuted. */
-  mute(muted: boolean): void;
+  /** Mute the person, or let them be heard again. A new call starts unmuted. `by` names who muted. */
+  mute(muted: boolean, by?: string): void;
   /** Say something in writing on the call: it is heard on the person's track as if they had said it, with whatever
    *  they hand over with it, roots already in the content store. Nothing is sent once the call is over. */
   write(text: string, attachments?: LiveWrite['attachments']): void;
@@ -93,7 +93,7 @@ const USER = { track: 'user', participant: 'user' } as const;
 interface Listener extends LiveFeature<State> {
   start(workletUrl: string, sampleRate: number): void;
   stop(): void;
-  mute(muted: boolean): void;
+  mute(muted: boolean, by: string): void;
   write(text: string, attachments?: LiveWrite['attachments']): void;
   voiceLevel(track: string): number;
 }
@@ -109,7 +109,7 @@ interface Call {
   /** The call is over now: hung up if it was not, and its stream let go. */
   over(): void;
   /** Mute the person, or let them be heard again: the microphone is told, as soon as it is open. */
-  mute(muted: boolean): void;
+  mute(muted: boolean, by?: string): void;
   /** What the person typed, sent on their track while the microphone is open. */
   write(text: string, attachments?: LiveWrite['attachments']): void;
   /** How loud a track of the harness's is sounding on the call's audio device; 0 once the device is let go. */
@@ -152,7 +152,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
       end: ({ track }) => { if (track === USER.track) over(); },
       // The stream going from under an open microphone is something the person is told.
       ended: (why) => {
-        hangUp('error', why ?? 'The live stream ended.');
+        hangUp('error', why ?? 'The live stream ended.', 'lost', false);
         release();
       },
     });
@@ -164,12 +164,16 @@ function listenerOver(live: LiveStreamHandle): Listener {
       leaveStream();
       leaveSound();
     }
-    function hangUp(to: HungUp, error?: string): void {
+    function hangUp(to: HungUp, error?: string, microphone: 'released' | 'refused' | 'lost' = 'released', observe = true): void {
       if (phase !== 'live') return;
       phase = 'finishing';
       capture.abort();
       sound.close();
       state.set({ captions: state.get().captions, level: 0, muted: false, phase: to, ...(error !== undefined ? { error } : {}) });
+      if (observe) {
+        live.report({ kind: 'microphone', state: microphone, ...(error !== undefined ? { detail: error } : {}) });
+        live.report({ kind: 'phase', phase: to, ...(error !== undefined ? { detail: error } : {}) });
+      }
       if (!live.end(USER.track)) release();
     }
     function over(): void {
@@ -178,6 +182,9 @@ function listenerOver(live: LiveStreamHandle): Listener {
     }
 
     // Taken in the gesture that started the call, which is where a browser lets an audio device start.
+    live.open();
+    live.report({ kind: 'phase', phase: 'starting' });
+    live.report({ kind: 'microphone', state: 'opening' });
     sound.open();
     state.set({ phase: 'starting', captions: [], level: 0, muted: false });
     /** Only a call whose microphone is open has anything to say of it. */
@@ -193,19 +200,22 @@ function listenerOver(live: LiveStreamHandle): Listener {
         live.sound({ ...USER, sampleRate }, samples);
         state.set({ ...state.get(), level });
       }),
-      onLost: whileLive((error) => hangUp('error', error.message)),
+      onLost: whileLive((error) => hangUp('error', error.message, 'lost')),
     }).then(
       whileLive((opened: LiveCapture) => {
         recording = opened;
         // Muted while it was opening: it is told now.
         if (state.get().muted) opened.mute(true);
         state.set({ ...state.get(), phase: 'listening' });
+        live.report({ kind: 'microphone', state: 'open' });
+        live.report({ kind: 'phase', phase: 'listening' });
       }),
-      whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'))),
+      whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'), 'refused')),
     );
-    const mute = whileLive((muted: boolean) => {
+    const mute = whileLive((muted: boolean, by: string) => {
       state.set({ ...state.get(), muted });
       recording?.mute(muted);
+      live.report({ kind: 'mute', muted, by });
     });
     const write = whileLive((text: string, attachments?: LiveWrite['attachments']) => live.write({ ...USER, sampleRate }, text, attachments));
     return { live: () => phase === 'live', hangUp, over, mute, write, voiceLevel: sound.level };
@@ -229,8 +239,8 @@ function listenerOver(live: LiveStreamHandle): Listener {
     stop() {
       call?.hangUp('idle');
     },
-    mute(muted) {
-      call?.mute(muted);
+    mute(muted, by = 'caller') {
+      call?.mute(muted, by);
     },
     write(text, attachments) {
       call?.write(text, attachments);
