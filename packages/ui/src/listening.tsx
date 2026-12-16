@@ -18,7 +18,7 @@
  *
  * @category UI
  */
-import type { LiveHeard, LiveWrite } from '@lloyal-labs/binding';
+import type { LiveHeard, LiveViewPhase, LiveWrite } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
 import { liveCapture } from './live-capture.js';
@@ -27,7 +27,7 @@ import { liveSound } from './live-sound.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { sentenceOf } from './sentence.js';
 
-export type ListeningPhase = 'idle' | 'starting' | 'listening' | 'error';
+export type ListeningPhase = LiveViewPhase;
 
 /** A stretch of what was said on the call: the person's as the harness heard it, and a participant's of the
  *  harness's as it was spoken. While the person is still saying it its text is replaced as more is heard; once
@@ -182,17 +182,19 @@ function listenerOver(live: LiveStreamHandle): Listener {
     }
 
     // Taken in the gesture that started the call, which is where a browser lets an audio device start.
-    live.open();
-    live.report({ kind: 'phase', phase: 'starting' });
-    live.report({ kind: 'microphone', state: 'opening' });
-    sound.open();
     state.set({ phase: 'starting', captions: [], level: 0, muted: false });
+    live.open();
+    if (phase === 'live') {
+      live.report({ kind: 'phase', phase: 'starting' });
+      live.report({ kind: 'microphone', state: 'opening' });
+      sound.open();
+    }
     /** Only a call whose microphone is open has anything to say of it. */
     const whileLive = <A extends unknown[]>(act: (...args: A) => void) => (...args: A): void => { if (phase === 'live') act(...args); };
     /** The microphone, once it is open: muting is done where the sound is recorded, so nothing heard while muted is
      *  ever handed on, and each piece it hands on is sent as it is. */
     let recording: LiveCapture | undefined;
-    liveCapture({
+    if (phase === 'live') liveCapture({
       workletUrl,
       signal: capture.signal,
       sampleRate,

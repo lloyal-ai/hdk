@@ -1,12 +1,13 @@
 import { isCount, isName } from './live-rules';
 
 /** What happened on the view's side of a stream, as the view saw it. */
-const PHASES = ['starting', 'listening', 'idle', 'error'] as const;
+export const PHASES = ['starting', 'listening', 'idle', 'error'] as const;
+export type LiveViewPhase = (typeof PHASES)[number];
 const MICROPHONE_STATES = ['opening', 'open', 'refused', 'lost', 'released'] as const;
 const OUTPUT_STATES = ['opened', 'closed'] as const;
 
 export type LiveViewEvent =
-  | { kind: 'phase'; phase: (typeof PHASES)[number]; detail?: string }
+  | { kind: 'phase'; phase: LiveViewPhase; detail?: string }
   | { kind: 'microphone'; state: (typeof MICROPHONE_STATES)[number]; detail?: string }
   | { kind: 'mute'; muted: boolean; by: string }
   | { kind: 'output'; state: (typeof OUTPUT_STATES)[number]; sampleRate?: number; baseLatency?: number; outputLatency?: number }

@@ -125,9 +125,9 @@ function readerOver(live: LiveStreamHandle): Reader {
       return () => {
         // The engine is told before the stream is let go, which is what closes it once its last user has left.
         hush();
+        sound.close();
         leaveStream();
         leaveSound();
-        sound.close();
         asked = [];
         set(IDLE);
       };

@@ -268,5 +268,6 @@ describe('reading an answer aloud', () => {
     expect(streams[0]!.closed).toBe(true);
     expect(sent.at(-1)).toEqual({ type: 'live:close', stream: 'live://s1' });
     expect(sound.calls.closes).toBe(1);
+    expect((streams[0]!.said as unknown as { type: string; kind?: string; state?: string }[]).some((m) => m.type === 'view' && m.kind === 'output' && m.state === 'closed')).toBe(true);
   });
 });

@@ -62,7 +62,8 @@ export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'heari
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
 
-/** The record's facts that the engine says to the view: every one but the view's own word on how far it has played. */
+/** The record's facts that the engine says to the view: the engine-sent stream events, not the view's played
+ *  position or reports. */
 type Said = Extract<LiveFact, LiveStreamEvent>;
 
 /** A live stream, as the harness holds it for as long as it is open. */

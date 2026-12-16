@@ -116,8 +116,7 @@ describe('listening on a page', () => {
   beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
   afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
 
-  async function setup(answer: LiveCapabilities | null = HEARS) {
-    const harness = liveHarness({ answer });
+  async function setup(answer: LiveCapabilities | null = HEARS, harness = liveHarness({ answer })) {
     const captures = microphone();
     const devices = speaker();
     container = document.createElement('div'); document.body.appendChild(container);
@@ -465,5 +464,13 @@ describe('listening on a page', () => {
     await press();
     await act(async () => failed.captures[0]!.refuses(new Error('No microphone.')));
     expect(views(failed.streams[0]!).map((v) => v.kind === 'microphone' ? `mic:${String(v.state)}` : v.kind === 'phase' ? `phase:${String(v.phase)}` : String(v.kind))).toEqual(expect.arrayContaining(['mic:opening', 'mic:refused', 'phase:error']));
+  });
+
+  it('keeps a synchronous live:open refusal as the error state and never opens the microphone', async () => {
+    const page = await setup(HEARS, liveHarness({ answer: HEARS, refuses: 'Calls are closed.' }));
+    await press();
+    expect(control().getAttribute('data-phase')).toBe('error');
+    expect(container.querySelector('[role=alert]')?.textContent).toBe('Calls are closed.');
+    expect(page.captures).toHaveLength(0);
   });
 });
