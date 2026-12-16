@@ -2,8 +2,29 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "outDir": "dist",
-    "rootDir": "src"
+    "rootDir": "src",
+    "baseUrl": ".",
+    "paths": {
+      "@lloyal-labs/media/node": [
+        "../media/dist/node.d.ts"
+      ]
+    }
   },
-  "include": ["src/**/*.ts"],
-  "references": [{ "path": "../binding" }, { "path": "../media" }, { "path": "../rig" }, { "path": "../agents" }]
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../binding"
+    },
+    {
+      "path": "../media"
+    },
+    {
+      "path": "../rig"
+    },
+    {
+      "path": "../agents"
+    }
+  ]
 }
