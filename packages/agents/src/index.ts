@@ -57,7 +57,7 @@ export type { BranchCheckpoint, SpineTurn } from './replay';
 
 export type { Toolkit } from './toolkit';
 export type { TraceWriter } from './trace-writer';
-export type { TraceEvent, TraceId } from './trace-types';
+export type { TraceEvent, TraceId, TraceVocabulary } from './trace-types';
 export type { AgentHandle } from './init';
 export type { SpineOptions } from './spine';
 
