@@ -12,6 +12,7 @@ import type { Operation } from 'effection';
 import { mkdirSync, openSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import './trace-types';
 
 /**
  * Open a session's trace file, closing it when the scope exits.
@@ -85,6 +86,12 @@ export function useTraceWriter(
           },
         };
       }
+      // The file says first when its clock began: every event's `ts` counts from that moment, so `timeOrigin + ts`
+      // is when it happened, on the same clock as anything else on this machine.
+      writer.write({
+        traceId: writer.nextId(), parentTraceId: null, ts: performance.now(),
+        type: 'trace:clock', timeOrigin: performance.timeOrigin, pid: process.pid,
+      });
     }
     try {
       yield* provide(writer);
