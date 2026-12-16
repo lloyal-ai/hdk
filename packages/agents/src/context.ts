@@ -86,11 +86,12 @@ export const Ingress = createContext<ContentIngress>(
 
 /**
  * Effection context holding the pool knobs a harness fixes once for every
- * pool and single agent under it: per-token epistemics on `agent:produce`
- * (`trace`), pruning a returned agent's branch at once (`pruneOnReturn`),
- * and whether the chat template delimits thinking (`enableThinking`). A pool
- * option given at the call still wins. Defaults to nothing set, so the
- * framework's own defaults apply (`false`, `false`, `true`).
+ * pool and single agent under it: the per-token trace (`trace`: each sampled
+ * token, each grammar binding, and per-token epistemics on `agent:produce`),
+ * pruning a returned agent's branch at once (`pruneOnReturn`), and whether the
+ * chat template delimits thinking (`enableThinking`). A pool option given at
+ * the call still wins. Defaults to nothing set, so the framework's own
+ * defaults apply (`false`, `false`, `true`).
  *
  * @category Agents
  */

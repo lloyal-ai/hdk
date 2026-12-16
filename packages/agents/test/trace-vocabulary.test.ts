@@ -31,6 +31,8 @@ const exists = (path: string): boolean => { try { statSync(join(REPO, path)); re
 interface Vocabulary {
   keys: string[];
   reasons: Map<string, string[]>;
+  isModule: boolean;
+  augmentsAgents: boolean;
 }
 
 const propertyName = (name: ts.PropertyName): string | null =>
@@ -60,8 +62,14 @@ function readVocabulary(relFile: string): Vocabulary {
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const keys: string[] = [];
   const reasons = new Map<string, string[]>();
-  const visit = (node: ts.Node): void => {
+  let augmentsAgents = false;
+  const visit = (node: ts.Node, inAgentsAugmentation: boolean): void => {
+    if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && node.name.text === '@lloyal-labs/lloyal-agents') {
+      ts.forEachChild(node, (child) => visit(child, true));
+      return;
+    }
     if (ts.isInterfaceDeclaration(node) && node.name.text === 'TraceVocabulary') {
+      if (inAgentsAugmentation) augmentsAgents = true;
       for (const member of node.members) {
         if (!ts.isPropertySignature(member) || member.name === undefined) continue;
         const key = propertyName(member.name);
@@ -71,10 +79,10 @@ function readVocabulary(relFile: string): Vocabulary {
         if (literals.length > 0) reasons.set(key, literals);
       }
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (child) => visit(child, inAgentsAugmentation));
   };
-  visit(source);
-  return { keys, reasons };
+  visit(source, false);
+  return { keys, reasons, isModule: ts.isExternalModule(source), augmentsAgents };
 }
 
 /** Every package that declares variants, by the file that declares them, and where its variants are emitted. */
@@ -126,6 +134,8 @@ describe('trace vocabulary is emitted', () => {
 
     it(`every variant ${name} declares has an emit site`, () => {
       expect(vocabulary.keys.length, `${file} declares variants`).toBeGreaterThan(0);
+      expect(vocabulary.isModule, `${file} must be a module to augment TraceVocabulary`).toBe(true);
+      if (name !== 'agents') expect(vocabulary.augmentsAgents, `${file} must augment @lloyal-labs/lloyal-agents`).toBe(true);
       expect(missing(emitted, vocabulary.keys), `declared in ${file}, written nowhere`).toEqual([]);
     });
   }

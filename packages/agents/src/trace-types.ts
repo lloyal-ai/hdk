@@ -36,12 +36,13 @@ interface TraceEventBase {
  *
  * One registry for the whole trace: the runtime's own events are declared here,
  * covering the full lifecycle of agent execution (scope open/close, prompt
- * formatting, branch creation/prefill/prune, agent pool ticks, tool
- * dispatch/result, reranker passes and retrieval scoring).
+ * formatting, branch creation/prefill/prune, agent pool ticks, each sample and
+ * grammar, tool dispatch/result, reranker passes and retrieval scoring).
  * A package that adds event variants of its own declares them in its own
  * `src/trace-types.ts`, by adding keys to this interface:
  *
  * ```ts
+ * export {};
  * declare module '@lloyal-labs/lloyal-agents' {
  *   interface TraceVocabulary { 'stream:hush': { participant: string } }
  * }
@@ -346,6 +347,17 @@ export interface TraceVocabulary {
     parsedContent: string | null;
     parsedToolCalls: Array<{ name: string; arguments: string }>;
   }
+
+  // ── Agent samples and grammars, while the pool traces ──
+  /** A token an agent sampled, recorded once the tick's commit has returned or the tick is abandoned. `written`:
+   *  whether it was committed onto the agent's branch, which a stop token never is, nor a token left unwritten at
+   *  the end of a stretch (`pool:agentWait`), nor any token of a commit that failed or of a tick abandoned before
+   *  its commit returned. `position` is where the branch stood when it was sampled. */
+  'agent:token': { agentId: number; token: number; text: string; stop: boolean; written: boolean; position: number }
+  /** The grammar an agent samples under, each time it is seated or set going again: the template's tool-call grammar,
+   *  lazy until one of its `triggers` (how many) appears; an eager one, a schema's or the terminal tool's alone; or
+   *  none set, so the branch samples under whatever it was forked with. */
+  'agent:grammar': { agentId: number; bound: 'lazy' | 'eager' | 'inherited'; triggers?: number }
 
   // ── Spine extension ──────────────────────────
   // Emitted by PoolContext.extendSpine whenever an orchestrator prefills

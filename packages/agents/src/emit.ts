@@ -13,6 +13,12 @@ import { type ContextPressure, finiteOrNull, pressureRecord } from './pressure';
 /** The settle-order batch as the wire declares it — one declaration, in `trace-types`. */
 export type SettleBatch = Extract<TraceEvent, { type: 'tool:settle_order' }>['batch'];
 
+/** A sampled token's fields, as `agent:token` declares them. */
+export type SampledToken = Pick<Extract<TraceEvent, { type: 'agent:token' }>, 'token' | 'text' | 'stop' | 'written' | 'position'>;
+
+/** A grammar binding's fields, as `agent:grammar` declares them. */
+export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers'>;
+
 /**
  * The projection from what the pool DID to what the wire says.
  *
@@ -53,6 +59,11 @@ export type Transition =
   | { kind: 'kept'; agent: Agent; childHandle: number; positionBefore: number; positionAfter: number }
   /** A speculative agent reached the end of a stretch and waits for it to be kept. */
   | { kind: 'waited'; agent: Agent; position: number }
+  /** A token sampled, recorded once the tick's commit has returned or the tick is abandoned: whether it was
+   *  written onto the branch, and where the branch stood when it was sampled. Trace-only, while the pool traces. */
+  | ({ kind: 'sampled'; agent: Agent } & SampledToken)
+  /** The grammar an agent was given as it was seated or set going again, or none. Trace-only, while the pool traces. */
+  | ({ kind: 'grammarSet'; agent: Agent } & GrammarSet)
   | { kind: 'formatted'; agent: Agent; promptText: string; taskContent: string; tokenCount: number; systemPrompt: string; tools?: string }
   | { kind: 'turn'; agent: Agent; parsed: ParseChatOutputResult }
   | { kind: 'produced'; agent: Agent; text: string; entropy?: number; surprisal?: number }
@@ -156,6 +167,14 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'waited':
       return [{ trace: { type: 'pool:agentWait', agentId: t.agent.id, position: t.position } }];
+    case 'sampled': {
+      const { kind: _kind, agent, ...payload } = t;
+      return [{ trace: { type: 'agent:token', agentId: agent.id, ...payload } }];
+    }
+    case 'grammarSet': {
+      const { kind: _kind, agent, ...payload } = t;
+      return [{ trace: { type: 'agent:grammar', agentId: agent.id, ...payload } }];
+    }
     case 'formatted':
       return [{ trace: {
         type: 'prompt:format', agentId: t.agent.id, promptText: t.promptText,

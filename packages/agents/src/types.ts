@@ -294,8 +294,9 @@ export interface AgentPoolOptions {
    *  omitted, agents complete only via stop token, free-text return, or
    *  hard-cut. */
   terminalToolName?: string;
-  /** Enable per-token entropy/surprisal on `agent:produce` events.
-   *  @default the {@link PoolDefaults} context's, else false */
+  /** Record the pool's per-token trace: every sampled token (`agent:token`), each grammar binding
+   *  (`agent:grammar`), and per-token entropy/surprisal on `agent:produce`; also populates
+   *  {@link AgentResult.trace}. @default the {@link PoolDefaults} context's, else false */
   trace?: boolean;
   /** Prune agent branches immediately when they voluntarily return via the
    *  terminal tool. Frees KV for remaining agents mid-pool. Only agents

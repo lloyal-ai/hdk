@@ -14,7 +14,7 @@ import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Completion, AfterAdmitDecision } from './Tool';
 import { decideAfterExecute, decideAfterAdmit, type Frame, type Resolved } from './hooks';
-import type { Emitter, Transition, SettleBatch } from './emit';
+import type { Emitter, Transition, SettleBatch, SampledToken, GrammarSet } from './emit';
 import { ContextPressure } from './pressure';
 import { prepareBatch } from './prepare-content';
 import type { AvailableAssets } from './available';
@@ -270,52 +270,65 @@ export class Executor {
     const waits = new Set<Agent>(S.waits);
     const entries: [Branch, number][] = [];
     const batch: Agent[] = [];
-    for (const a of d.agents) {
-      if (!set.has(a) || a.status !== 'active') continue;
-      a.waiting = false;
-      const { token, text, isStop } = a.working.produceSync();
-      if (isStop) {
-        // The strict parse belongs to the sample: it reads the parser state the
-        // sample left behind, before any sibling samples.
-        const parsed = a.extracting ? null : a.finalize(d.ctx);
-        out.produced.push({ agent: a, token, text, isStop, parsed });
-        continue;
+    // While the pool traces, each sample as it was taken: recorded once the commit below has returned or the tick
+    // is abandoned, so no write stands between the samples and their decode, and a cancellation still records
+    // every sample already taken (as unwritten).
+    const samples: { agent: Agent; sample: Omit<SampledToken, 'written'> }[] = [];
+    const written = new Set<Agent>();
+    try {
+      for (const a of d.agents) {
+        if (!set.has(a) || a.status !== 'active') continue;
+        a.waiting = false;
+        const position = a.working.position;
+        const { token, text, isStop } = a.working.produceSync();
+        if (d.trace) samples.push({ agent: a, sample: { token, text, stop: isStop, position } });
+        if (isStop) {
+          // The strict parse belongs to the sample: it reads the parser state the
+          // sample left behind, before any sibling samples.
+          const parsed = a.extracting ? null : a.finalize(d.ctx);
+          out.produced.push({ agent: a, token, text, isStop, parsed });
+          continue;
+        }
+        // A speculative agent whose policy says a stretch ends at this token leaves it unwritten, a sample being an
+        // observation, and is not stepped again until its orchestrator keeps the stretch. Like the stop token's
+        // parse above, it is about the token just sampled: the one thing decided here rather than in the schedule.
+        if (waits.has(a) && a.unkept && d.policy.shouldWait?.(a, text)) {
+          a.waiting = true;
+          d.emit.trace({ kind: 'waited', agent: a, position: a.working.position });
+          continue;
+        }
+        entries.push([a.working, token]);
+        batch.push(a);
+        if (d.trace) {
+          const entropy = a.working.modelEntropy();
+          const surprisal = a.working.modelSurprisal(token);
+          a.accumulateTokenWithTrace(text, entropy, surprisal);
+          this.observe(a);
+          yield* d.emit.emit({ kind: 'produced', agent: a, text, entropy, surprisal });
+        } else {
+          a.accumulateToken(text);
+          this.observe(a);
+          yield* d.emit.emit({ kind: 'produced', agent: a, text });
+        }
       }
-      // A speculative agent whose policy says a stretch ends at this token leaves it unwritten, a sample being an
-      // observation, and is not stepped again until its orchestrator keeps the stretch. Like the stop token's
-      // parse above, it is about the token just sampled: the one thing decided here rather than in the schedule.
-      if (waits.has(a) && a.unkept && d.policy.shouldWait?.(a, text)) {
-        a.waiting = true;
-        d.emit.trace({ kind: 'waited', agent: a, position: a.working.position });
-        continue;
-      }
-      entries.push([a.working, token]);
-      batch.push(a);
-      if (d.trace) {
-        const entropy = a.working.modelEntropy();
-        const surprisal = a.working.modelSurprisal(token);
-        a.accumulateTokenWithTrace(text, entropy, surprisal);
-        this.observe(a);
-        yield* d.emit.emit({ kind: 'produced', agent: a, text, entropy, surprisal });
-      } else {
-        a.accumulateToken(text);
-        this.observe(a);
-        yield* d.emit.emit({ kind: 'produced', agent: a, text });
-      }
-    }
 
-    // 5. One batched decode for every produced token. Its outcome is recorded
-    //    like a prefill's and the interpreter's ladder reads it: a failure for
-    //    room leaves every branch in the batch intact, so it is theirs to give
-    //    way, not the pool's to end.
-    if (entries.length > 0) {
-      try {
-        yield* commit(d.store, entries);
-        out.commit = { agents: batch, outcome: { ok: true }, pressure: new ContextPressure(d.ctx, d.pressureOpts) };
-      } catch (err) {
-        const de = decodeErrorOf(err);
-        out.commit = { agents: batch, outcome: { ok: false, rc: de?.rc, partial: de?.partial, message: toError(err).message, err }, pressure: null };
+      // 5. One batched decode for every produced token. Its outcome is recorded
+      //    like a prefill's and the interpreter's ladder reads it: a failure for
+      //    room leaves every branch in the batch intact, so it is theirs to give
+      //    way, not the pool's to end.
+      if (entries.length > 0) {
+        try {
+          yield* commit(d.store, entries);
+          for (const a of batch) written.add(a);
+          out.commit = { agents: batch, outcome: { ok: true }, pressure: new ContextPressure(d.ctx, d.pressureOpts) };
+        } catch (err) {
+          const de = decodeErrorOf(err);
+          out.commit = { agents: batch, outcome: { ok: false, rc: de?.rc, partial: de?.partial, message: toError(err).message, err }, pressure: null };
+        }
       }
+    } finally {
+      // An agent samples once a tick, so its sample was written when the agent is in a batch whose commit succeeded.
+      for (const { agent, sample } of samples) d.emit.trace({ kind: 'sampled', agent, ...sample, written: written.has(agent) });
     }
     return out;
   }
@@ -450,7 +463,7 @@ export class Executor {
         a.transition('active');
         a.resetTurn();
         if (a.extracting && d.terminalGrammar) {
-          a.working.setGrammar(d.terminalGrammar);
+          this.bindGrammar(a, { bound: 'eager', grammar: d.terminalGrammar });
           const terminal = d.terminalToolName === null ? undefined : d.tools.get(d.terminalToolName);
           if (terminal?.grammarOrder === 'sampleFirst') a.working.setGrammarOrder('sampleFirst');
         } else this.applyLazyGrammar(a);
@@ -631,11 +644,12 @@ export class Executor {
 
   /** Eager grammar (schema agents) beats the lazy tool-call grammar; with no
    *  tools the template's tool grammar is deliberately NOT installed, so a
-   *  no-tool agent is free to wander back to prose. */
+   *  no-tool agent is free to wander back to prose, under whatever its branch
+   *  was forked with. */
   applyLazyGrammar(a: Agent): void {
     const d = this.d;
     if (d.eagerGrammar) {
-      a.working.setGrammar(d.eagerGrammar);
+      this.bindGrammar(a, { bound: 'eager', grammar: d.eagerGrammar });
     } else if (d.tools.size > 0 && a.fmt.grammar && a.fmt.grammarLazy && a.fmt.grammarTriggers.length > 0) {
       const triggers = a.fmt.grammarTriggers.map(t => {
         if (t.type === GrammarTriggerType.WORD) {
@@ -644,8 +658,23 @@ export class Executor {
         }
         return t;
       });
-      a.working.setGrammarLazy(a.fmt.grammar, triggers);
-    }
+      this.bindGrammar(a, { bound: 'lazy', grammar: a.fmt.grammar, triggers });
+    } else this.bindGrammar(a, { bound: 'inherited' });
+  }
+
+  /** Bind an agent's grammar and record the binding, when the pool traces: one operation, so no binding path
+   *  can omit the trace. */
+  private bindGrammar(a: Agent, binding:
+    | { bound: 'eager'; grammar: string }
+    | { bound: 'lazy'; grammar: string; triggers: Parameters<Branch['setGrammarLazy']>[1] }
+    | { bound: 'inherited' }): void {
+    if (binding.bound === 'eager') a.working.setGrammar(binding.grammar);
+    else if (binding.bound === 'lazy') a.working.setGrammarLazy(binding.grammar, binding.triggers);
+    if (!this.d.trace) return;
+    const payload: GrammarSet = binding.bound === 'lazy'
+      ? { bound: 'lazy', triggers: binding.triggers.length }
+      : { bound: binding.bound };
+    this.d.emit.trace({ kind: 'grammarSet', agent: a, ...payload });
   }
 
   // ── Tools ────────────────────────────────────────────────────

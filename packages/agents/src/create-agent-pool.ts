@@ -74,7 +74,9 @@ export interface CreateAgentPoolOpts {
   pruneOnReturn?: boolean;
   /** A policy of your own, in place of the one the budget derives. Never with `budget` or `guards`. */
   policy?: AgentPolicy;
-  /** Per-token entropy/surprisal on `agent:produce`. @default the {@link PoolDefaults} context's, else false */
+  /** Record the pool's per-token trace: every sampled token (`agent:token`), each grammar binding
+   *  (`agent:grammar`), and per-token entropy/surprisal on `agent:produce`.
+   *  @default the {@link PoolDefaults} context's, else false */
   trace?: boolean;
   /**
    * Explicit parent branch for warm path (Continuous Context).
