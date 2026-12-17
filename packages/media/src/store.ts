@@ -47,7 +47,9 @@ export function readBlob(store: AttachmentStore, d: Descriptor, what: string): U
 export function verifiedStore(store: AttachmentStore, root: Attachment, manifest: AttachmentManifest): AttachmentStore {
   const bytes = new Map<string, Uint8Array>();
   bytes.set(manifest.config.digest, readBlob(store, manifest.config, 'config'));
-  for (const rep of representationsOf(manifest)) bytes.set(rep.digest, readBlob(store, rep, `${rep.mediaType} representation`));
+  for (const rep of representationsOf(manifest)) {
+    if (!bytes.has(rep.digest)) bytes.set(rep.digest, readBlob(store, rep, `${rep.mediaType} representation`));
+  }
   return {
     putBlob: (blob, mediaType, annotations) => store.putBlob(blob, mediaType, annotations),
     putAttachment: (parts) => store.putAttachment(parts),
