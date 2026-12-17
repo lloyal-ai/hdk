@@ -48,3 +48,9 @@ export type VoiceEvent =
   | { type: 'voice:result'; requestId: string; result: VoiceResult }
   | { type: 'voice:error'; requestId: string; message: string }
   | { type: 'voice:cancelled'; requestId: string };
+
+/** The terms a bias actually carries: trimmed, empties dropped, order kept. Every mechanism reads the same
+ *  list, so a caller cannot disagree with a transcriber about what counts as a word. */
+export function normalizeBiasTerms(bias?: TranscriptBias): string[] {
+  return (bias?.terms ?? []).map(term => term.trim()).filter(term => term.length > 0);
+}

@@ -8,7 +8,7 @@ import { lexer } from 'marked';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import { toString } from 'mdast-util-to-string';
-import { headingsOf, linksOf, anchorsOf, splitStreaming, admitUrl, REMARK_PLUGINS } from '../src/prose';
+import { headingsOf, linksOf, anchorsOf, spokenOf, splitStreaming, admitUrl, REMARK_PLUGINS } from '../src/prose';
 
 /** A body's tree as the renderer reads it: its one plugin list, transforms run. */
 const reader = unified().use(remarkParse).use(REMARK_PLUGINS);
@@ -291,5 +291,69 @@ describe('splitStreaming', () => {
     expect(r.bytesLexed).toBe(r.bytesWhole);
     const half = replay(document.slice(0, Math.floor(document.length / 2)), DELTA);
     expect(half.bytesWhole / half.bytesSplit).toBeLessThan(r.bytesWhole / r.bytesSplit);
+  });
+});
+
+describe('spokenOf', () => {
+  const words = (body: string, options?: Parameters<typeof spokenOf>[1]): string[] => spokenOf(body, options).map((passage) => passage.text);
+
+  it('is what a body reads as aloud, a passage for each block, with the silence that follows it', () => {
+    const body = '# The finding\n\nIt **holds** in _both_ cases.\n\n- First point.\n- Second point, with `code`.\n\n> A quoted line.';
+    expect(spokenOf(body)).toEqual([
+      { text: 'The finding', pauseAfterMs: 700 },
+      { text: 'It holds in both cases.', pauseAfterMs: 500 },
+      { text: 'First point.', pauseAfterMs: 500 },
+      { text: 'Second point, with code.', pauseAfterMs: 500 },
+      { text: 'A quoted line.', pauseAfterMs: 500 },
+    ]);
+  });
+
+  it('rests longer where a section ends: before a heading, and at a rule', () => {
+    expect(spokenOf('One.\n\n## Next\n\nTwo.\n\n---\n\nThree.')).toEqual([
+      { text: 'One.', pauseAfterMs: 1000 },
+      { text: 'Next', pauseAfterMs: 700 },
+      { text: 'Two.', pauseAfterMs: 1000 },
+      { text: 'Three.', pauseAfterMs: 500 },
+    ]);
+  });
+
+  it('reads a list inside a list an item at a time, in the order the page shows them', () => {
+    expect(words('1. First.\n   - Under the first.\n2. Second.')).toEqual(['First.', 'Under the first.', 'Second.']);
+  });
+
+  it('says a link by its text and never by its address', () => {
+    expect(words('See [the report](https://example.com/r) for more.')).toEqual(['See the report for more.']);
+    expect(words('It is at https://example.com/r today.')).toEqual(['It is at today.']);
+  });
+
+  it('leaves out what a caller says is not to be read, and closes the gap it leaves', () => {
+    const numbered = (text: string): boolean => /^\[?\d+\]?$/.test(text.trim());
+    expect(words('The rate fell [1](https://a.example) , then rose [[2]](https://b.example).', { omitLink: numbered }))
+      .toEqual(['The rate fell, then rose.']);
+  });
+
+  it('points to what has no reading where it stands: code, a table, a figure, an equation', () => {
+    const body = 'Before.\n\n```js\nconst a = 1;\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n![a chart](https://example.com/c.png)\n\n$$\nx^2\n$$\n\nAfter.';
+    expect(spokenOf(body)).toEqual([
+      { text: 'Before.', pauseAfterMs: 500 },
+      { text: 'See the code below.', pauseAfterMs: 500 },
+      { text: 'See the table below.', pauseAfterMs: 500 },
+      { text: 'See the figure below.', pauseAfterMs: 500 },
+      { text: 'See the equation below.', pauseAfterMs: 500 },
+      { text: 'After.', pauseAfterMs: 500 },
+    ]);
+  });
+
+  it('says a picture inside a sentence nothing, and passes raw html over', () => {
+    expect(words('The chart ![a chart](https://example.com/c.png) shows it.\n\n<div>markup</div>\n\nDone.')).toEqual(['The chart shows it.', 'Done.']);
+  });
+
+  it('points in the words a view gives it', () => {
+    expect(words('```\ncode\n```\n\n| a |\n| - |\n| 1 |', { cues: { code: 'Code, on the page.' } })).toEqual(['Code, on the page.', 'See the table below.']);
+  });
+
+  it('reads nothing from a body with nothing to say', () => {
+    expect(spokenOf('')).toEqual([]);
+    expect(spokenOf('---')).toEqual([]);
   });
 });

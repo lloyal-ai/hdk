@@ -88,9 +88,19 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
       return 0;
     },
 
+    *fastForwardSpine(_agent: Agent): Operation<number> {
+      return 0;
+    },
+
+    *keep(_agent: Agent): Operation<number> {
+      return 0;
+    },
+
     canFit(_estimatedSuffixTokens: number): boolean {
       return true;
     },
+
+    stage(): void {},
   };
 
   return { ctx, spawnedIds, agents };

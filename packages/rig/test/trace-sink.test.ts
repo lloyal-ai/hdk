@@ -35,13 +35,35 @@ describe('useTraceWriter mirror', () => {
       tw.write(ev({ traceId: 3 }));
       tw.flush();
     });
-    expect(sent.map((s) => s.agentId)).toEqual([7, 3, -1]);
-    expect(sent[0].callId).toBe('call_1');
-    expect(sent[1].callId).toBeUndefined();
-    expect(sent[1].event.type).toBe('branch:prefill');
+    // The file's clock first, then the three writes.
+    expect(sent.map((s) => s.agentId)).toEqual([-1, 7, 3, -1]);
+    expect(sent[1].callId).toBe('call_1');
+    expect(sent[2].callId).toBeUndefined();
+    expect(sent[2].event.type).toBe('branch:prefill');
     const file = readdirSync(dir).find((f) => f.startsWith('trace-'));
     expect(file).toBeDefined();
-    expect(readFileSync(join(dir, file!), 'utf8').trim().split('\n')).toHaveLength(3);
+    expect(readFileSync(join(dir, file!), 'utf8').trim().split('\n')).toHaveLength(4);
+  });
+
+  it('types the clock from the one registry: its fields are declared there, and a field it does not declare is refused', () => {
+    const clock: TraceEvent = { traceId: 1, parentTraceId: null, ts: 0, type: 'trace:clock', timeOrigin: 0, pid: 1 };
+    // @ts-expect-error a field the variant does not declare
+    const invented: TraceEvent = { traceId: 2, parentTraceId: null, ts: 0, type: 'trace:clock', timeOrigin: 0, pid: 1, offset: 3 };
+    expect([clock.type, invented.type]).toEqual(['trace:clock', 'trace:clock']);
+  });
+
+  it('opens the file with its clock: every event\'s wall-clock time is that origin plus its ts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'trace-sink-'));
+    const sent: AgentTraceEvent[] = [];
+    await run(function* () {
+      const tw = yield* useTraceWriter(dir, true, (e) => sent.push(e));
+      tw.flush();
+    });
+    const file = readdirSync(dir).find((f) => f.startsWith('trace-'))!;
+    const [first] = readFileSync(join(dir, file), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as TraceEvent);
+    expect(first).toMatchObject({ type: 'trace:clock', parentTraceId: null, timeOrigin: performance.timeOrigin, pid: process.pid });
+    // The pane sees what the file sees.
+    expect(sent.map((s) => s.event.type)).toEqual(['trace:clock']);
   });
 
   it('dev off: Null writer, no mirror', async () => {
@@ -65,7 +87,7 @@ describe('useTraceWriter mirror', () => {
       tw.write(ev({ agentId: 1 }));
       return undefined;
     });
-    expect(sent).toHaveLength(1);
-    expect(sent[0].agentId).toBe(1);
+    // The clock, which a live consumer reads without a file as well, then the write.
+    expect(sent.map((s) => [s.event.type, s.agentId])).toEqual([['trace:clock', -1], ['scope:open', 1]]);
   });
 });

@@ -2,8 +2,20 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "outDir": "dist",
-    "rootDir": "src"
+    "rootDir": "src",
+    "baseUrl": ".",
+    "paths": {
+      "@lloyal-labs/binding/node": [
+        "../binding/dist/node.d.ts"
+      ]
+    }
   },
-  "include": ["src/**/*.ts"],
-  "references": [{ "path": "../binding" }]
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../binding"
+    }
+  ]
 }

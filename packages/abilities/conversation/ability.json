@@ -1,0 +1,9 @@
+{
+  "name": "conversation",
+  "abilityProtocolVersion": "3.0",
+  "protocol": {
+    "name": "conversation",
+    "useWhen": "holding a spoken call with the person: answering, handing work to sub-agents, and telling them what came back.",
+    "tools": ["create_task", "read_tasks", "update_task", "delete_task"]
+  }
+}

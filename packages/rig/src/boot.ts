@@ -32,12 +32,13 @@ import { Ingress, NSeqMax } from '@lloyal-labs/lloyal-agents';
 import type { AbilityFactory } from './ability-types';
 import { createBus } from '@lloyal-labs/binding';
 import type { EventBus } from '@lloyal-labs/binding';
-import { ipc, ndjson } from '@lloyal-labs/binding/node';
+import { ipc, ndjson, tryLiveChannels } from '@lloyal-labs/binding/node';
 import type { Binding } from '@lloyal-labs/binding/node';
 import { createContentIngress, MAX_DOCUMENT_BYTES, DOCUMENT_UPLOAD_TIMEOUT_MS } from '@lloyal-labs/media/node';
 import type { ConfigTable, ConfigOf, ModelFamily, OriginOf } from './config';
 import { loadYml, runnerConfig } from './config-layering';
 import { bindServices, trunkOptions } from './provision';
+import { LiveChannelsCtx } from './live-channels';
 import { install } from './install';
 import { acquire } from './acquire';
 import type { Installed } from './install';
@@ -166,7 +167,7 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
     let acquired: Installed;
     try {
       acquired = yield* install({
-        projectRoot, model, totalBytes: os.totalmem(),
+        projectRoot, model, totalBytes: os.totalmem(), env: bootEnv,
         report: (ev) => { events.send(ev as unknown as E); progress(ev); },
         ...(bridged ? {
           controls: installCommands,
@@ -190,7 +191,7 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
     // Owned from the request: a halt while the weights load still frees the context when it arrives.
     const ctx = yield* acquire(() => createResidentContext(resident, trunkOptions(acquired.services, model)), (c) => c.dispose?.());
     yield* NSeqMax.set(resident.branches ?? DEFAULT_N_SEQ_MAX);
-    yield* bindServices(acquired.services, model);
+    yield* bindServices(acquired.services, model, bootEnv);
 
     const traceWriter = yield* useTraceWriter((cfg as { sources: { outputDir: string } }).sources.outputDir, dev, (ev) => events.send(ev as unknown as E));
     yield* RunnerCtx.set({
@@ -202,6 +203,9 @@ export function bootEdge<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>, 
       initialQuery,
     });
     yield* Ingress.set(ingress);
+    // One session in this process, so its stream channels are the process's own: the ports a desktop shell hands over,
+    // and none in a terminal or under a shell that cannot pass one.
+    yield* LiveChannelsCtx.set(tryLiveChannels());
     if (dev) yield* ensure(startHostResources((ev) => events.send(ev as unknown as E)));
 
     try {
@@ -264,7 +268,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
     // boot with its reason rather than at the port.
     let acquired: Installed;
     try {
-      acquired = yield* install({ projectRoot, model, totalBytes: os.totalmem(), report: progressOnStderr() });
+      acquired = yield* install({ projectRoot, model, totalBytes: os.totalmem(), env: bootEnv, report: progressOnStderr() });
     } catch (err) {
       return yield* exit(1, message(err));
     }
@@ -293,7 +297,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
         yield* NSeqMax.set(resident.branches ?? DEFAULT_N_SEQ_MAX);
         // Per session, off the artifacts the boot already acquired: each session binds its own instances,
         // they live as long as it does, and one session's failure to bind is its own death, not the host's.
-        yield* bindServices(acquired.services, model);
+        yield* bindServices(acquired.services, model, bootEnv);
         if (dev) yield* ensure(startHostResources((ev) => m.uiChannel.send(ev as unknown as E)));
         const traceWriter = yield* useTraceWriter((cfg as { sources: { outputDir: string } }).sources.outputDir, dev, (ev) => m.uiChannel.send(ev as unknown as E));
         yield* RunnerCtx.set(makeServedRunner<ConfigOf<T>, OriginOf<T>>(cfg, {
@@ -301,6 +305,9 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
           table: loaded.table, origin: loaded.origin, sessionOriginMap: loaded.sessionOriginMap, frozen: loaded.frozen,
         }));
         yield* Ingress.set(ingress);
+        // Several sessions share this process, so each is told where its own streams' channels arrive: the sockets
+        // its view opens for them.
+        yield* LiveChannelsCtx.set(m.live);
         yield* app.harness(m.context, m.uiChannel, m.commands);
       },
     });
@@ -331,7 +338,7 @@ export function bootServed<T extends ConfigTable, E, C>(app: HarnessApp<T, E, C>
     });
     http.on('clientError', (_err, socket) => socket.destroy());
     http.listen(port, bindHost);
-    server.on('connection', (socket) => driver.serveConnection(socket as unknown as OwnedConnection));
+    server.on('connection', (socket, request) => driver.serveConnection(socket as unknown as OwnedConnection, request.url));
     console.log(
       `\n${opts.name ?? 'harness'} serving on ws://${bindHost}:${port}` +
       ` — up to ${maxNativeSessions} resident browser session(s), ${resident.branches ?? DEFAULT_N_SEQ_MAX} branches each` +

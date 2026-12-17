@@ -30,8 +30,12 @@ the mechanism — whenever the promise is new.
   its name ends; an entry nothing holds ends at once.
 - **R5 — a failed rebuild changes nothing.** A factory that refuses its new configuration under a run leaves
   the current entry serving, restores the stored config, and says why.
+- **R6 — a run handed attachments as it runs takes every source that reads them.** Such a run says so, and
+  takes each source whose `readsAttachments` says it reads what a run is staged with, though none is staged
+  yet. A source of its own files with nothing in it stays out, as does a source switched off.
 
-Scenarios: `ability-reconfigured-under-a-run` (R1–R4), `ability-rebuild-fails-under-a-run` (R5).
+Scenarios: `ability-reconfigured-under-a-run` (R1–R4), `ability-rebuild-fails-under-a-run` (R5),
+`run-staged-later` (R6).
 
 ## Running
 

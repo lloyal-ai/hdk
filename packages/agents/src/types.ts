@@ -83,10 +83,11 @@ export interface ToolContext {
   pressurePercentAvailable?: number;
   /**
    * Assets available to the run at this call: the roots the host staged the
-   * pool with, then every root any agent's tool result has admitted so far,
-   * in admission order. Roots only — reading one costs no KV; the content
-   * store resolves it. Availability is not projection: nothing here is in
-   * the model's context unless a branch admitted it.
+   * pool with, every root any agent's tool result has admitted so far, and
+   * every root the host has staged while the run runs (`PoolContext.stage`),
+   * each once, in the order it first came. Roots only — reading one costs no
+   * KV; the content store resolves it. Availability is not projection:
+   * nothing here is in the model's context unless a branch admitted it.
    */
   attachments?: readonly Attachment[];
 }
@@ -150,6 +151,8 @@ export interface AgentTaskSpec {
   assignedAbility?: string;
   /** The application's label for this spawn — see {@link SpawnSpec.key}. */
   key?: string;
+  /** Work on a fork of its own branch, kept or discarded by the orchestrator — see {@link SpawnSpec.speculative}. */
+  speculative?: boolean;
 }
 
 /**
@@ -291,8 +294,9 @@ export interface AgentPoolOptions {
    *  omitted, agents complete only via stop token, free-text return, or
    *  hard-cut. */
   terminalToolName?: string;
-  /** Enable per-token entropy/surprisal on `agent:produce` events.
-   *  @default the {@link PoolDefaults} context's, else false */
+  /** Record the pool's per-token trace: every sampled token (`agent:token`), each grammar binding
+   *  (`agent:grammar`), and per-token entropy/surprisal on `agent:produce`; also populates
+   *  {@link AgentResult.trace}. @default the {@link PoolDefaults} context's, else false */
   trace?: boolean;
   /** Prune agent branches immediately when they voluntarily return via the
    *  terminal tool. Frees KV for remaining agents mid-pool. Only agents

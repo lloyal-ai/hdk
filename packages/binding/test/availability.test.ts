@@ -2,7 +2,7 @@
  * Can this harness take work, and if not, why — the one question a view asks.
  *
  * Two facts answer it and neither answers it alone. The host reports the SESSION
- * (queued behind other users, warming, live, gone); the transport reports the
+ * (queued behind other users, warming, ready, gone); the transport reports the
  * CONNECTION (connecting, connected, dropped). A queued session has a perfectly
  * healthy socket and cannot take work. A session that ended is followed by a
  * close that, read alone, is indistinguishable from a network failure — and the
@@ -28,8 +28,8 @@ describe('availabilityOf', () => {
     expect(availabilityOf({ phase: 'warming' }, 'connected')).toBe('warming');
   });
 
-  it('live over a healthy socket is the only state that takes work', () => {
-    expect(availabilityOf({ phase: 'live' }, 'connected')).toBe('ready');
+  it('a ready session over a healthy socket is the only state that takes work', () => {
+    expect(availabilityOf({ phase: 'ready' }, 'connected')).toBe('ready');
   });
 
   it('a session that ended reads as ended, and the close that follows does not overwrite it', () => {
@@ -41,8 +41,8 @@ describe('availabilityOf', () => {
     expect(availabilityOf({ phase: 'draining' }, 'connected')).toBe('ended'); // going away; no work
   });
 
-  it('a live session whose socket drops is a transport loss, not an ending', () => {
-    expect(availabilityOf({ phase: 'live' }, 'lost')).toBe('lost');
+  it('a ready session whose socket drops is a transport loss, not an ending', () => {
+    expect(availabilityOf({ phase: 'ready' }, 'lost')).toBe('lost');
     expect(availabilityOf({ phase: 'queued' }, 'lost')).toBe('lost');
   });
 

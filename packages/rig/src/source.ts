@@ -20,6 +20,13 @@ export abstract class Source<TChunk = unknown> {
   abstract readonly name: string;
   /** Data access tools provided by this source */
   abstract get tools(): Tool[];
+  /**
+   * Whether this source reads the assets a run is staged with, so that it has something to read once a run is
+   * handed attachments, though none are staged yet. A source whose contents are its own reads none. Only the source
+   * can say: {@link promptData} is a function of the assets for one source and ignores them for another, and from
+   * outside the two look the same.
+   */
+  get readsAttachments(): boolean { return false; }
 
   /** Reranker instance, injected at construction by the ability factory. Used by {@link createScorer}. */
   protected _reranker: Reranker | null = null;

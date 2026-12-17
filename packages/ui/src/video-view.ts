@@ -7,7 +7,7 @@
  * @category UI
  */
 import { representationUrl, sourceUrl } from '@lloyal-labs/media';
-import type { Asset } from './assets.js';
+import type { Asset } from '@lloyal-labs/media';
 
 /** One video, ready to play: its original when kept, and the frames and transcript the model was given. */
 export interface VideoView {

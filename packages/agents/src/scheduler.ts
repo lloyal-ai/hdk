@@ -10,6 +10,7 @@ import { type ContextPressure } from './pressure';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type ExtendRequest,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
+  leases, keepsStretches,
 } from './state';
 
 /**
@@ -102,8 +103,9 @@ export function nudgeItem(
   ctx: SessionContext, agent: Agent, message: string, call: { tool: string; callId: string; args: string },
 ): PrefillItem {
   const result = { error: message };
-  const tokens = buildToolResultDelta(ctx, JSON.stringify(result), call.callId, { enableThinking: agent.fmt.enableThinking });
-  return { kind: 'nudge', rail: 'token', agent, tokens, toolName: call.tool, callId: call.callId, args: call.args, result };
+  const resultStr = JSON.stringify(result);
+  const tokens = buildToolResultDelta(ctx, resultStr, call.callId, { enableThinking: agent.fmt.enableThinking });
+  return { kind: 'nudge', rail: 'token', agent, tokens, toolName: call.tool, callId: call.callId, args: call.args, result, resultStr };
 }
 
 export class DefaultScheduler implements Scheduler {
@@ -121,7 +123,7 @@ export class DefaultScheduler implements Scheduler {
     const S: Schedule = {
       hold: false, halts: [], drops: [], finishes: [],
       spawns: [], refusedSpawns: [], extends: [], rejectedExtends: [],
-      prefills: [], stall: [], abandoned: [], dispatch: [], decode: [],
+      prefills: [], stall: [], abandoned: [], dispatch: [], decode: [], waits: [],
       pressure: P0, alive: 0, remaining, mode: this.opts.recovery, roster: state.agents, close: false,
     };
 
@@ -177,9 +179,9 @@ export class DefaultScheduler implements Scheduler {
       if (req.discarded) continue;   // nobody awaits it, and no fork was made: nothing to give back
       const cost = spawnCells(req);
       if (cost > headroom) { waitingSpawns.push({ req, on: 'pressure_init' }); continue; }
-      if (sequences <= 0) { waitingSpawns.push({ req, on: 'no_sequence' }); continue; }
+      if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); continue; }
       if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); continue; }
-      S.spawns.push(req); headroom -= cost; room -= cost; spent += cost; sequences--; seated++;
+      S.spawns.push(req); headroom -= cost; room -= cost; spent += cost; sequences -= leases(req); seated++;
     }
     // An extend is admitted like everything else: against headroom. The spine
     // is the one branch that cannot be pruned and replayed, so it is never
@@ -272,7 +274,12 @@ export class DefaultScheduler implements Scheduler {
         decide({ agent: a, reason: 'terminal_cap', done: true, exitReason: 'terminal_cap', recovery: { type: 'salvage' } });
         continue;
       }
+      // A working turn at the end of a stretch is not stepped until the stretch is kept. Every verdict above
+      // still reached it, and a wait is not progress below: it ends only when the orchestrator acts.
+      const inStretches = keepsStretches(a, signals.orchestratorDone);
+      if (a.waiting && inStretches) continue;
       S.decode.push(a);
+      if (inStretches) S.waits.push(a);
     }
 
     // 3. Retries: due ones re-dispatch; wind-down abandons the rest. Parks are

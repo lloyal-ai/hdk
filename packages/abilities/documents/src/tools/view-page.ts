@@ -3,7 +3,8 @@ import type { Operation } from 'effection';
 import { Tool, TOOL_ATTACHMENTS_KEY, CallingAgent } from '@lloyal-labs/lloyal-agents';
 import type { JsonSchema, ToolContext } from '@lloyal-labs/lloyal-agents';
 import type { DocumentMeta } from '@lloyal-labs/media';
-import { pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import { pageAddress } from '@lloyal-labs/media';
+import { named, unknownDocument, NO_DOCUMENTS } from '../documents-index';
 import type { DocumentsIndex } from '../documents-index';
 import type { IndexFor } from './search-documents';
 
@@ -66,11 +67,11 @@ export class ViewPageTool extends Tool<{ document: string; page: number; figure?
     const index: DocumentsIndex = yield* call(() => this._indexFor(context?.attachments ?? []));
     if (index.documents.length === 0) return { error: NO_DOCUMENTS };
     const doc = index.find(args.document ?? '');
-    if (!doc) return { error: unknownDocument(args.document ?? '', index) };
+    if (!doc) return unknownDocument(args.document ?? '', index);
     const page = doc.meta.pages.find((p) => p.page === args.page);
     if (!page) return { error: `Page ${args.page} is out of range: ${doc.meta.title} has ${doc.meta.pageCount} pages.` };
 
-    const where = { document: doc.meta.title, id: doc.id, page: page.page };
+    const where = { ...named(doc), page: page.page };
     // "Before" means the model actually received it, which only the agent's
     // booked history knows — a view the pool rejected never happened.
     const agent = yield* CallingAgent.get();
@@ -91,11 +92,11 @@ export class ViewPageTool extends Tool<{ document: string; page: number; figure?
           : `Page ${page.page} has ${figures.length} figure(s); figure must be between 1 and ${figures.length}.` };
       }
       return { ...where, ...again, figure: args.figure, ...(fig.caption ? { caption: fig.caption } : {}),
-        cite: pageCite(doc.attachment, page.page), [TOOL_ATTACHMENTS_KEY]: [fig.root] };
+        cite: pageAddress(doc.attachment, page.page), [TOOL_ATTACHMENTS_KEY]: [fig.root] };
     }
 
     if (!projectable(page)) return { ...where, note: `Page ${page.page} is text only — read_document gives you its text.` };
     if (!page.render) return { ...where, note: `Page ${page.page} is not archived as an image.` };
-    return { ...where, ...again, cite: pageCite(doc.attachment, page.page), [TOOL_ATTACHMENTS_KEY]: [page.render] };
+    return { ...where, ...again, cite: pageAddress(doc.attachment, page.page), [TOOL_ATTACHMENTS_KEY]: [page.render] };
   }
 }

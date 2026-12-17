@@ -159,8 +159,8 @@ describe('reconstructBranch', () => {
       const orig = ctx._storePrefill.bind(ctx);
       ctx._storePrefill = async (h, t) => { prefills++; return orig(h, t); };
       yield* replayTurns(fork, [
-        { userContent: 'u1', assistantContent: 'a1' },
-        { userContent: 'u2', assistantContent: 'a2' },
+        { kind: 'extend', userContent: 'u1', assistantContent: 'a1' },
+        { kind: 'extend', userContent: 'u2', assistantContent: 'a2' },
       ]);
       expect(prefills).toBe(2);
       return null;

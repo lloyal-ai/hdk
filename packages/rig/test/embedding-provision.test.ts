@@ -75,7 +75,7 @@ describe('embedding provisioning', () => {
     const events: InstallStepEvent[] = [];
     const controls = createSignal<InstallCommand, void>();
     const result = await run(function* () {
-      const job = yield* spawn(() => install({ projectRoot: '/p', model: family({ id: model }), totalBytes: 16 * 1024 ** 3, controls, report: e => {
+      const job = yield* spawn(() => install({ projectRoot: '/p', model: family({ id: model }), totalBytes: 16 * 1024 ** 3, env: {}, controls, report: e => {
         events.push(e);
         if (e.steps.some(s => s.status === 'failed')) controls.send({ type: 'install:retry' });
       } }));
@@ -103,7 +103,7 @@ describe('embedding provisioning', () => {
     const commands: InstallCommand[] = [{ type: 'install:use_file', step: 'embedding', path: '/embed.gguf' }];
     const result = await run(function* () {
       const job = yield* spawn(() => install({
-        projectRoot: '/p', model: current, totalBytes: 16 * 1024 ** 3, controls,
+        projectRoot: '/p', model: current, totalBytes: 16 * 1024 ** 3, env: {}, controls,
         persist: () => (current = blocks({ id: model, pooling: 'mean', path: '/embed.gguf' })),
         report: (e) => {
           const failed = e.steps.some((s) => s.id === 'transcription' && s.status === 'failed');

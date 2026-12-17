@@ -17,12 +17,16 @@
  */
 export {
   asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, DERIVE_PREFIX, DIGEST_PATTERN,
-  EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf,
+  EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf, uniqueAttachments,
 } from './attachment';
 export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 
 export { ContentLost, NullAttachmentStore } from './store';
 export type { AttachmentStore } from './store';
+
+// What a root is, read from its manifest by the same rules, over the content plane or from the store.
+export { assetFrom, assetNeeds, readAsset } from './asset';
+export type { Asset, AssetManifest } from './asset';
 
 export { materialize, NoContentIngress } from './ingress';
 export type { ContentIngress, MaterializeOpts, PreparedContent, ProjectorInput } from './ingress';
@@ -32,9 +36,12 @@ export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO
 // A video: frames composed by the host into one attachment, its transcript
 // beside them, its timeline in the config slot.
 export {
-  asTranscript, asVideoMeta, composeVideo, durationRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE,
+  composeVideo, durationRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
 } from './video';
-export type { Transcript, VideoInput, VideoMeta, VideoSampling } from './video';
+export type { VideoInput } from './video';
+// What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
+export { asTranscript, asVideoMeta, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+export type { Transcript, VideoMeta, VideoSampling } from './video-format';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
 // stamps, mixes and cuts, written once against it. The page's decoder is in `./client`.
@@ -49,11 +56,15 @@ export type { ClipDecoder, DecodedSound, PreparedVideo, PrepareProgress, Sampled
 export { DOCUMENT_CONFIG_TYPE, asDocumentMeta, pagesOf } from './document';
 export type { DocumentMeta, SectionOrigin } from './document';
 
-export { AUDIO_CONFIG_TYPE, AUDIO_MEDIA_TYPE, DEFAULT_AUDIO_ADMISSION, audioAdmission, commonAdmission, audioLimitsAt, asAudioMeta, inspectPcmWav, resolveAudio } from './audio';
+export { AUDIO_CONFIG_TYPE, AUDIO_MEDIA_TYPE, DEFAULT_AUDIO_ADMISSION, audioAdmission, commonAdmission, audioLimitsAt, asAudioMeta, decodePcmWav, inspectPcmWav, resolveAudio, WAV_HEADER_BYTES } from './audio';
 export type { AdmittedAudio, AudioAdmission, AudioLimits, AudioMeta } from './audio';
 
 // The client half of the content plane: every door derived from the one origin a
-// bridge reports, and the citation grammar a view resolves against its own roots.
+// bridge reports, and the citation grammar, written and read here, that a view resolves against its own roots.
 export {
-  ATTACHMENT_SCHEME, blobUploadsUrl, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, parseAttachmentHref, parseAttachmentMoment, pushBlob, representationUrl, resolvePrefix, sourceUrl,
+  ATTACHMENT_SCHEME, attachmentId, blobUploadsUrl, configUrl, ingestMedia, ingressUrl, isAttachmentUrl, manifestUrl, momentAddress,
+  namedRoots, pageAddress, parseAttachmentHref, parseAttachmentMoment, pushBlob, representationUrl, resolvePrefix, sourceUrl,
 } from './content-urls';
+
+// What a name a model passes back in a tool call answers to.
+export { byName } from './reference';

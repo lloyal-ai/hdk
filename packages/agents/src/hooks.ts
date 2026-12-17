@@ -37,7 +37,7 @@ import type {
   ToolLifecycleHooks,
   ExecuteDecision,
   AdmitDecision,
-  FollowUp,
+  AfterAdmitDecision,
   ReturnDecision,
 } from './Tool';
 import { ToolRetryError } from './Tool';
@@ -81,7 +81,7 @@ export const defaultAfterExecute = (i: AfterExecuteInput): ExecuteDecision =>
 export const defaultBeforeAdmit = (_i: BeforeAdmitInput): AdmitDecision => ({ type: 'drop' });
 
 /** Today's behaviour when no contributor decides: no follow-up. */
-export const defaultAfterAdmit = (_i: AfterAdmitInput): FollowUp => ({ type: 'none' });
+export const defaultAfterAdmit = (_i: AfterAdmitInput): AfterAdmitDecision => ({ type: 'none' });
 
 /** Today's behaviour when no contributor decides: the policy's capture is the result. */
 export const defaultOnReturn = (i: OnReturnInput): ReturnDecision => ({ type: 'accept', result: i.result });
@@ -99,7 +99,7 @@ export interface Frame extends ToolLifecycleHooks {
   beforeDispatch: readonly ToolGuard[];
   afterExecute: (i: AfterExecuteInput) => ExecuteDecision;
   beforeAdmit: (i: BeforeAdmitInput) => AdmitDecision;
-  afterAdmit: (i: AfterAdmitInput) => FollowUp;
+  afterAdmit: (i: AfterAdmitInput) => AfterAdmitDecision;
   onReturn: (i: OnReturnInput) => ReturnDecision;
 }
 
@@ -197,7 +197,7 @@ export function decideBeforeAdmit(input: BeforeAdmitInput, c: Contributors): Res
 }
 
 /** The result is admitted and on the agent's ledger. */
-export function decideAfterAdmit(input: AfterAdmitInput, c: Contributors): Resolved<FollowUp> {
+export function decideAfterAdmit(input: AfterAdmitInput, c: Contributors): Resolved<AfterAdmitDecision> {
   for (const { by, hooks } of afterwards(c)) {
     const decision = hooks.afterAdmit?.(input);
     if (decision) return { decision, by };

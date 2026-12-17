@@ -1,13 +1,12 @@
 // Fork-IPC round-trip smoke for the `bridge` transport (Node fork branch).
 // GPU-free: a stub "harness" over the fork IPC channel, no model.
 // Run AFTER `tsc -b`:  node packages/binding/test/__fork-smoke.mjs
-import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import core from "../dist/index.js";
 import node from "../dist/node.js";
 
 const { createBus } = core;
-const { ipc } = node;
+const { ipc, forkEngine } = node;
 const __filename = fileURLToPath(import.meta.url);
 
 if (process.env.__BIND_CHILD) {
@@ -20,7 +19,8 @@ if (process.env.__BIND_CHILD) {
   bus.send({ type: "hello" });
 } else {
   // PARENT: fork the child and assert the frame round-trips both ways.
-  const child = fork(__filename, [], {
+  // The shell end of the channel: the same opener every host uses, so the smoke also pins the encoding.
+  const child = forkEngine(__filename, {
     env: { ...process.env, __BIND_CHILD: "1" },
   });
   const seen = { ready: false, event: false, cmdEcho: false };
@@ -33,7 +33,7 @@ if (process.env.__BIND_CHILD) {
     console.error("FAIL — fork round-trip incomplete:", seen);
     process.exit(1);
   };
-  child.on("message", (m) => {
+  child.onMessage((m) => {
     if (m?.t === "ready") {
       seen.ready = true;
       child.send({ t: "command", payload: { type: "ping" } });
@@ -42,6 +42,6 @@ if (process.env.__BIND_CHILD) {
     if (m?.t === "cmd-echo") seen.cmdEcho = true;
     if (seen.ready && seen.event && seen.cmdEcho) finish(true);
   });
-  child.on("error", () => finish(false));
+  child.onEnd((end) => { if (end.error) finish(false); });
   setTimeout(() => finish(false), 5000);
 }

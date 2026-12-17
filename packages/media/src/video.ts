@@ -13,47 +13,15 @@ import { representationsOf, sourceOf } from './attachment';
 import type { Attachment, Descriptor } from './attachment';
 import { AUDIO_MEDIA_TYPE, inspectPcmWav, recordingOf } from './audio';
 import type { AudioAdmission } from './audio';
-import { ContentLost } from './store';
+import { readBlob } from './store';
 import type { AttachmentStore } from './store';
+import { storedAsset } from './asset';
 import { imageSize, PROJECTOR_FORMATS, VIDEO_CONTAINER_TYPES, sniffMediaType } from './media-type';
-
-export const VIDEO_CONFIG_TYPE = 'application/vnd.lloyal.video.v1+json' as const;
-export const TRANSCRIPT_MEDIA_TYPE = 'application/vnd.lloyal.transcript.v1+json' as const;
+import { asTranscript, asVideoMeta, followOneAnother, increasing, isMs, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE, withinClip } from './video-format';
+import type { Transcript, VideoMeta, VideoSampling } from './video-format';
 
 /** The quality a video frame is encoded at, as a canvas takes it (0 to 1): by the page, and by a host that decodes. */
 export const FRAME_JPEG_QUALITY = 0.85;
-
-/** How a clip was sampled into frames. */
-export interface VideoSampling {
-  fps: number;
-  /** A timestamp joins the layout after the frame that crosses each interval; 0 disables them. In a
-   *  stored timeline it is the interval the marks were laid out at, which {@link markInterval} may
-   *  have widened past the policy's. */
-  timestampIntervalMs: number;
-  maxFrames: number;
-}
-
-/** A video's timeline: what each representation is, and when. */
-export interface VideoMeta {
-  width: number;
-  height: number;
-  durationMs: number;
-  /** Frames in time order; `frame` indexes the manifest's representations. */
-  frames: { tMs: number; frame: number }[];
-  /** The representation shown before playback, a frame index. */
-  poster: number;
-  sampling: VideoSampling;
-  /** The soundtrack's windows in time order; `audio` indexes the manifest's
-   *  representations. The original plays with sound; these are what a model
-   *  that hears is given. Absent when the clip had no soundtrack. */
-  soundtrack?: { startMs: number; endMs: number; audio: number }[];
-}
-
-/** What a transcription service heard, segment by segment, on the clip's timeline. */
-export interface Transcript {
-  provenance: Record<string, string>;
-  segments: { startMs: number; endMs: number; text: string; language?: string }[];
-}
 
 /**
  * One video as the projector takes it: frames on a timeline, behind one
@@ -68,49 +36,6 @@ export interface VideoInput {
   timestampsMs: number[];
   timestampIntervalMs: number;
   notes?: { atMs: number; text: string }[];
-}
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
-const isMs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-/** Strictly increasing times, the order the native video input requires. */
-const increasing = (times: readonly unknown[]): boolean => times.every((t, i) => isMs(t) && (i === 0 || t > (times[i - 1] as number)));
-/** Spans in time order, each starting where or after the one before it ends. */
-const followOneAnother = (spans: readonly { startMs: number; endMs: number }[]): boolean =>
-  spans.every((s, i) => i === 0 || s.startMs >= spans[i - 1].endMs);
-/** A span inside a clip of `durationMs`. */
-const withinClip = (startMs: unknown, endMs: unknown, durationMs: number): boolean =>
-  isMs(startMs) && isMs(endMs) && startMs <= endMs && endMs <= durationMs;
-/** Narrow parsed JSON to a {@link Transcript}, or refuse it. */
-export function asTranscript(json: unknown): Transcript | null {
-  if (!isObj(json) || !isObj(json.provenance) || !Array.isArray(json.segments)) return null;
-  const segmentOk = (s: unknown): boolean =>
-    isObj(s) && isMs(s.startMs) && isMs(s.endMs) && s.startMs <= s.endMs && typeof s.text === 'string' &&
-    (s.language === undefined || typeof s.language === 'string');
-  return Object.values(json.provenance).every(v => typeof v === 'string') && json.segments.every(segmentOk)
-    ? json as unknown as Transcript
-    : null;
-}
-
-/** Narrow parsed JSON to a {@link VideoMeta}, or refuse it. */
-export function asVideoMeta(json: unknown): VideoMeta | null {
-  if (!isObj(json)) return null;
-  const { width, height, durationMs, frames, poster, sampling } = json;
-  const positive = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
-  const frameOk = (f: unknown): boolean => isObj(f) && isMs(f.tMs) && isMs(f.frame);
-  const timesOk = (fs: unknown[]): boolean => {
-    const times = fs.map(f => (f as { tMs: unknown }).tMs);
-    return increasing(times) && isMs(durationMs) && (times[times.length - 1] as number) <= durationMs;
-  };
-  const samplingOk = isObj(sampling) && typeof sampling.fps === 'number' && Number.isFinite(sampling.fps) && sampling.fps > 0 &&
-    isMs(sampling.timestampIntervalMs) && positive(sampling.maxFrames);
-  const soundtrackOk = json.soundtrack === undefined || (Array.isArray(json.soundtrack) && isMs(durationMs) &&
-    json.soundtrack.every(w => isObj(w) && withinClip(w.startMs, w.endMs, durationMs) && isMs(w.audio)) &&
-    followOneAnother(json.soundtrack as { startMs: number; endMs: number }[]));
-  return positive(width) && positive(height) && isMs(durationMs) && Array.isArray(frames) && frames.length > 0 &&
-    frames.every(frameOk) && timesOk(frames) && isMs(poster) &&
-    samplingOk && soundtrackOk
-    ? json as unknown as VideoMeta
-    : null;
 }
 
 /**
@@ -331,33 +256,22 @@ export function resolveSoundtrack(store: AttachmentStore, root: Attachment, limi
   });
 }
 
-/** A stored video read back, every blob it is read from verified: its manifest, timeline, representations and transcript. */
+/** A stored video read back through media's reader of what a root is ({@link storedAsset}), every blob it is read
+ *  from verified: its manifest, timeline, representations and transcript, its frames images and its soundtrack
+ *  windows recordings. */
 function storedVideo(store: AttachmentStore, root: Attachment, caller: string) {
-  const manifest = store.getManifest(root.digest);
-  if (!manifest) throw new ContentLost(`video ${root.digest.slice(0, 19)}… is not in the content store, or its bytes no longer hash to its digest`);
-  if (manifest.config.mediaType !== VIDEO_CONFIG_TYPE) {
-    throw new Error(`${caller}: ${root.digest.slice(0, 19)}… is not a video in this store`);
-  }
-  const read = (d: Descriptor, what: string): Uint8Array => {
-    const bytes = store.get(d.digest);
-    if (!bytes) throw new ContentLost(`the ${what} ${d.digest.slice(0, 19)}… is missing or no longer hashes to its digest`);
-    return bytes;
-  };
-  const meta = asVideoMeta(JSON.parse(new TextDecoder().decode(read(manifest.config, 'timeline'))));
-  if (!meta) throw new Error(`${caller}: the video timeline is not well formed`);
+  const { manifest, asset } = storedAsset(store, root);
+  if (asset?.kind !== 'video') throw new Error(`${caller}: ${root.digest.slice(0, 19)}… is not a video in this store`);
+  const { meta } = asset;
   const reps = representationsOf(manifest);
-  const transcriptRep = reps.find(r => r.mediaType === TRANSCRIPT_MEDIA_TYPE);
-  const transcript = transcriptRep
-    ? asTranscript(JSON.parse(new TextDecoder().decode(read(transcriptRep, 'transcript'))))
-    : null;
-  if (transcriptRep && !transcript) throw new Error(`${caller}: the stored transcript is not well formed`);
   meta.frames.forEach(f => {
     if (!PROJECTOR_FORMATS.includes(reps[f.frame]?.mediaType)) throw new Error(`${caller}: frame ${f.frame} is not an image`);
   });
   meta.soundtrack?.forEach(w => {
     if (reps[w.audio]?.mediaType !== AUDIO_MEDIA_TYPE) throw new Error(`${caller}: soundtrack representation ${w.audio} is not a recording`);
   });
-  return { manifest, meta, reps, transcript, read };
+  const read = (d: Descriptor, what: string): Uint8Array => readBlob(store, d, what);
+  return { manifest, meta, reps, transcript: asset.transcript ?? null, read };
 }
 
 /**
@@ -367,19 +281,27 @@ function storedVideo(store: AttachmentStore, root: Attachment, caller: string) {
  * video plays. The frames' and recordings' blobs and the original are reused;
  * only the window's timeline and its share of the transcript are written.
  *
+ * A span is half-open on the video's clock: it holds the moment it starts at
+ * and not the one it ends at, so spans laid end to end hold every frame once.
+ * A span given no end runs to the end of the video.
+ *
  * @throws {ContentLost} If the video or what it is read from is gone.
- * @throws If the root is not a video, or the span is empty or holds no frame.
+ * @throws {RangeError} If the span is not a whole-millisecond start and, if it has one, a later end, or holds no frame.
+ * @throws If the root is not a video.
  *
  * @category Media
  */
-export function videoWindow(store: AttachmentStore, root: Attachment, span: { fromMs: number; toMs: number }): Attachment {
+export function videoWindow(store: AttachmentStore, root: Attachment, span: { fromMs: number; toMs?: number }): Attachment {
   const { fromMs, toMs } = span;
-  if (!isMs(fromMs) || !isMs(toMs)) throw new Error('videoWindow: the span is two times in whole milliseconds');
-  if (fromMs > toMs) throw new Error('videoWindow: the span ends before it starts');
+  if (!isMs(fromMs) || (toMs !== undefined && !isMs(toMs))) throw new RangeError('videoWindow: the span is two times in whole milliseconds, or a start alone');
+  if (toMs !== undefined && fromMs > toMs) throw new RangeError('videoWindow: the span ends before it starts');
+  const end = toMs ?? Infinity;
   const { manifest, meta, reps, transcript } = storedVideo(store, root, 'videoWindow');
-  const overlaps = (s: { startMs: number; endMs: number }): boolean => s.startMs < toMs && s.endMs > fromMs;
-  const frames = meta.frames.filter(f => f.tMs >= fromMs && f.tMs <= toMs);
-  if (frames.length === 0) throw new Error(`videoWindow: no frame of this video falls between ${fromMs} and ${toMs} ms`);
+  const overlaps = (s: { startMs: number; endMs: number }): boolean => s.startMs < end && s.endMs > fromMs;
+  const frames = meta.frames.filter(f => f.tMs >= fromMs && f.tMs < end);
+  if (frames.length === 0) {
+    throw new RangeError(`videoWindow: no frame of this video falls ${toMs === undefined ? `from ${fromMs} ms to its end` : `between ${fromMs} and ${toMs} ms`}`);
+  }
   const soundtrack = (meta.soundtrack ?? []).filter(overlaps);
   const said = transcript?.segments.filter(overlaps) ?? [];
   return commitVideo(

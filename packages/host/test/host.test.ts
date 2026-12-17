@@ -89,7 +89,7 @@ describe("ModelRuntimeHost", () => {
       expect(started).toEqual(["A", "B"]);
       // C is parked at `queued` (never materialised).
       expect(phases.get("C")).toEqual(["queued"]);
-      expect(phases.get("A")).toEqual(["queued", "warming", "live"]);
+      expect(phases.get("A")).toEqual(["queued", "warming", "ready"]);
 
       // Release A → its context disposes, the slot frees, and the FIFO head (C)
       // is admitted into it. Await the halt (deterministic teardown), then wait
@@ -105,11 +105,11 @@ describe("ModelRuntimeHost", () => {
       expect(phases.get("A")).toEqual([
         "queued",
         "warming",
-        "live",
+        "ready",
         "draining",
         "reaped",
       ]);
-      expect(phases.get("C")).toEqual(["queued", "warming", "live"]);
+      expect(phases.get("C")).toEqual(["queued", "warming", "ready"]);
       expect(started).toEqual(["A", "B", "C"]);
     });
 
@@ -251,7 +251,7 @@ describe("ModelRuntimeHost", () => {
       // The crashing harness reached the terminal `died` (never draining/reaped),
       // yet its context was still disposed + the slot freed — and the throw did
       // NOT propagate up the spawn to take down the pump.
-      expect(phases.get("boom")).toEqual(["queued", "warming", "live", "died"]);
+      expect(phases.get("boom")).toEqual(["queued", "warming", "ready", "died"]);
       expect(disposed).toEqual(["boom"]); // context freed despite the crash
       expect(host.sessions.has("boom")).toBe(false);
 
@@ -464,7 +464,7 @@ describe("ModelRuntimeHost", () => {
       yield* waitFor(() => phasesW.includes("reaped"), "W's context freed");
       const after: string[] = [];
       host.admit({ sessionId: "W", onState: (s) => after.push(s.phase) });
-      yield* waitFor(() => after.includes("live"), "W admitted again once freed");
+      yield* waitFor(() => after.includes("ready"), "W admitted again once freed");
     });
   });
 

@@ -44,8 +44,8 @@ const forked = vi.hoisted(() => {
   const fork = vi.fn(() => { state.child = makeChild(); return state.child; });
   return { state, fork };
 });
-vi.mock('node:child_process', () => ({ fork: forked.fork }));
 
+import { engineChildOf } from '@lloyal-labs/binding/node';
 import { bridgeConnection } from '../../relay/src/index';
 import type { RelaySocket } from '../../relay/src/index';
 
@@ -90,9 +90,12 @@ const relay: Adapter = {
   name: 'relay — a child process per connection',
   async serve(body) {
     const socket = new FakeSocket();
-    const dispose = bridgeConnection(socket as unknown as RelaySocket, { harness: { bin: 'the-harness-bin' } });
+    const dispose = bridgeConnection(socket as unknown as RelaySocket, {
+      harness: { bin: 'the-harness-bin' },
+      fork: ((...args: unknown[]) => engineChildOf((forked.fork as unknown as (...a: unknown[]) => never)(...args))) as never,
+    });
     const child = forked.state.child!;
-    child.emit('message', { t: 'ready' });   // the child's own ready: relay reads it as `live`
+    child.emit('message', { t: 'ready' });   // the child's own ready frame: relay reads it as the `ready` phase
     try {
       await body({ socket, endHarness: async () => { child.emit('exit', 0, null); await tick(); } });
     } finally {

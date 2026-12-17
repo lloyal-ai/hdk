@@ -15,8 +15,16 @@ export { connectProjection, availabilityOf } from "./projection";
 export type { Bridge, Frame, Snapshot, Projection, WireStatus, Availability } from "./projection";
 export type { SessionState, SessionFrame } from "./session";
 export { isRequestId } from './request';
+export { normalizeBiasTerms } from './voice';
 export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias, VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from './voice';
 export type { UntranscribedWindow, VideoAudioRef, VideoCapabilities, VideoCommand, VideoEvent, VideoFrameRef } from './video';
+export { isLiveAddress, isLiveStreamCommand, liveAddress, liveSocketPath, readLiveSocketPath } from './live';
+export { isLiveViewReport } from './view';
+export type { LiveAudio, LiveCapabilities, LiveCommand, LiveEvent, LiveHeard, LiveHearing, LivePlayed, LiveRetainedTrack, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveWrite } from './live';
+export type { LiveViewEvent, LiveViewPhase, LiveViewReport } from './view';
+export type { EngineChannel } from './channel';
+export { channelOver } from './carrier';
+export type { Carrier } from './carrier';
 import type { SessionFrame } from "./session";
 
 export interface EventBus<T> {

@@ -163,6 +163,32 @@ export const isAttachmentUrl = (url: string): boolean =>
 /** What follows the scheme in an address, or nothing when the url is not one. */
 const addressed = (href: string): string => (isAttachmentUrl(href) ? href.slice(ATTACHMENT_SCHEME.length) : '');
 
+/** How many hex digits of a root's digest name it in an address. */
+const ID_LENGTH = 12;
+
+/** A root's name in an address: the first twelve hex digits of its digest. It
+ *  is the asset's own identity, copied from tool output like any id, never an
+ *  ordinal that several parties must order the same way. A view resolves it
+ *  against the digests it already holds and requires exactly one match
+ *  ({@link resolvePrefix}). */
+export const attachmentId = (root: Descriptor): string =>
+  root.digest.slice(root.digest.indexOf(':') + 1).slice(0, ID_LENGTH);
+
+/** The address of a page of a document: what a model copies into its report. */
+export const pageAddress = (root: Descriptor, page: number): string =>
+  `${ATTACHMENT_SCHEME}${attachmentId(root)}/page/${page}`;
+
+/** The address of a moment in a video, its time written as the video marks it
+ *  to the model (`1m5.00s`: whole minutes, then seconds to the hundredth), so a
+ *  model copies the mark it read and {@link parseAttachmentMoment} reads it back.
+ *  A time between two hundredths is written to the millisecond (`0m0.254s`), so
+ *  the address opens where the moment is and never before it. */
+export function momentAddress(root: Descriptor, tMs: number): string {
+  const minutes = Math.floor(tMs / 60_000);
+  const seconds = (tMs - minutes * 60_000) / 1000;
+  return `${ATTACHMENT_SCHEME}${attachmentId(root)}/t/${minutes}m${seconds.toFixed(tMs % 10 === 0 ? 2 : 3)}s`;
+}
+
 /** The citation grammar the documents ability emits and the model copies:
  *  `attachment://<digest prefix>/page/<n>`. The prefix is the asset's own
  *  identity, resolved by the view against digests it already holds. */
@@ -184,4 +210,19 @@ export function parseAttachmentMoment(href: string): { prefix: string; tMs: numb
 export function resolvePrefix(prefix: string, digests: readonly string[]): string | null {
   const hits = digests.filter((d) => d.replace(/^sha256:/, '').startsWith(prefix));
   return hits.length === 1 ? hits[0] : null;
+}
+
+/** A run's roots by the names addresses give them: each root once, in the
+ *  order given, with its {@link attachmentId}. Two roots that share a name are
+ *  refused, since an address naming one would name both, and
+ *  {@link resolvePrefix} would answer neither. */
+export function namedRoots<R extends Descriptor>(roots: readonly R[]): { id: string; root: R }[] {
+  const named = [...new Map(roots.map((root) => [root.digest, root] as const)).values()].map((root) => ({ id: attachmentId(root), root }));
+  const seen = new Map<string, R>();
+  for (const { id, root } of named) {
+    const other = seen.get(id);
+    if (other) throw new Error(`two roots share the name ${id} (${other.digest} and ${root.digest}); an address could not name one of them`);
+    seen.set(id, root);
+  }
+  return named;
 }

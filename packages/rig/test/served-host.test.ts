@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { run, sleep, suspend } from 'effection';
 import type { Operation } from 'effection';
+import { liveSocketPath } from '@lloyal-labs/binding';
 import { createServedHostDriver } from '../src/served-host';
 import type { SessionContext } from '@lloyal-labs/sdk';
 
@@ -47,13 +48,13 @@ describe('createServedHostDriver', () => {
       driver.serveConnection(socket as never);
       yield* sleep(20);
       expect(driver.occupancy).toBe(1);
-      expect(socket.phases()).toEqual(['queued', 'warming', 'live']);
+      expect(socket.phases()).toEqual(['queued', 'warming', 'ready']);
       expect(socket.sent.some((f) => (f as { frame: { t: string; payload?: { type: string } } }).frame.payload?.type === 'hello')).toBe(true);
       socket.close();
       yield* sleep(20);
       expect(driver.occupancy).toBe(0);
       // The session plane ends with the socket: a client that closed hears nothing further, not even its reap.
-      expect(socket.phases().at(-1)).toBe('live');
+      expect(socket.phases().at(-1)).toBe('ready');
       expect(log).toEqual([]);
     });
     expect(ran).toHaveLength(1);
@@ -102,7 +103,7 @@ describe('createServedHostDriver', () => {
       driver.serveConnection(b as never);
       yield* sleep(30);
       expect(a.phases().at(-1)).toBe('died');
-      expect(b.phases().at(-1)).toBe('live');
+      expect(b.phases().at(-1)).toBe('ready');
       expect(driver.occupancy).toBe(1);
       expect(log).toHaveLength(1);
       expect(log[0]).toMatch(/died: Error: reranker/);
@@ -133,6 +134,86 @@ describe('createServedHostDriver', () => {
       // `died` is terminal too: neither connection has a harness behind it any more.
       expect(a.closeCalls, 'a died session left its socket open').toBeGreaterThan(0);
       expect(b.closeCalls, 'a died session left its socket open').toBeGreaterThan(0);
+    });
+  });
+  describe('a live stream\'s socket', () => {
+    /** A host with one session whose harness listens for its streams' channels, or does not. */
+    function* hosted(listens: boolean) {
+      const got: { stream: string; channel: { send(m: unknown): void; close(): void } }[] = [];
+      const sessions: string[] = [];
+      const driver = yield* createServedHostDriver<{ type: string }, { type: string }>({
+        maxNativeSessions: 2,
+        buildContext: async () => fakeContext(),
+        *run(m, sessionId): Operation<void> {
+          sessions.push(sessionId);
+          if (listens) m.live.onChannel((stream, channel) => got.push({ stream, channel }));
+          yield* suspend();
+        },
+        log: () => {},
+      });
+      const session = fakeSocket();
+      driver.serveConnection(session as never);
+      yield* sleep(20);
+      return { driver, session, sessions, got };
+    }
+
+    it('reaches the session it names, as that stream\'s channel, framed for a socket', async () => {
+      await run(function* () {
+        const { driver, sessions, got } = yield* hosted(true);
+        const stream = fakeSocket();
+
+        driver.serveConnection(stream as never, `/app${liveSocketPath(sessions[0]!, 'live://a1')}?key=k`);
+
+        expect(driver.occupancy).toBe(1);
+        expect(got.map((g) => g.stream)).toEqual(['live://a1']);
+        got[0]!.channel.send({ type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 });
+        expect(stream.sent).toEqual([{ type: 'track', track: 'agent', participant: 'agent', sampleRate: 24_000 }]);
+        // The socket is the stream's alone: the session closing the channel closes it.
+        got[0]!.channel.close();
+        expect(stream.closeCalls).toBe(1);
+      });
+    });
+
+    it('is closed when it names no session here, or a session that offers nothing live', async () => {
+      await run(function* () {
+        const nobody = yield* hosted(false);
+        const stray = fakeSocket();
+        const unheard = fakeSocket();
+
+        nobody.driver.serveConnection(stray as never, liveSocketPath('no-such-session', 'live://a1'));
+        nobody.driver.serveConnection(unheard as never, liveSocketPath(nobody.sessions[0]!, 'live://a1'));
+
+        expect(stray.closeCalls).toBe(1);
+        expect(unheard.closeCalls).toBe(1);
+      });
+    });
+
+    it('is closed once the session it names has ended', async () => {
+      await run(function* () {
+        const { driver, session, sessions, got } = yield* hosted(true);
+        session.close();
+        yield* sleep(20);
+        const late = fakeSocket();
+
+        driver.serveConnection(late as never, liveSocketPath(sessions[0]!, 'live://a1'));
+
+        expect(got).toEqual([]);
+        expect(late.closeCalls).toBe(1);
+      });
+    });
+
+    it('goes with its session: a session that ends closes the sockets of the streams it was handed', async () => {
+      await run(function* () {
+        const { driver, session, sessions } = yield* hosted(true);
+        const stream = fakeSocket();
+        driver.serveConnection(stream as never, liveSocketPath(sessions[0]!, 'live://a1'));
+        expect(stream.closeCalls).toBe(0);
+
+        session.close();
+        yield* sleep(20);
+
+        expect(stream.closeCalls).toBe(1);
+      });
     });
   });
 });

@@ -22,7 +22,7 @@ import { all } from 'effection';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import type { PoolContext } from '../../../src/orchestrators';
 import { runPool, STOP } from '../harness';
 
@@ -34,14 +34,7 @@ class SizedResultTool extends Tool<Record<string, unknown>> {
 }
 
 /** One call for A; everyone idles and is declined recovery, which requests the prune. */
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) => parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-    ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-    : { type: 'idle', reason: 'free_text_stop' },
-  hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }],
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('idle', { hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }] });
 
 describe('scenario: the prune pass reclaims a parent it just unpinned', () => {
   it('A\'s result lands with no stall; P is pruned in the same observe as C', async () => {

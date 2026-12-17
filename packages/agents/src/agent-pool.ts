@@ -1,10 +1,10 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import type { Attachment } from '@lloyal-labs/media';
 import { buildTurnDelta } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
+import { availableAssets } from './available';
 import type { Agent } from './Agent';
 import { policyFromBudget } from './AgentPolicy';
 import type { PolicyConfig } from './AgentPolicy';
@@ -12,7 +12,7 @@ import { ContextPressure } from './pressure';
 import { Emitter } from './emit';
 import { DefaultScheduler } from './scheduler';
 import { Applier } from './apply';
-import { Executor, priceSpawn, pruneAll, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
+import { Executor, priceSpawn, pruneAll, discardFork, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
 import { makePermits } from './combinators';
 import type { PricedSpawn } from './execute';
 import { SpawnLedger } from './spawns';
@@ -21,13 +21,13 @@ import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, emptyPending,
 } from './state';
 import type { PoolContext } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
 
 export { ContextPressure } from './pressure';
-export { ExtensionRefused, SpawnRefused } from './spawns';
+export { ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
 
 /** The grammar that forces a recovery output to be a valid call to the pool's
  *  TERMINAL tool. `toolChoice: 'auto'` — the root rule is the bare call;
@@ -92,10 +92,8 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const tw = yield* Trace.expect();
     const attachments = yield* Attachments.expect();
     const ingress = yield* Ingress.expect();
-    // Assets available to the run: staged by the host now, grown by every
-    // tool result that admits a root. One list, owned here — it outlives any
-    // agent, so a root agent A admitted stays available after A is pruned.
-    const available: Attachment[] = [...(opts.attachments ?? [])];
+    // Assets available to the run, from what the host stages now: one set for the whole run.
+    const available = availableAssets(opts.attachments);
     const { spine, orchestrate, toolsJson, tools, terminalToolName, eagerGrammar } = opts;
     // The knobs a harness fixes once come from the context; the call's own option wins.
     const defaults = yield* PoolDefaults.expect();
@@ -193,6 +191,10 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const totals = { toolCalls: 0, steps: 0 };
     const inflight = new Map<number, Task<void>>();
     const completed: ToolCompletion[] = [];
+    /** Work on a fork an orchestrator has asked to be kept, in the order it asked. Like a tool's completion
+     *  each arrives from outside the loop and is taken in at the next observe; it asks for nothing the
+     *  scheduler admits. */
+    const fastForwards: FastForwardRequest[] = [];
     const pendingCancels: number[] = [];
     /** One wake for everything that can make a waiting tick runnable: a queue,
      *  because it is added to from other operations (the orchestrator, fan-out
@@ -214,11 +216,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
      *  a roster agent would make that agent a non-leaf the leaf-only prune
      *  skips. Both calls are no-ops on a fork already given back. */
     function releaseUnadmitted(): void {
-      for (const a of forged) {
-        if (!a.branch.disposed) a.branch.pruneSync();
-        a.dispose();
-      }
-      forged.clear();
+      for (const a of [...forged]) discardFork(forged, a);
     }
 
     // Teardown gives back the unadmitted forks, then frees every leaf branch, children first.
@@ -248,7 +246,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       if (closed) throw new Error('useAgentPool: the pool has closed');
       const priced = yield* priceSpawn(task, ctx, enableThinking);
       if (!lineage || !replay) return priced;
-      return { ...priced, replay: { ...replay, of: lineage.of, rc: lineage.rc, attempt: lineage.attempt, history: lineage.history, forkHead: lineage.forkHead } };
+      return { ...priced, replay: { ...replay, records: lineage.records, of: lineage.of, rc: lineage.rc, attempt: lineage.attempt, history: lineage.history, forkHead: lineage.forkHead } };
     }
 
     const applier = new Applier({
@@ -263,6 +261,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       pressureOpts, ingress, attachments, available, ladder, trace,
     });
 
+    /** Post a request that work on a fork be kept, and suspend until the loop has carried it out or refused it. */
+    function* fastForward(agent: Agent, into: FastForwardRequest['into']): Operation<number> {
+      if (closed) throw new Error('useAgentPool: the pool has closed');
+      if (!agents.includes(agent)) throw new Error(`useAgentPool: agent ${agent.id} is not one of this pool's`);
+      return yield* action<number>((resolve, reject) => {
+        const req = { agent, into, resolve, reject, discarded: false };
+        fastForwards.push(req);
+        wake.add();
+        return () => { req.discarded = true; };
+      });
+    }
+
     // ── PoolContext — the orchestrator's API ─────────────────────
     const poolContext: PoolContext = {
       spine,
@@ -274,6 +284,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           systemPrompt: spec.systemPrompt, content: spec.content, tools: toolsJson, seed: spec.seed,
           ...(spec.after && spec.after.length > 0 ? { after: spec.after } : {}),
           parent, assignedAbility: spec.assignedAbility, ...(spec.key !== undefined ? { key: spec.key } : {}),
+          ...(spec.speculative ? { speculative: true } : {}),
         };
         // The entry first: a repeated key is refused before anything is priced.
         const entry = spawns.open(spec.key);
@@ -320,8 +331,24 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
+      *fastForwardSpine(agent) {
+        // What only the caller can have got wrong is said where the call is made.
+        if (agent.parentId !== spine.handle) throw new Error(`useAgentPool: agent ${agent.id} was not forked from the spine`);
+        return yield* fastForward(agent, 'spine');
+      },
+
+      *keep(agent) {
+        if (!agent.speculative) throw new Error(`useAgentPool: agent ${agent.id} is not speculative`);
+        return yield* fastForward(agent, 'branch');
+      },
+
       canFit(estimatedSuffixTokens) {
         return new ContextPressure(ctx, pressureOpts).canFit(estimatedSuffixTokens);
+      },
+
+      stage(more) {
+        if (closed) throw new Error('useAgentPool: the pool has closed');
+        available.admit(more);
       },
     };
 
@@ -396,6 +423,12 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         let wasPaused = false;
         let heldAt = 0;
         let idleTicks = 0;
+        /** What arrived from outside the loop since it last looked. What is to be kept goes first: an agent
+         *  whose branch the spine takes is over from then, so a completion of its own is dropped at intake. */
+        const takeIn = function* (): Operation<void> {
+          for (const req of fastForwards.splice(0)) yield* executor.fastForward(req);
+          for (const c of completed.splice(0)) yield* executor.intake(c);
+        };
 
         for (;;) {
           // OBSERVE — reclaim, hold, drain, sample.
@@ -451,14 +484,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
             yield* emit.emit({ kind: 'resumed', pausedMs });
             wasPaused = false;
           }
-          for (const c of completed.splice(0)) yield* executor.intake(c);
-          if (idleTicks > 0 && !paused && pendingCancels.length === 0) {
-            // Nothing ran last tick: wait for a wake or the next parked retry.
-            const nextDue = pending.retries.length > 0
-              ? Math.min(...pending.retries.map(r => r.notBefore)) - performance.now()
-              : 50;
-            yield* race([sleep(Math.max(1, Math.min(50, nextDue))), wake.next()]);
-            for (const c of completed.splice(0)) yield* executor.intake(c);
+          // A hold enacts a cancel and nothing else: what arrived from outside the loop stays where it is,
+          // on a cancel's tick too, and is taken in once the pool plays.
+          if (!paused) {
+            yield* takeIn();
+            if (idleTicks > 0 && pendingCancels.length === 0) {
+              // Nothing ran last tick: wait for a wake or the next parked retry.
+              const nextDue = pending.retries.length > 0
+                ? Math.min(...pending.retries.map(r => r.notBefore)) - performance.now()
+                : 50;
+              yield* race([sleep(Math.max(1, Math.min(50, nextDue))), wake.next()]);
+              yield* takeIn();
+            }
           }
           const state: TickState = {
             tick: tick++,
@@ -532,8 +569,8 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           exitReason: a.exitReason,
           toolCallCount: a.toolCallCount,
           tokenCount: a.tokenCount,
-          ppl: a.branch.disposed ? (a.finalPpl ?? 0) : a.branch.perplexity,
-          samplingPpl: a.branch.disposed ? (a.finalSamplingPpl ?? 0) : a.branch.samplingPerplexity,
+          ppl: a.ppl,
+          samplingPpl: a.samplingPpl,
           trace: trace ? a.traceBuffer : undefined,
           nestedResults: [...a.nestedResults],
         })),

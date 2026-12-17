@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
 import { ingestMedia } from '@lloyal-labs/media';
 import type { VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from '@lloyal-labs/binding';
 import { useAvailability, useContentOrigin, useHarness } from './provider.js';
+import { onCapabilities, onReply } from './reply.js';
 import { startAudioCapture } from './audio-capture.js';
 import type { AudioCapture } from './audio-capture.js';
 
@@ -78,30 +78,31 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
     setState(INITIAL);
   };
 
+  /** What the harness says of the recording in hand. */
+  const reply = (ev: Extract<VoiceEvent, { requestId: string }>): void => {
+    const current = active.current;
+    if (!current || ev.requestId !== current.id || current.controller.signal.aborted) return;
+    if (ev.type === 'voice:progress') setState(s => ({ ...s, phase: 'transcribing' }));
+    if (ev.type === 'voice:cancelled') { active.current = null; current.controller.abort(); setState(INITIAL); }
+    if (ev.type === 'voice:error') { active.current = null; current.controller.abort(); setState({ ...INITIAL, phase: 'error', error: ev.message }); }
+    if (ev.type === 'voice:result') {
+      active.current = null;
+      current.controller.abort();
+      if (!ev.result.text) { setState({ ...INITIAL, phase: 'error', error: ev.result.silent ? 'The recording was silent.' : 'No transcript was returned.' }); return; }
+      if (latest.current.revision === current.revision) {
+        latest.current.onDraft(insertTranscript(current.draft, ev.result.text, current.range));
+        setState(INITIAL);
+      } else {
+        setState({ ...INITIAL, phase: 'ready', pending: ev.result });
+      }
+    }
+  };
+
   useEffect(() => {
     setState(INITIAL);
     setCapabilities(null);
     if (availability !== 'ready' || origin === null || disabled) return;
-    const unsubscribe = bridge.onEvent(({ ev }) => {
-      if (ev.type === 'voice:capabilities') { setCapabilities(ev.capabilities); return; }
-      const current = active.current;
-      if (!current || !('requestId' in ev) || ev.requestId !== current.id || current.controller.signal.aborted) return;
-      if (ev.type === 'voice:progress') setState(s => ({ ...s, phase: 'transcribing' }));
-      if (ev.type === 'voice:cancelled') { active.current = null; current.controller.abort(); setState(INITIAL); }
-      if (ev.type === 'voice:error') { active.current = null; current.controller.abort(); setState({ ...INITIAL, phase: 'error', error: ev.message }); }
-      if (ev.type === 'voice:result') {
-        active.current = null;
-        current.controller.abort();
-        if (!ev.result.text) { setState({ ...INITIAL, phase: 'error', error: ev.result.silent ? 'The recording was silent.' : 'No transcript was returned.' }); return; }
-        if (latest.current.revision === current.revision) {
-          latest.current.onDraft(insertTranscript(current.draft, ev.result.text, current.range));
-          setState(INITIAL);
-        } else {
-          setState({ ...INITIAL, phase: 'ready', pending: ev.result });
-        }
-      }
-    });
-    bridge.send({ type: 'voice:describe' });
+    const unsubscribe = onCapabilities(bridge, { type: 'voice:describe' }, 'voice:capabilities', setCapabilities);
     return () => {
       unsubscribe();
       const current = active.current; active.current = null;
@@ -122,6 +123,8 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
       capture: undefined as AudioCapture | undefined,
     };
     active.current = current;
+    // Its replies are heard until the recording is over, however it ends: every ending aborts its controller.
+    current.controller.signal.addEventListener('abort', onReply<VoiceEvent>(bridge, current.id, reply), { once: true });
     const owns = (): boolean => active.current === current && !current.controller.signal.aborted;
     setState({ ...INITIAL, phase: 'requesting' });
     try {
@@ -165,12 +168,4 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
     levels: state.levels, elapsed: state.elapsed, error: state.error, pending: state.pending,
     start: () => { void start(); }, stop, cancel, insertPending,
   };
-}
-
-/** The microphone, drawn in the current color so it sits with a composer's other icons. */
-export function MicGlyph({ size = 18 }: { size?: number }): ReactElement {
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-    <rect x="9" y="3" width="6" height="12" rx="3" />
-    <path d="M6 10v2a6 6 0 0 0 12 0v-2M12 18v3M9 21h6" />
-  </svg>;
 }

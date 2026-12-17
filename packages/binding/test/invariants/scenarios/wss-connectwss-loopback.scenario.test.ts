@@ -82,8 +82,8 @@ describe("scenario: wss server ⇄ connectWss client loopback", () => {
     expect(events).toEqual([{ type: "config" }, { type: "tick" }]);
 
     // a gateway-authored session frame reaches onSession (the session plane).
-    postSession({ phase: "live" });
-    expect(sessions).toEqual([{ phase: "live" }]);
+    postSession({ phase: "ready" });
+    expect(sessions).toEqual([{ phase: "ready" }]);
 
     // the command up-channel: client.send → server dispatch, echoing the server's sessionId.
     client.send({ do: "x" });

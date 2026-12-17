@@ -23,9 +23,10 @@ import {
   fetchVerified,
   sweepAbandonedPartials,
   modelSlot,
+  slotOf,
   isModelPresent,
   MODEL_CATALOG,
-  DownloadStopped,
+  Stopped,
   type ModelCatalogEntry,
   type ModelRole,
 } from '../src/models';
@@ -65,6 +66,13 @@ describe('resolveModel — filesystem walk', () => {
     put('weights/my.gguf', GGUF);
     const out = await resolveModel({ projectRoot: root, role: 'llm', spec: { path: 'weights/my.gguf' } });
     expect(out).toBe(path.join(root, 'weights/my.gguf'));
+  });
+
+  it('explicit path: a single-file archive keeps whatever name it has; only a bundle is unpacked into a directory named for it', async () => {
+    for (const name of ['weights/My Model (q4).gguf', 'weights/...gguf']) {
+      put(name, GGUF);
+      expect(await resolveModel({ projectRoot: root, role: 'llm', spec: { path: name } })).toBe(path.join(root, name));
+    }
   });
 
   it('explicit path: missing → throws', async () => {
@@ -151,12 +159,97 @@ describe('the slot: one derivation of where a catalog id lives', () => {
   });
 });
 
+describe('the archive format: one table decides the slot, the scan and the check', () => {
+  const write = (rel: string, bytes: Buffer): void => {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, bytes);
+  };
+  /** A Minimal file that announces itself the way the format says: GGUF by name, `.cact` by tag. */
+  const gguf = (): Buffer => Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(60)]);
+  const cact = (tag = 0x05e12a84): Buffer => {
+    const head = Buffer.alloc(64);
+    head.writeUInt32LE(tag, 0);
+    return head;
+  };
+
+  it('derives a catalog id\'s slot from its entry, so every caller agrees without passing a format', () => {
+    // `whistle` is a `cact` entry; `qwen3-asr-0.6b-q8` is a GGUF one. Neither caller names a format.
+    expect(modelSlot(root, 'transcription', 'whistle')).toBe(path.join(root, 'models/transcription/whistle.cact'));
+    expect(modelSlot(root, 'transcription', 'qwen3-asr-0.6b-q8')).toBe(path.join(root, 'models/transcription/qwen3-asr-0.6b-q8.gguf'));
+    expect(isModelPresent(root, 'transcription', 'whistle')).toBe(false);
+    write('models/transcription/whistle.cact', cact());
+    expect(isModelPresent(root, 'transcription', 'whistle')).toBe(true);
+    expect(isModelPresent(root, 'transcription', 'qwen3-asr-0.6b-q8')).toBe(false);
+  });
+
+  it('accepts both published `.cact` tags, and refuses a file that carries neither', async () => {
+    write('models/transcription/a.cact', cact(0x05e12a83));
+    write('models/transcription/b.cact', cact());
+    write('models/transcription/bad.cact', Buffer.from('not a cactus archive'));
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/a.cact' }, format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/a.cact'));
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/b.cact' }, format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/b.cact'));
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/bad.cact' }, format: 'cact' }))
+      .rejects.toThrow(/not a \.cact archive/);
+    // And a `.cact` named as a GGUF path is refused the same way round.
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { path: 'models/transcription/b.cact' } }))
+      .rejects.toThrow(/not a GGUF model file/);
+  });
+
+  it('adopts the sole file of the format it was asked for, ignoring the other format', async () => {
+    write('models/transcription/only.cact', cact());
+    write('models/transcription/other.gguf', gguf());
+    expect(await resolveModel({ projectRoot: root, role: 'transcription', format: 'cact' }))
+      .toBe(path.join(root, 'models/transcription/only.cact'));
+  });
+
+  it('refuses a catalog id of another format, naming both, before fetching anything', async () => {
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'whistle' } }))
+      .rejects.toThrow(/whistle.*is a \.cact archive.*opens GGUF/s);
+  });
+
+  it('a catalog entry that names no format is GGUF whichever runtime asks: refused, before fetching, by one that opens another', async () => {
+    // Only an id the catalog does not know takes the format of the runtime that asks for it.
+    expect(slotOf('transcription', 'qwen3-asr-0.6b-q8', 'cact')).toBe('models/transcription/qwen3-asr-0.6b-q8.gguf');
+    expect(slotOf('transcription', 'not-in-the-catalog', 'cact')).toBe('models/transcription/not-in-the-catalog.cact');
+    let fetched = 0;
+    const fetchImpl = (async () => { fetched++; throw new Error('nothing is fetched for a refused id'); }) as unknown as typeof fetch;
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'qwen3-asr-0.6b-q8' }, format: 'cact', fetchImpl }))
+      .rejects.toThrow(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens \.cact/s);
+    await expect(resolveModel({ projectRoot: root, role: 'transcription', spec: { id: 'qwen3-asr-0.6b-q8' }, format: 'bundle', fetchImpl }))
+      .rejects.toThrow(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens bundle/s);
+    expect(fetched).toBe(0);
+  });
+
+  it('the catalog carries Whistle as a `.cact` whose digest and size are pinned', () => {
+    const entry = MODEL_CATALOG.find((e) => e.id === 'whistle');
+    expect(entry?.format).toBe('cact');
+    expect(entry?.role).toBe('transcription');
+    expect(entry?.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(entry?.sizeBytes).toBe(16_919_407);
+    expect(entry?.urls[0]).toBe('https://models.lloyal.ai/whistle.cact');
+  });
+});
+
 describe('the catalog names its projectors by the service they back', () => {
   it('every projector has the `vision` role, and every llm that pairs one names a vision entry', () => {
     const roles = new Set(MODEL_CATALOG.map((e) => e.role));
     expect(roles.has('mmproj' as ModelRole)).toBe(false);
     for (const llm of MODEL_CATALOG.filter((e) => e.role === 'llm' && e.vision)) {
       expect(MODEL_CATALOG.find((e) => e.role === 'vision' && e.id === llm.vision), llm.id).toBeDefined();
+    }
+  });
+});
+
+describe('a bundle in the catalog is served under a name that carries its digest', () => {
+  it('every bundle has one address on our mirror, named for its id and the bytes it serves', () => {
+    const bundles = MODEL_CATALOG.filter((e) => e.format === 'bundle');
+    expect(bundles.length).toBeGreaterThan(0);
+    // A replaced artifact must get a new address, or an edge that kept the old bytes serves them under the new digest.
+    for (const entry of bundles) {
+      expect(entry.urls, entry.id).toEqual([`https://models.lloyal.ai/${entry.id}-${entry.sha256.slice(0, 8)}.tar.gz`]);
     }
   });
 });
@@ -275,7 +368,7 @@ describe('fetchVerified — streaming digest verification', () => {
     const walk = fetchVerified(entry(sha256(bytes), ['mock://slow', 'mock://next']), dest, { fetchImpl, signal: controller.signal });
     await new Promise((r) => setTimeout(r, 20));
     controller.abort();
-    await expect(walk).rejects.toBeInstanceOf(DownloadStopped);
+    await expect(walk).rejects.toBeInstanceOf(Stopped);
     expect(tried).toEqual(['mock://slow']);
     expect(fs.existsSync(dest)).toBe(false);
     expect(fs.readdirSync(path.dirname(dest)).filter((f) => f.includes('.partial'))).toHaveLength(0);

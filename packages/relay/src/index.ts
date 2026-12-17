@@ -14,7 +14,7 @@
  * against per-Session buses instead; that is the compute-strand's host.)
  */
 
-import { fork, type ChildProcess } from "node:child_process";
+import { forkEngine, socketChannel, type EngineChild, type EngineOpener } from "@lloyal-labs/binding/node";
 import { randomUUID } from "node:crypto";
 import type {
   BindingFrame,
@@ -49,6 +49,9 @@ export interface BridgeConnectionOpts {
   harness: RelayHarnessSpec;
   /** observe the client-visible lifecycle the relay authors (in addition to the wire) */
   onState?: (state: SessionState) => void;
+  /** How the child is opened. Defaults to the channel owner's opener, so the encoding is not this host's to remember;
+   *  a test hands in a fake child. */
+  fork?: EngineOpener;
 }
 
 /**
@@ -57,7 +60,7 @@ export interface BridgeConnectionOpts {
  * child out to the socket, and command frames from the socket in to the child.
  *
  * The relay is the box gateway here: it **authors `SessionState`** — `warming`
- * on fork, `live` on the child's `ready`, `died` on exit — and posts it on the
+ * on fork, `ready` on the child's `ready` frame, `died` on exit — and posts it on the
  * `session` plane (never produced by the harness). Stateless: no durable log, no
  * reconnect replay — durability is a deferred, separate concern.
  *
@@ -68,31 +71,28 @@ export function bridgeConnection(
   opts: BridgeConnectionOpts,
 ): () => void {
   const { harness, onState } = opts;
+  const open = opts.fork ?? forkEngine;
 
   // One fixed Session per connection (MVP); carried on every wss frame so the
   // protocol never bakes in connection ≡ Session.
   const sessionId = randomUUID();
-  // Terminal teardown: kill the child (if forked) + close the socket. Idempotent;
-  // reached from the socket "close" event, child exit, OR a send failure (the
-  // socket died without a clean close, so nothing else would tear the child down).
+  // The connection ends once, however it ends: the socket's "close", the child's exit, a send that fails (the socket
+  // died without a clean close, so nothing else would tear the child down), or the host disposing it. The relay
+  // opened the child and owns the socket, so the end of the connection is the end of both.
+  const over = socketChannel(socket);
   let closed = false;
-  let child: ChildProcess | undefined;
-  const dispose = (): void => {
-    if (closed) return;
+  let child: EngineChild | undefined;
+  over.onClose(() => {
     closed = true;
-    if (child && !child.killed) child.kill();
+    child?.kill();
     socket.close();
-  };
+  });
+  const dispose = over.close;
   const route = (
     frame: BindingFrame<unknown, unknown> | SessionFrame,
   ): void => {
-    if (closed) return;
     const routed: RoutedBindingFrame<unknown, unknown> = { sessionId, frame };
-    try {
-      socket.send(JSON.stringify(routed));
-    } catch {
-      dispose(); // socket died mid-flight — tear the child + socket down
-    }
+    over.send(JSON.stringify(routed));
   };
 
   const postState = (state: SessionState): void => {
@@ -105,7 +105,8 @@ export function bridgeConnection(
   if (closed) return dispose;
 
   try {
-    child = fork(harness.bin, harness.args ?? [], {
+    child = open(harness.bin, {
+      args: harness.args,
       env: { ...process.env, ...harness.env, RR_BRIDGE: "1" },
     });
   } catch {
@@ -115,33 +116,29 @@ export function bridgeConnection(
     return dispose;
   }
 
-  // child → socket: the forked harness posts **bare** run-plane BindingFrames over
-  // fork IPC. Wrap each in the routed envelope; the child's `ready` flips → live.
-  child.on("message", (m: unknown) => {
+  // child → socket: a frame leaving the engine has had its bytes restored, and this hop is JSON on a socket, which
+  // carries none of them — the relay forwards the run plane, and the content plane carries the bytes by reference.
+  //
+  // The forked harness posts **bare** run-plane BindingFrames over
+  // fork IPC. Wrap each in the routed envelope; the child's `ready` frame makes the session `ready`.
+  child.onMessage((m: unknown) => {
     const frame = m as BindingFrame<unknown, unknown>;
-    if (frame?.t === "ready") postState({ phase: "live" });
+    if (frame?.t === "ready") postState({ phase: "ready" });
     route(frame);
   });
 
   // socket → child: unwrap the routed frame; only `command` crosses down to the
   // child, which speaks the bare run-plane BindingFrame over fork IPC.
-  socket.on("message", (data: unknown) => {
-    if (closed) return; // dispose stops inbound too — no late command to a dying child
+  // The channel hears nothing once the connection has ended, so no late command reaches a dying child.
+  over.onMessage((data: unknown) => {
     let m: RoutedBindingFrame<unknown, unknown>;
     try {
       m = JSON.parse(typeof data === "string" ? data : String(data));
     } catch {
       return; // ignore non-JSON / binary frames
     }
-    // Guard: a late command after the child died/disconnected would throw
-    // ERR_IPC_CHANNEL_CLOSED and crash the relay.
-    if (m?.frame?.t === "command" && child?.connected) {
-      try {
-        child.send(m.frame);
-      } catch {
-        /* child channel closed between the check and the send */
-      }
-    }
+    // A late command after the child died is refused by `send` itself, so there is nothing to guard here.
+    if (m?.frame?.t === "command") child?.send(m.frame);
   });
 
   // A spawn failure (bad bin / ENOENT) or IPC-level error surfaces as an `error`
@@ -149,25 +146,18 @@ export function bridgeConnection(
   // exception that crashes the relay. (fork()'s try/catch above only catches
   // SYNCHRONOUS throws; ENOENT surfaces asynchronously here.) Report died + tear
   // down instead.
-  child.on("error", () => {
+  // terminal: how it ended → `died` (carrying signal/code when it ran and a plain `died` when it never did); then tear
+  // down. Guarded so a prior teardown does not report a second death.
+  child.onEnd(({ code, signal, error }) => {
     if (closed) return;
-    postState({ phase: "died" });
-    dispose();
-  });
-
-  // terminal: child death → `died` (carry signal/code); then tear down. Guarded
-  // so an `error`-then-`exit` (or a prior teardown) reports `died` only once.
-  child.on("exit", (code, signal) => {
-    if (closed) return;
+    // An end that never ran says only that it died; one that ran carries what Node reported.
     postState({
       phase: "died",
-      ...(signal ? { signal } : {}),
-      ...(code != null ? { code } : {}),
+      ...(signal !== null ? { signal } : {}),
+      ...(code !== null ? { code } : {}),
     });
     dispose();
   });
-
-  socket.on("close", dispose);
 
   return dispose;
 }

@@ -17,6 +17,7 @@ import { mediabunnyDecoder, videoDurationMs } from '@lloyal-labs/media/client';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import type { UntranscribedWindow, VideoCapabilities, VideoCommand, VideoEvent } from '@lloyal-labs/binding';
 import { useAvailability, useContentOrigin, useHarness } from './provider.js';
+import { onCapabilities, onReply } from './reply.js';
 
 // ── Composing on the host ────────────────────────────────────────────────────
 
@@ -46,6 +47,13 @@ export interface AttachedVideo {
   root: Attachment;
   /** Soundtrack windows the host could not transcribe; the video carries the rest. */
   untranscribed: UntranscribedWindow[];
+}
+
+/** A harness's bridge as the video commands hear it. It carries the app's whole event union; a reply is known for a
+ *  video's by the request it names, and an offering by its type, so those are the events heard here. */
+interface VideoBridge {
+  onEvent(cb: (frame: { ev: VideoEvent }) => void): () => void;
+  send(command: VideoCommand): void;
 }
 
 /**
@@ -85,9 +93,7 @@ export async function ingestVideo(opts: {
     // Every way this ends lets go of both listeners; an abort tells the host and does not wait for it.
     const settle = (end: () => void): void => { stop(); signal?.removeEventListener('abort', onAbort); end(); };
     const onAbort = (): void => { bridge.send({ type: 'video:cancel', requestId }); settle(() => reject(signal?.reason)); };
-    const stop = bridge.onEvent(({ ev: event }) => {
-      if (!isVideoEvent(event) || !('requestId' in event) || event.requestId !== requestId) return;
-      const ev = event;
+    const stop = onReply<VideoEvent>(bridge as VideoBridge, requestId, (ev) => {
       if (ev.type === 'video:progress') onProgress?.({ phase: 'transcribing', done: ev.done, total: ev.total });
       if (ev.type === 'video:composed') settle(() => resolve({ root: ev.root, untranscribed: ev.untranscribed }));
       if (ev.type === 'video:error') settle(() => reject(new Error(ev.message)));
@@ -98,22 +104,22 @@ export async function ingestVideo(opts: {
   });
 }
 
-const isVideoEvent = (ev: { type: string }): ev is VideoEvent => ev.type.startsWith('video:');
-
 /** Ask the host how it composes a video, and wait for the answer. */
 function describe(bridge: Parameters<typeof ingestVideo>[0]['bridge'], signal?: AbortSignal): Promise<VideoCapabilities> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
-    const onAbort = (): void => { stop(); reject(signal?.reason); };
-    const stop = bridge.onEvent(({ ev }) => {
-      if (isVideoEvent(ev) && ev.type === 'video:capabilities') {
-        stop();
-        signal?.removeEventListener('abort', onAbort);
-        resolve(ev.capabilities);
-      }
+    // One answer is wanted, and a harness in the same process may give it before the asking returns.
+    let answered = false;
+    let stop: (() => void) | undefined;
+    const onAbort = (): void => { stop?.(); reject(signal?.reason); };
+    stop = onCapabilities<VideoEvent, VideoCommand, 'video:capabilities'>(bridge as VideoBridge, { type: 'video:describe' }, 'video:capabilities', (capabilities) => {
+      answered = true;
+      stop?.();
+      signal?.removeEventListener('abort', onAbort);
+      resolve(capabilities);
     });
-    signal?.addEventListener('abort', onAbort, { once: true });
-    bridge.send({ type: 'video:describe' });
+    if (answered) stop();
+    else signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -129,9 +135,7 @@ export function useVideoCapabilities(): VideoCapabilities | null {
   useEffect(() => {
     setCapabilities(null);
     if (availability !== 'ready' || origin === null) return;
-    const stop = bridge.onEvent(({ ev }) => { if (ev.type === 'video:capabilities') setCapabilities(ev.capabilities); });
-    bridge.send({ type: 'video:describe' });
-    return stop;
+    return onCapabilities(bridge, { type: 'video:describe' }, 'video:capabilities', setCapabilities);
   }, [bridge, availability, origin]);
   return capabilities;
 }

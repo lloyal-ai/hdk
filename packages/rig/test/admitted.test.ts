@@ -26,12 +26,13 @@ import { admitted } from '../src/admitted';
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 function plant() {
-  const store = new FileAttachmentStore(fs.mkdtempSync(path.join(os.tmpdir(), 'admitted-')));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'admitted-'));
+  const store = new FileAttachmentStore(folder);
   const image = store.putAttachment({ representations: [store.putBlob(PNG, 'image/png')] });
   const document = store.putAttachment({
     representations: [store.putBlob(new TextEncoder().encode('page one'), 'text/plain')],
   });
-  return { store, image, document };
+  return { store, image, document, folder };
 }
 
 function* withContexts(store: FileAttachmentStore, vision: boolean) {
@@ -57,6 +58,48 @@ describe('admitted', () => {
     });
     expect(out).toHaveProperty('refused');
     expect((out as { refused: string }).refused).toMatch(/admitted/);
+  });
+
+  it('a document whose text representation blob is gone is refused', async () => {
+    const { store, document, folder } = plant();
+    const manifest = store.getManifest(document.digest)!;
+    const text = manifest.layers[0]!;
+    const file = path.join(folder, 'blobs', 'sha256', text.digest.slice('sha256:'.length));
+    fs.rmSync(file);
+    const out = await run(function* () {
+      yield* withContexts(store, true);
+      return yield* admitted([document]);
+    });
+    expect(out).toHaveProperty('refused');
+    expect((out as { refused: string }).refused).toMatch(/read .* back/);
+  });
+
+  it('a document whose config blob is gone is refused', async () => {
+    const { store, document, folder } = plant();
+    const manifest = store.getManifest(document.digest)!;
+    const file = path.join(folder, 'blobs', 'sha256', manifest.config.digest.slice('sha256:'.length));
+    fs.rmSync(file);
+    const out = await run(function* () {
+      yield* withContexts(store, true);
+      return yield* admitted([document]);
+    });
+    expect(out).toHaveProperty('refused');
+  });
+
+  it('an audio root whose audio blob is gone is refused', async () => {
+    const { store, folder } = plant();
+    const audio = store.putAttachment({
+      representations: [store.putBlob(new Uint8Array([1, 2, 3]), 'audio/wav')],
+      config: { mediaType: 'application/vnd.lloyal.audio.v1+json', bytes: new TextEncoder().encode('{}') },
+    });
+    const manifest = store.getManifest(audio.digest)!;
+    const file = path.join(folder, 'blobs', 'sha256', manifest.layers[0]!.digest.slice('sha256:'.length));
+    fs.rmSync(file);
+    const out = await run(function* () {
+      yield* withContexts(store, true);
+      return yield* admitted([audio]);
+    });
+    expect(out).toHaveProperty('refused');
   });
 
   it('a well-formed root the store does not hold is refused, saying it could not be read back', async () => {

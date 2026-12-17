@@ -9,6 +9,9 @@
     ],
     "baseUrl": ".",
     "paths": {
+      "@lloyal-labs/binding/node": [
+        "../binding/dist/node.d.ts"
+      ],
       "@lloyal-labs/rig/node": [
         "../rig/dist/node.d.ts"
       ],

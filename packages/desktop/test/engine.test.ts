@@ -4,29 +4,51 @@
  * settled by its answer, its cancel, or its death.
  */
 import { describe, it, expect } from 'vitest';
+import { engineChildOf } from '@lloyal-labs/binding/node';
 import { createEngine } from '../src/engine';
-import type { EngineProcess } from '../src/engine';
+import type { UtilityChild } from '@lloyal-labs/binding/node';
 import type { Frame, SessionState } from '@lloyal-labs/binding';
 
 type Ev = { type: 'n'; n: number };
 type S = { sum: number };
 
-/** A utility process the test drives: it records posts and lets the test speak as the engine. */
+/** A utility process the test drives: it records what the shell posts and lets the test speak as the engine. */
 function fakeProcess() {
   const listeners: Record<string, ((m: unknown) => void)[]> = {};
   const posted: unknown[] = [];
   let alive = true;
-  const proc: EngineProcess & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
+  const proc: UtilityChild & { say(m: unknown): void; exit(code: number): void; posted: unknown[]; killed: boolean } = {
     posted,
     killed: false,
     postMessage(m: unknown) { if (!alive) throw new Error('dead'); posted.push(m); },
     on(event: string, listener: (m: never) => void) { (listeners[event] ??= []).push(listener as (m: unknown) => void); return proc; },
+    off(event: string, listener: (m: never) => void) {
+      listeners[event] = (listeners[event] ?? []).filter((l) => l !== (listener as unknown as (m: unknown) => void));
+      return proc;
+    },
     kill() { alive = false; proc.killed = true; return true; },
     say(m: unknown) { for (const l of listeners['message'] ?? []) l(m); },
     exit(code: number) { alive = false; for (const l of listeners['exit'] ?? []) l(code); },
   } as never;
-  return proc;
+  // The handle speaks the wire; the fake's own verbs stay reachable for the test to drive the engine. Built as a
+  // literal so what the fake reports is read when it is asked, not copied once when the handle is made.
+  return {
+    ...engineChildOf(proc),
+    say: (m: unknown) => proc.say(m),
+    exit: (code: number) => proc.exit(code),
+    get posted() { return proc.posted; },
+    get killed() { return proc.killed; },
+  };
 }
+
+describe('the utility process a test drives', () => {
+  it('says whether it has been killed, so a test that asks is told the truth', () => {
+    const proc = fakeProcess();
+    expect(proc.killed).toBe(false);
+    proc.kill();
+    expect(proc.killed).toBe(true);
+  });
+});
 
 describe('createEngine', () => {
   it('numbers and forwards every event within one epoch, and answers the snapshot from its own fold', () => {
@@ -75,27 +97,27 @@ describe('createEngine', () => {
 describe('where the engine runs and where its work goes', () => {
   it('forks in the working directory it was given, and tells the engine where its work lives', () => {
     const proc = fakeProcess();
-    const seen: { bin: string; opts: { env: NodeJS.ProcessEnv; cwd?: string } }[] = [];
+    const seen: { bin: string; opts?: { env?: NodeJS.ProcessEnv; cwd?: string } }[] = [];
     createEngine<Ev, never, S>({
       bin: 'x', cwd: '/app/Contents/Resources', projectRoot: '/data/fieldnote',
       initialState: { sum: 0 }, reduce: (s) => s, forward: () => {},
       fork: (bin, opts) => { seen.push({ bin, opts }); return proc; },
     });
     expect(seen).toHaveLength(1);
-    expect(seen[0].opts.cwd).toBe('/app/Contents/Resources');
-    expect(seen[0].opts.env.LLOYAL_PROJECT_ROOT).toBe('/data/fieldnote');
-    expect(seen[0].opts.env.RR_BRIDGE).toBe('1');
+    expect(seen[0].opts?.cwd).toBe('/app/Contents/Resources');
+    expect(seen[0].opts?.env?.LLOYAL_PROJECT_ROOT).toBe('/data/fieldnote');
+    expect(seen[0].opts?.env?.RR_BRIDGE).toBe('1');
   });
 
   it('says nothing about either when nobody said — a project run is its own working directory', () => {
     const proc = fakeProcess();
-    const seen: { opts: { env: NodeJS.ProcessEnv; cwd?: string } }[] = [];
+    const seen: { opts?: { env?: NodeJS.ProcessEnv; cwd?: string } }[] = [];
     createEngine<Ev, never, S>({
       bin: 'x', initialState: { sum: 0 }, reduce: (s) => s, forward: () => {},
       fork: (_bin, opts) => { seen.push({ opts }); return proc; },
     });
-    expect(seen[0].opts.cwd).toBeUndefined();
-    expect('LLOYAL_PROJECT_ROOT' in seen[0].opts.env).toBe(false);
+    expect(seen[0].opts?.cwd).toBeUndefined();
+    expect('LLOYAL_PROJECT_ROOT' in (seen[0].opts?.env ?? {})).toBe(false);
   });
 });
 
@@ -130,7 +152,7 @@ describe('the engine publishes its session', () => {
     return { made, fork: () => { const p = fakeProcess(); made.push(p); return p; } };
   }
   const phases = (seen: SessionState[]): string[] => seen.map((s) => s.phase);
-  function start(f: { fork: () => EngineProcess }, bin = 'engine') {
+  function start(f: { fork: () => ReturnType<typeof fakeProcess> }, bin = 'engine') {
     const seen: SessionState[] = [];
     const forwarded: Frame<Ev>[] = [];
     const engine = createEngine<Ev, { type: 'x' }, S>({
@@ -140,7 +162,7 @@ describe('the engine publishes its session', () => {
     return { engine, seen, forwarded };
   }
 
-  it('warming at the fork, live only when the child says it is ready', () => {
+  it('warming at the fork, ready only when the child says so', () => {
     // A child exists while it is still loading a model. Its `ready` frame is the boundary that
     // means something — the command channel is attached — so "running" is far too early to
     // tell a reader their harness can take work.
@@ -150,11 +172,11 @@ describe('the engine publishes its session', () => {
     f.made[0].say({ t: 'event', payload: { type: 'n', n: 1 } });   // events can precede ready
     expect(engine.session().phase).toBe('warming');
     f.made[0].say({ t: 'ready' });
-    expect(phases(seen)).toEqual(['warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready']);
     // A view that mounts now — a renderer reload over a healthy engine — is told where things stand.
     const late: SessionState[] = [];
     engine.onSession((s) => late.push(s));
-    expect(phases(late)).toEqual(['live']);
+    expect(phases(late)).toEqual(['ready']);
   });
 
   it('a stop we asked for drains and reaps; an exit nobody asked for died', () => {
@@ -164,13 +186,13 @@ describe('the engine publishes its session', () => {
     one.engine.kill();
     expect(one.engine.session().phase).toBe('draining');   // asked to go, still there
     a.made[0].exit(0);
-    expect(phases(one.seen)).toEqual(['warming', 'live', 'draining', 'reaped']);
+    expect(phases(one.seen)).toEqual(['warming', 'ready', 'draining', 'reaped']);
 
     const b = forker();
     const two = start(b);
     b.made[0].say({ t: 'ready' });
     b.made[0].exit(1);   // nobody asked: the engine went on its own
-    expect(phases(two.seen)).toEqual(['warming', 'live', 'died']);
+    expect(phases(two.seen)).toEqual(['warming', 'ready', 'died']);
     expect((two.seen.at(-1) as { phase: 'died'; code?: number }).code).toBe(1);
   });
 
@@ -203,7 +225,7 @@ describe('the engine publishes its session', () => {
     // asked for is a working harness, and between the fork and `ready` there is not one yet.
     f.made[1].say({ t: 'ready' });
     await Promise.all([first, second]);
-    expect(phases(seen)).toEqual(['warming', 'live', 'draining', 'warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready', 'draining', 'warming', 'ready']);
   });
 
   const turn = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -228,7 +250,7 @@ describe('the engine publishes its session', () => {
 
     f.made[1].say({ t: 'ready' });
     await Promise.all([first, second]);
-    expect(phases(seen)).toEqual(['warming', 'live', 'draining', 'warming', 'live']);
+    expect(phases(seen)).toEqual(['warming', 'ready', 'draining', 'warming', 'ready']);
   });
 
   it('a replacement that fails to start leaves recovery available again', async () => {
@@ -259,7 +281,7 @@ describe('the engine publishes its session', () => {
     expect(engine.session().phase).toBe('warming');
     made[1].say({ t: 'ready' });
     await again;
-    expect(engine.session().phase).toBe('live');
+    expect(engine.session().phase).toBe('ready');
   });
 
   it('a replacement is a new stream: its own epoch and fold, and the old child is ignored', async () => {
@@ -326,5 +348,50 @@ describe('the engine retains the platform\'s snapshot-shaped frames for a render
     await restarted;
     expect(engine.bootstrap()).toEqual([]);
     expect(engine.install()).toBeNull();
+  });
+});
+
+describe('a live stream\'s channel', () => {
+  /** A utility process that records the transfer list too, which is where a port travels. */
+  function portTakingProcess() {
+    const posted: unknown[][] = [];
+    const listeners: Record<string, ((m: unknown) => void)[]> = {};
+    const proc = {
+      postMessage: (...args: unknown[]) => { posted.push(args); },
+      on(event: string, listener: (m: unknown) => void) { (listeners[event] ??= []).push(listener); return proc; },
+      off() { return proc; },
+      kill: () => true,
+      stdout: null,
+      stderr: null,
+    } as unknown as UtilityChild;
+    return { child: engineChildOf(proc), posted, say: (m: unknown) => { for (const l of listeners['message'] ?? []) l(m); } };
+  }
+
+  it('hands the running engine one end, addressed to the stream it is the channel of', () => {
+    const proc = portTakingProcess();
+    const engine = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => proc.child, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    const port = { one: 'end' };
+
+    // Not before the engine can take work: a stream is opened by a command, and there is nobody to answer one yet.
+    expect(engine.live('live://a1', port)).toBe(false);
+    proc.say({ t: 'ready' });
+    expect(engine.live('live://a1', port)).toBe(true);
+
+    expect(proc.posted).toEqual([[{ t: 'live', stream: 'live://a1' }, [port]]]);
+  });
+
+  it('has nothing to hand it to once the engine has stopped, or when its carrier takes no port', () => {
+    const proc = portTakingProcess();
+    const engine = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => proc.child, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    proc.say({ t: 'ready' });
+    engine.kill();
+    expect(engine.live('live://a1', {})).toBe(false);
+
+    // A forked child's channel carries no ports, so its handle has no such verb.
+    const forked = fakeProcess();
+    delete (forked as { live?: unknown }).live;
+    const other = createEngine<Ev, never, S>({ bin: 'engine-not-forked-in-this-test', fork: () => forked, initialState: { sum: 0 }, reduce: (s) => s, forward: () => {} });
+    forked.say({ t: 'ready' });
+    expect(other.live('live://a1', {})).toBe(false);
   });
 });

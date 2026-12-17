@@ -18,4 +18,7 @@ export const CHANNELS = {
   /** The reader choosing a local file; main opens the system dialog and answers the path, or null if they
    *  cancelled. */
   chooseFile: 'harness:choose-file',
+  /** A view asking for the channel of a live stream the engine opened. Main answers whether the engine was handed
+   *  its end, and posts the view's end, a port, back on this same channel with the stream's address. */
+  live: 'harness:live',
 } as const;

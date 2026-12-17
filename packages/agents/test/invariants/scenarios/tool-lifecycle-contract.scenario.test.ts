@@ -15,7 +15,7 @@ import { runPool, STOP } from '../harness';
 import { I43_attendedIsAdmitted, formatResult } from '../predicates';
 import { MediaTool, PNG_BYTES, MEDIA_TEST_NCTX } from '../../helpers/media';
 import {
-  OpenTool, FlakyTool, BigResultTool, gate, sameArg, callsOn, parse, literalPolicy, FIRST, LATER,
+  OpenTool, FlakyTool, BigResultTool, gate, sameArg, callsOn, parse, literalPolicy, callsOnce, FIRST, LATER,
   nudges, dispatches, authRejects, outcomesOf, prefillRoles, settled,
 } from '../../helpers/lifecycle';
 import type { Call } from '../../helpers/lifecycle';
@@ -348,12 +348,7 @@ describe('afterAdmit runs at the booking, once per admitted item, with what the 
         afterAdmit: ({ agent, outcome, result }) => { seen.push({ outcome, result, attendedNow: agent.attendedResults('web_search').length }); return undefined; },
       }); }
     }
-    const policy: AgentPolicy = literalPolicy({
-      onProduced: (agent, parsed) => parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-        ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-        : { type: 'idle', reason: 'free_text_stop' },
-      hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }],
-    });
+    const policy = callsOnce('idle', { hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }] });
     const r = await runPool({
       nCtx: 1288, cellsUsed: 0,
       scripts: [

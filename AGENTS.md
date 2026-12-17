@@ -13,6 +13,16 @@ These documents live in the Linear Lloyal Platform project. Read the relevant do
 
 Every change is judged, before it is committed, against [PRINCIPLES.md](PRINCIPLES.md): the programming style and the guiding principle, in the owner's words, with the judgments he has made. Read it before changing code; it is the one statement of them in this repository.
 
+## The commit gate
+
+The judgement above comes from `@lloyal-labs/hickey`, wired in `lefthook.yml`. What it does with a commit, and what the hooks and trailers do, is documented in the installed package (`node_modules/@lloyal-labs/hickey/README.md`); read it there rather than a paraphrase here.
+
+What is this repository's to say:
+
+- **Stage by path**, exactly what belongs in the commit: the judge reads the index, so a broader `git add` makes it review work you were not committing.
+- **A refusal names one decision.** Make it, then commit again; or split the commit when the decision is really that the change belongs on its own.
+- **Book a deferral.** Work deliberately left out is an issue named in the commit message; an exception nobody can find later is not an answer.
+
 ## Native context boundary
 
 - All native-context access from other `packages/*` must go through `packages/sdk`.

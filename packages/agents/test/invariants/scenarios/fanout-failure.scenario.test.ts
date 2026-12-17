@@ -13,17 +13,10 @@ import { describe, it, expect } from 'vitest';
 import type { Operation } from 'effection';
 import { Tool, ToolRetryError } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import { runPool, STOP } from '../harness';
 
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) =>
-    parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-      ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-      : { type: 'idle', reason: 'free_text_stop' },
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('idle');
 
 /** Rate-limits once (ToolRetryError), then succeeds. */
 class FlakyFanoutTool extends Tool<Record<string, unknown>> {

@@ -1,7 +1,7 @@
 /**
- * A renderer that subscribes late is told what it missed FIRST — the retained frames — then the live stream, in
- * order, whatever the timing of the two arrivals. The mechanism is transport-free, so the preload's use of it over
- * IPC is one line.
+ * A renderer that subscribes late is told what it missed FIRST — the retained frames — then the frames as they
+ * arrive, in order, whatever the timing of the two arrivals. The mechanism is transport-free, so the preload's use
+ * of it over IPC is one line.
  */
 import { describe, it, expect } from 'vitest';
 import { subscribeSeeded } from '../src/seeded-subscription';
@@ -9,17 +9,17 @@ import { subscribeSeeded } from '../src/seeded-subscription';
 type F = { seq: number };
 
 function harness() {
-  let live: ((f: F) => void) | null = null;
+  let arriving: ((f: F) => void) | null = null;
   let resolveSeed: ((f: F[]) => void) | null = null;
   let rejectSeed: ((e: Error) => void) | null = null;
   let offCalls = 0;
   const source = {
-    live: (cb: (f: F) => void) => { live = cb; return () => { live = null; offCalls += 1; }; },
+    subscribe: (cb: (f: F) => void) => { arriving = cb; return () => { arriving = null; offCalls += 1; }; },
     seed: () => new Promise<F[]>((res, rej) => { resolveSeed = res; rejectSeed = rej; }),
   };
   return {
     source,
-    push: (f: F) => live?.(f),
+    push: (f: F) => arriving?.(f),
     seed: (fs: F[]) => resolveSeed?.(fs),
     failSeed: () => rejectSeed?.(new Error('no handler')),
     get offCalls() { return offCalls; },
@@ -29,7 +29,7 @@ function harness() {
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
 describe('subscribeSeeded', () => {
-  it('delivers the seed before live frames that arrived while the seed was in flight, then live directly', async () => {
+  it('delivers the seed before frames that arrived while the seed was in flight, then each frame as it arrives', async () => {
     const h = harness();
     const seen: number[] = [];
     subscribeSeeded(h.source, (f) => seen.push(f.seq));
@@ -43,7 +43,7 @@ describe('subscribeSeeded', () => {
     expect(seen).toEqual([2, 4, 5, 6, 7]);
   });
 
-  it('a seed that cannot be had is an empty seed: the live stream still flows', async () => {
+  it('a seed that cannot be had is an empty seed: arriving frames still flow', async () => {
     const h = harness();
     const seen: number[] = [];
     subscribeSeeded(h.source, (f) => seen.push(f.seq));
@@ -55,7 +55,7 @@ describe('subscribeSeeded', () => {
     expect(seen).toEqual([1, 2]);
   });
 
-  it('unsubscribing before the seed arrives delivers nothing afterwards, and releases the live subscription', async () => {
+  it('unsubscribing before the seed arrives delivers nothing afterwards, and releases the subscription', async () => {
     const h = harness();
     const seen: number[] = [];
     const off = subscribeSeeded(h.source, (f) => seen.push(f.seq));

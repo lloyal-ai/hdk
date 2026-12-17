@@ -1,6 +1,6 @@
 /**
- * The headings, links and heading ids of a markdown body, read with the grammar
- * that renders it. `Markdown` draws prose through remark; what a view derives
+ * The headings, links, heading ids and spoken text of a markdown body, read with
+ * the grammar that renders it. `Markdown` draws prose through remark; what a view derives
  * from the same prose — an outline, citation chips, the id a heading is given —
  * comes from the same parser, so what the outline names is what the page shows,
  * by construction: a heading's `text` here is the string its rendered element
@@ -151,6 +151,114 @@ export function linksOf(markdown: string): Link[] {
       const href = definitions.get(node.identifier);
       if (href !== undefined) out.push({ href: admitUrl(href), text: toString(node), offset });
     }
+  }
+  return out;
+}
+
+/** One thing a reading says, and the silence left after it. */
+export interface SpokenPassage {
+  text: string;
+  /** Silence after the words, in milliseconds. */
+  pauseAfterMs: number;
+}
+
+/** What stands on a page with no reading of its own, which a reading points to where it stands. */
+export type SpokenCue = 'code' | 'table' | 'figure' | 'equation';
+
+export interface SpokenOptions {
+  /** The links a view shows as something other than words (a citation chip, say), which are not read. */
+  omitLink?: (text: string) => boolean;
+  /** A view's own words for pointing to what has no reading. */
+  cues?: Partial<Record<SpokenCue, string>>;
+}
+
+/** How a reading points to what has no reading, unless a view gives its own words. */
+const CUES: Record<SpokenCue, string> = {
+  code: 'See the code below.',
+  table: 'See the table below.',
+  figure: 'See the figure below.',
+  equation: 'See the equation below.',
+};
+
+/** How long a reading rests, in milliseconds: after a block, after a heading, and where a section ends. */
+const REST_MS = { block: 500, heading: 700, section: 1000 } as const;
+
+/** Everything one reading is made with. */
+interface Reading {
+  omitLink: (text: string) => boolean;
+  cues: Record<SpokenCue, string>;
+}
+
+type NodeOf<T extends Content['type']> = Extract<Content, { type: T }>;
+/** One answer for each kind of node that has one. */
+type ByKind<Answer> = { [T in Content['type']]?: (node: NodeOf<T>, reading: Reading) => Answer };
+const byKind = <Answer>(table: ByKind<Answer>, node: Content): ((node: Content, reading: Reading) => Answer) | undefined =>
+  table[node.type] as ((node: Content, reading: Reading) => Answer) | undefined;
+
+/** A link is said by its text, unless the caller leaves it out or it is an address standing bare. */
+const linked = (node: NodeOf<'link'> | NodeOf<'linkReference'>, { omitLink }: Reading): string => {
+  const text = toString(node);
+  const bare = node.type === 'link' && (text === node.url || admitUrl(text) === node.url);
+  return bare || omitLink(text) ? '' : text;
+};
+
+/** What is said of a node inside a block, by its kind. A kind not named is said by what it wraps: emphasis reads
+ *  as its words, and an image, inline math and raw html, which wrap nothing, read as nothing. */
+const SAID: ByKind<string> = {
+  text: (node) => node.value,
+  inlineCode: (node) => node.value,
+  break: () => ' ',
+  link: linked,
+  linkReference: linked,
+};
+
+function said(node: Content, reading: Reading): string {
+  const say = byKind(SAID, node);
+  if (say) return say(node, reading);
+  return 'children' in node ? (node.children as Content[]).map((child) => said(child, reading)).join('') : '';
+}
+
+/** One block's text as it is said: single spaces, and no space left before the punctuation a removed link stood
+ *  in front of. */
+const tidied = (text: string): string => text.replace(/\s+/g, ' ').replace(/ ([.,;:!?])/g, '$1').trim();
+
+const pictured = (node: Content): boolean => [...walk([node])].some((within) => within.type === 'image' || within.type === 'imageReference');
+
+/** Silence with no words: it lengthens the rest after whatever was said before it. */
+const rest = (pauseAfterMs: number): SpokenPassage => ({ text: '', pauseAfterMs });
+
+/** What a block made of blocks reads as: what it holds, in order. */
+const held = (node: { children: readonly unknown[] }, reading: Reading): Iterable<SpokenPassage> => narrated(node.children as Content[], reading);
+
+/** How each kind of block is read. A kind not named (raw html, a definition) has no reading and no place in one. */
+const NARRATED: ByKind<Iterable<SpokenPassage>> = {
+  heading: (node, reading) => [rest(REST_MS.section), { text: tidied(said(node, reading)), pauseAfterMs: REST_MS.heading }],
+  paragraph: (node, reading) => [{ text: tidied(said(node, reading)) || (pictured(node) ? reading.cues.figure : ''), pauseAfterMs: REST_MS.block }],
+  list: held,
+  listItem: held,
+  blockquote: held,
+  code: (_, { cues }) => [{ text: cues.code, pauseAfterMs: REST_MS.block }],
+  table: (_, { cues }) => [{ text: cues.table, pauseAfterMs: REST_MS.block }],
+  math: (_, { cues }) => [{ text: cues.equation, pauseAfterMs: REST_MS.block }],
+  thematicBreak: () => [rest(REST_MS.section)],
+};
+
+function* narrated(nodes: readonly Content[], reading: Reading): Generator<SpokenPassage> {
+  for (const node of nodes) yield* byKind(NARRATED, node)?.(node, reading) ?? [];
+}
+
+/**
+ * What a body reads as aloud, in document order, following its structure: a passage for each heading, paragraph
+ * and item, with the silence that sets it apart from the next, longer after a heading and longest where a section
+ * ends. Words are said without their markup. What has no reading (code, a table, a figure, an equation) is pointed
+ * to where it stands.
+ */
+export function spokenOf(markdown: string, { omitLink = () => false, cues = {} }: SpokenOptions = {}): SpokenPassage[] {
+  const out: SpokenPassage[] = [];
+  for (const { text, pauseAfterMs } of narrated(rootOf(markdown).children, { omitLink, cues: { ...CUES, ...cues } })) {
+    const before = out.at(-1);
+    if (text !== '') out.push({ text, pauseAfterMs });
+    else if (before) before.pauseAfterMs = Math.max(before.pauseAfterMs, pauseAfterMs);
   }
   return out;
 }

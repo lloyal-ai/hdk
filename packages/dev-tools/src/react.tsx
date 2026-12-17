@@ -1050,6 +1050,8 @@ function Lane({ m, l, px, on, secOf, nowS, live, selected, toolColor, onClick, g
   const capL = px(s);
   const capR = px(Math.min(e, windowEnd));
   const running = l.doneAt === null;
+  /** When the branch's cells stopped being its own: pruned, or taken by the spine. */
+  const heldUntil = l.prunedAt ?? l.keptAt;
   const color =
     l.outcome === 'failed' ? C.fail
     : l.role === 'synth' ? C.agentDark
@@ -1154,14 +1156,16 @@ function Lane({ m, l, px, on, secOf, nowS, live, selected, toolColor, onClick, g
                 borderRadius: '50%', background: C.agentDark, zIndex: 2,
               }} />
             )}
-            {/* KV held past done — the hatched tail ends where branch:prune freed it */}
-            {l.prunedAt !== null && l.doneAt !== null && secOf(l.prunedAt) > e + 0.5 && (
+            {/* KV held past done — the hatched tail ends where branch:prune freed it, or where the spine took it */}
+            {heldUntil !== null && l.doneAt !== null && secOf(heldUntil) > e + 0.5 && (
               <div
-                title="the branch's KV stayed resident until the pool pruned it"
+                title={l.prunedAt !== null
+                  ? "the branch's KV stayed resident until the pool pruned it"
+                  : "the branch's KV stayed resident until the spine was fast-forwarded to it"}
                 style={{
                   position: 'absolute', top: 12, height: 14,
                   left: Math.max(px(e), gutter) - gutter,
-                  width: Math.max(2, Math.min(px(Math.min(secOf(l.prunedAt), windowEnd)), px(windowEnd)) - Math.max(px(e), gutter)),
+                  width: Math.max(2, Math.min(px(Math.min(secOf(heldUntil), windowEnd)), px(windowEnd)) - Math.max(px(e), gutter)),
                   background: 'repeating-linear-gradient(135deg, rgba(95,99,104,.30) 0 4px, rgba(95,99,104,.06) 4px 9px)',
                   borderRadius: '0 7px 7px 0',
                 }} />

@@ -4,8 +4,8 @@ import { Tool, CallingAgent } from '@lloyal-labs/lloyal-agents';
 import type { JsonSchema, ToolContext } from '@lloyal-labs/lloyal-agents';
 import { mergeRanges, subtractRanges } from '@lloyal-labs/rig';
 import type { Document } from '@lloyal-labs/rig';
-import { pagesOf } from '@lloyal-labs/media';
-import { pageCite, unknownDocument, NO_DOCUMENTS } from '../documents-index';
+import { pageAddress, pagesOf } from '@lloyal-labs/media';
+import { named, unknownDocument, NO_DOCUMENTS } from '../documents-index';
 import type { DocumentsIndex } from '../documents-index';
 import type { IndexFor } from './search-documents';
 
@@ -49,7 +49,7 @@ export class ReadDocumentTool extends Tool<{ document: string; page?: number; st
     const index: DocumentsIndex = yield* call(() => this._indexFor(context?.attachments ?? []));
     if (index.documents.length === 0) return { error: NO_DOCUMENTS };
     const doc = index.find(args.document ?? '');
-    if (!doc) return { error: unknownDocument(args.document ?? '', index) };
+    if (!doc) return unknownDocument(args.document ?? '', index);
     const lines = doc.resource.content.split('\n');
 
     const span = this._spanOf(doc, args, lines.length);
@@ -71,15 +71,15 @@ export class ReadDocumentTool extends Tool<{ document: string; page?: number; st
         )
       : [];
     const unread = subtractRanges([s, e], prev);
-    if (unread.length === 0) return { document: doc.meta.title, id: doc.id, note: `Lines ${s + 1}-${e} already read` };
+    if (unread.length === 0) return { ...named(doc), note: `Lines ${s + 1}-${e} already read` };
 
     const content = unread.map(([a, b]) => lines.slice(a, b).join('\n')).join('\n...\n');
     const { pageStart, pageEnd } = pagesOf(doc.meta, s + 1, e);
     return {
-      document: doc.meta.title, id: doc.id,
+      ...named(doc),
       lines: unread.map(([a, b]) => `${a + 1}-${b}`),
       pageStart, pageEnd,
-      cite: pageCite(doc.attachment, pageStart),
+      cite: pageAddress(doc.attachment, pageStart),
       content,
     };
   }

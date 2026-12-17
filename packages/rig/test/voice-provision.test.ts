@@ -11,7 +11,7 @@ vi.mock('../src/models', async original => ({
   isModelPresent: (_root: string, role: string, id: string) => present.has(`${role}/${id}`),
 }));
 const { install, planInstall } = await import('../src/install');
-const { configuredServices, resolveServices, trunkOptions } = await import('../src/provision');
+const { configuredServices, refusalOf, resolveServices, trunkOptions } = await import('../src/provision');
 const decoder = 'qwen3-asr-0.6b-q8';
 const projector = 'qwen3-asr-0.6b-mmproj-q8';
 const family = (transcription: object = { id: decoder }): ModelFamily =>
@@ -50,15 +50,29 @@ describe('transcription provisioning', () => {
     expect(() => planInstall(family({ id: decoder, projector: { id: 'qwen3.5-4b-mmproj' } }))).toThrow(/projector|compatible/i);
   });
 
+  it('judges a block that selects a local file by the file, not by the catalog id the path shadows', () => {
+    // `whistle` is a `.cact` in the catalog. Named beside a local GGUF under llama.cpp, the file is the selection.
+    expect(refusalOf('transcription', family({ id: 'whistle', path: '/asr.gguf', projector: { path: '/audio.gguf' } }))).toBeUndefined();
+    expect(planInstall(family({ id: 'whistle', path: '/asr.gguf', projector: { path: '/audio.gguf' } })).slice(2).map(s => s.spec))
+      .toEqual([{ path: '/asr.gguf' }, { path: '/audio.gguf' }]);
+    // Selected by its id, the same `.cact` is refused: llama.cpp opens GGUF.
+    expect(refusalOf('transcription', family({ id: 'whistle', projector: { path: '/audio.gguf' } }))).toMatch(/whistle.*is a \.cact archive.*opens GGUF/s);
+  });
+
+  it('refuses at plan time a GGUF catalog id under a runtime that opens another archive', () => {
+    expect(refusalOf('transcription', family({ id: decoder, runner: 'cactus' }))).toMatch(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens \.cact/s);
+    expect(refusalOf('transcription', family({ id: decoder, runner: 'sherpa' }))).toMatch(/qwen3-asr-0\.6b-q8.*is a GGUF archive.*opens bundle/s);
+  });
+
   it('refuses an incomplete pair before any acquisition, including the reasoning model', async () => {
-    await expect(run(() => install({ projectRoot: '/p', model: family({ path: '/asr.gguf' }), totalBytes: 16 * 1024 ** 3, report: () => {} }))).rejects.toThrow(/transcription.projector/);
+    await expect(run(() => install({ projectRoot: '/p', model: family({ path: '/asr.gguf' }), totalBytes: 16 * 1024 ** 3, env: {}, report: () => {} }))).rejects.toThrow(/transcription.projector/);
     expect(resolveModel).not.toHaveBeenCalled();
   });
 
   it('acquires both through the existing resolver, reports projector progress and keeps it off the trunk', async () => {
     present.add(`transcription/${decoder}`);
     const events: InstallStepEvent[] = [];
-    const result = await run(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, report: e => events.push(e) }));
+    const result = await run(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, env: {}, report: e => events.push(e) }));
     expect(result.services).toMatchObject({ transcription: `/models/transcription/${decoder}.gguf`, 'transcription.projector': `/models/transcription.projector/${projector}.gguf` });
     expect(events.some(e => e.steps.some(s => s.id === 'transcription.projector' && s.got === 10))).toBe(true);
     expect(trunkOptions(result.services, result.model)).toEqual({});
@@ -74,7 +88,7 @@ describe('transcription provisioning', () => {
     });
     const controls = createSignal<InstallCommand, void>();
     await run(function* () {
-      const job = yield* spawn(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, controls, report: e => {
+      const job = yield* spawn(() => install({ projectRoot: '/p', model: family(), totalBytes: 16 * 1024 ** 3, env: {}, controls, report: e => {
         if (e.steps.some(s => s.status === 'failed')) controls.send({ type: 'install:retry' });
       } }));
       return yield* job;
@@ -93,7 +107,7 @@ describe('transcription provisioning', () => {
     let model = family(); const patches: unknown[] = [];
     const controls = createSignal<InstallCommand, void>();
     const result = await run(function* () {
-      const job = yield* spawn(() => install({ projectRoot: '/p', model, totalBytes: 16 * 1024 ** 3, controls, report: () => {}, persist: patch => {
+      const job = yield* spawn(() => install({ projectRoot: '/p', model, totalBytes: 16 * 1024 ** 3, env: {}, controls, report: () => {}, persist: patch => {
         patches.push(patch);
         model = mergeConfig(modelSettings, { version: 2, abilities: {}, sources: {}, model }, patch).model;
         return model;

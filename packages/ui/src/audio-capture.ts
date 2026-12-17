@@ -1,5 +1,7 @@
 import { audioAdmission } from '@lloyal-labs/media';
 import type { AudioAdmission } from '@lloyal-labs/media';
+import { openMicrophone } from './microphone.js';
+import type { Microphone } from './microphone.js';
 
 export interface AudioCapture {
   /** Resolves after Stop or the recording limit; rejects on cancellation or device loss. */
@@ -23,16 +25,8 @@ export function encodePcmWav(chunks: readonly Int16Array[], sampleRate: number, 
   return bytes;
 }
 
-/** The browser's refusal, as one sentence a person can act on; its own wording names only the mechanism. */
-export function explainDenial(error: unknown): string {
-  const name = error instanceof DOMException || (typeof error === 'object' && error !== null && 'name' in error) ? String((error as { name: unknown }).name) : '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Microphone access was refused. Allow it for this app, then try again.';
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone was found.';
-  if (name === 'NotReadableError') return 'The microphone is in use by another app.';
-  return error instanceof Error && error.message ? error.message : 'Recording failed.';
-}
-
-/** Capture once, with track, graph, timer and worklet lifetimes owned by the caller's signal. */
+/** Capture once, into one recording. The microphone, the timer and the worklet are let go when it finishes, fails
+ *  or is cancelled by the caller's signal. */
 export async function startAudioCapture(opts: {
   workletUrl: string;
   signal: AbortSignal;
@@ -40,15 +34,7 @@ export async function startAudioCapture(opts: {
   onLevel(level: number, elapsed: number): void;
 }): Promise<AudioCapture> {
   const limits = audioAdmission(opts.limits);
-  opts.signal.throwIfAborted();
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access requires a secure page and a supported browser.');
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false })
-    .catch((error: unknown) => { throw new Error(explainDenial(error)); });
-  if (opts.signal.aborted) { stream.getTracks().forEach(track => track.stop()); opts.signal.throwIfAborted(); }
-  let context: AudioContext | undefined;
-  let source: MediaStreamAudioSourceNode | undefined;
-  let node: AudioWorkletNode | undefined;
-  let muted: GainNode | undefined;
+  let microphone: Microphone | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
   let resolve!: (bytes: Uint8Array) => void;
@@ -58,29 +44,32 @@ export async function startAudioCapture(opts: {
   void result.catch(() => {});
   const chunks: Int16Array[] = [];
   let received = 0;
+  let maxFrames = 0;
   const cleanup = (): void => {
     clearTimeout(timer);
     opts.signal.removeEventListener('abort', abort);
-    stream.getTracks().forEach(track => { track.removeEventListener('ended', lost); track.stop(); });
-    source?.disconnect(); node?.disconnect(); muted?.disconnect();
-    if (node) { node.port.onmessage = null; node.port.close(); }
-    if (context && context.state !== 'closed') void context.close().catch(() => {});
+    microphone?.close();
   };
   const fail = (error: unknown): void => { if (finished) return; finished = true; cleanup(); chunks.length = 0; reject(error); };
   const abort = (): void => fail(opts.signal.reason ?? new DOMException('Recording cancelled', 'AbortError'));
-  const lost = (): void => fail(new Error('The microphone disconnected.'));
   opts.signal.addEventListener('abort', abort, { once: true });
-  stream.getTracks().forEach(track => track.addEventListener('ended', lost, { once: true }));
   try {
-    context = new AudioContext({ sampleRate: Math.min(48000, limits.maxSampleRate) });
-    if (context.sampleRate > limits.maxSampleRate) throw new Error('The microphone sample rate exceeds the configured limit.');
-    await context.audioWorklet.addModule(opts.workletUrl);
-    opts.signal.throwIfAborted();
-    const maxFrames = Math.floor(Math.min(limits.maxDurationSeconds * context.sampleRate, (limits.maxBytes - 44) / 2));
-    if (maxFrames < 2) throw new Error('The recording limit is too small.');
-    node = new AudioWorkletNode(context, 'lloyal-pcm-capture', { channelCount: 1, channelCountMode: 'explicit', processorOptions: { maxFrames } });
-    node.onprocessorerror = () => fail(new Error('The microphone processor stopped unexpectedly.'));
-    node.port.onmessage = ({ data }: MessageEvent<{ samples?: Int16Array; level?: number; elapsed?: number; done?: boolean }>) => {
+    microphone = await openMicrophone({
+      workletUrl: opts.workletUrl,
+      signal: opts.signal,
+      sampleRate: Math.min(48000, limits.maxSampleRate),
+      processor: 'lloyal-pcm-capture',
+      // The audio thread is told the ceiling, so it holds even if the page is busy.
+      processorOptions(sampleRate) {
+        if (sampleRate > limits.maxSampleRate) throw new Error('The microphone sample rate exceeds the configured limit.');
+        maxFrames = Math.floor(Math.min(limits.maxDurationSeconds * sampleRate, (limits.maxBytes - 44) / 2));
+        if (maxFrames < 2) throw new Error('The recording limit is too small.');
+        return { maxFrames };
+      },
+      onLost: fail,
+    });
+    const { port, sampleRate } = microphone;
+    port.onmessage = ({ data }: MessageEvent<{ samples?: Int16Array; level?: number; elapsed?: number; done?: boolean }>) => {
       if (finished) return;
       if (data.samples) {
         received += data.samples.length;
@@ -90,19 +79,15 @@ export async function startAudioCapture(opts: {
       }
       if (data.done) {
         try {
-          const bytes = encodePcmWav(chunks, context!.sampleRate, limits.maxBytes);
+          const bytes = encodePcmWav(chunks, sampleRate, limits.maxBytes);
           finished = true; cleanup(); chunks.length = 0; resolve(bytes);
         } catch (error) { fail(error); }
       }
     };
-    source = context.createMediaStreamSource(stream); muted = context.createGain(); muted.gain.value = 0;
-    source.connect(node); node.connect(muted); muted.connect(context.destination);
-    await context.resume();
-    opts.signal.throwIfAborted();
     const stop = (): void => {
       if (finished) return;
-      stream.getTracks().forEach(track => track.stop());
-      node!.port.postMessage({ stop: true });
+      microphone!.mute();
+      port.postMessage({ stop: true });
       clearTimeout(timer);
       timer = setTimeout(() => fail(new Error('The microphone did not finish recording.')), 1000);
     };

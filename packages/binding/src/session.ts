@@ -17,7 +17,7 @@ export type SessionState =
   | { phase: "parked" }
   | { phase: "queued"; position?: number }
   | { phase: "warming" }
-  | { phase: "live" }
+  | { phase: "ready" }
   | { phase: "draining" }
   | { phase: "died"; signal?: string; code?: number }
   | { phase: "reaped" };

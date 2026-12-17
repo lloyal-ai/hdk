@@ -1,12 +1,13 @@
 /**
  * Main's side of the bridge, wired in one call: every channel the preload speaks, answered by the engine —
- * commands in, the snapshot, the session and what is being acquired, a working engine on request, and the
- * system dialog for a file the reader already has. A template's main forks the engine, opens the window and
- * calls this; it never lists the channels.
+ * commands in, the snapshot, the session and what is being acquired, a working engine on request, the
+ * system dialog for a file the reader already has, and the channel of a live stream. A template's main forks the
+ * engine, opens the window and calls this; it never lists the channels.
  *
  * @category Desktop
  */
-import { BrowserWindow, dialog, ipcMain } from 'electron';
+import { BrowserWindow, dialog, ipcMain, MessageChannelMain } from 'electron';
+import { isLiveAddress } from '@lloyal-labs/binding';
 import type { Engine } from './engine';
 import { CHANNELS } from './preload-channels';
 
@@ -40,9 +41,23 @@ export function serveEngine<C, S>(engine: Engine<C, S>, send: (channel: string, 
     const picked = await (win ? dialog.showOpenDialog(win, dialogOptions(opts)) : dialog.showOpenDialog(dialogOptions(opts)));
     return picked.canceled ? null : (picked.filePaths[0] ?? null);
   });
+  // A live stream's own channel: one port pair per stream, the engine handed one end and the asking renderer the
+  // other, so samples travel between those two and never through this process. A pair the engine could not be
+  // handed is closed here, since nobody would ever hold its other end.
+  ipcMain.handle(CHANNELS.live, (event, stream: unknown) => {
+    if (!isLiveAddress(stream)) return false;
+    const { port1, port2 } = new MessageChannelMain();
+    if (!engine.live(stream, port1)) {
+      port1.close();
+      port2.close();
+      return false;
+    }
+    event.sender.postMessage(CHANNELS.live, stream, [port2]);
+    return true;
+  });
   return () => {
     offSession();
     ipcMain.off(CHANNELS.command, onCommand);
-    for (const channel of [CHANNELS.snapshot, CHANNELS.sessionNow, CHANNELS.recover, CHANNELS.installNow, CHANNELS.bootstrap, CHANNELS.chooseFile]) ipcMain.removeHandler(channel);
+    for (const channel of [CHANNELS.snapshot, CHANNELS.sessionNow, CHANNELS.recover, CHANNELS.installNow, CHANNELS.bootstrap, CHANNELS.chooseFile, CHANNELS.live]) ipcMain.removeHandler(channel);
   };
 }

@@ -1,6 +1,7 @@
 import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Branch } from '@lloyal-labs/sdk';
+import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -39,6 +40,14 @@ export interface SpawnSpec {
    * non-enforcing; refused when repeated within one pool.
    */
   key?: string;
+  /**
+   * Work on a fork of the agent's own branch. Everything the pool writes for the agent lands on that fork, and
+   * its branch takes it only when the orchestrator keeps it ({@link PoolContext.keep}), so the branch never
+   * holds more than was accepted: fork, work on the fork, then keep the work or discard it, one stretch at a
+   * time. Where a stretch ends is the policy's to say ({@link AgentPolicy.shouldWait}). The agent holds two
+   * sequences for as long as it lives and is seated only when two are vacant.
+   */
+  speculative?: boolean;
 }
 
 /**
@@ -72,8 +81,40 @@ export interface PoolContext {
    */
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
 
+  /**
+   * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so
+   * what the branch holds is what every later agent forks from, with nothing decoded again. It is the other
+   * fate of an agent's work, beside the prune a return or a drop asks for: fork, work on the fork, then
+   * fast-forward to it or prune it. The loop carries it out between decodes.
+   *
+   * An agent still running ends where it stands, as a return of what its turn had written, and a tool call it
+   * was waiting on is halted. The agent must have been forked from the spine. Returns how far the spine moved,
+   * in positions. Throws {@link FastForwardRefused}, with nothing changed, when the branch is gone or owed a
+   * prune, when other work still forks from it, or when the spine has decoded since the agent forked, so one
+   * branch can be kept for each place the spine has stood. A paused pool carries the request until it resumes.
+   */
+  fastForwardSpine(agent: Agent): Operation<number>;
+
+  /**
+   * Keep what a speculative agent ({@link SpawnSpec.speculative}) has written since it was last kept: its
+   * branch is fast-forwarded to its fork and it goes on working on a new one, so the two sequences it holds
+   * stay two. An agent that was waiting at the end of a stretch is stepped again. Returns how far its branch
+   * moved, in positions. Throws {@link FastForwardRefused}, with nothing changed, when the pool has pruned the
+   * agent's branch or is recovering the agent. The loop carries it out between decodes, and a paused pool
+   * carries the request until it resumes.
+   */
+  keep(agent: Agent): Operation<number>;
+
   /** Whether another spawn with this suffix size would fit under current pressure. */
   canFit(estimatedSuffixTokens: number): boolean;
+
+  /**
+   * Make more assets available to the run while it runs, as the pool's `attachments` option makes some available
+   * from the start: every tool call dispatched from now on reads them in `ToolContext.attachments`. Roots
+   * only, and no KV: nothing is in any agent's context until a branch admits it. A root already available is not
+   * added again.
+   */
+  stage(attachments: readonly Attachment[]): void;
 }
 
 /**

@@ -177,7 +177,7 @@ describe('the install in front of the view', () => {
     const { subscribeInstall } = await import('../src/provider');
     // A desktop bridge as the renderer sees it: frames, the session channel announcing where things stand
     // and every change, and `installNow` answering what the CURRENT engine retains (null after a replacement).
-    type Session = { phase: 'warming' | 'live' | 'draining' | 'died' };
+    type Session = { phase: 'warming' | 'ready' | 'draining' | 'died' };
     const subs = new Set<(f: { epoch: number; seq: number; ev: unknown }) => void>();
     const sessions = new Set<(s: Session) => void>();
     let session: Session = { phase: 'died' };
@@ -198,7 +198,7 @@ describe('the install in front of the view', () => {
     announce({ phase: 'draining' });
     retained = { type: 'install:step', steps: [] };   // the replacement's decision: it acquires nothing
     announce({ phase: 'warming' });
-    announce({ phase: 'live' });
+    announce({ phase: 'ready' });
     await new Promise((r) => setTimeout(r, 0));
     // Unknown at the new life, then nothing: the replacement decided so.
     expect(seen).toEqual([failed, null, []]);
@@ -213,26 +213,26 @@ describe('the install in front of the view', () => {
 
   it('subscribeInstall: an answer from the engine before the replacement is never applied to the replacement', async () => {
     const { subscribeInstall } = await import('../src/provider');
-    type Session = { phase: 'warming' | 'live' };
+    type Session = { phase: 'warming' | 'ready' };
     const sessions = new Set<(s: Session) => void>();
     const subs = new Set<(f: { epoch: number; seq: number; ev: unknown }) => void>();
     const answers: Array<(v: unknown) => void> = [];
     const b = {
       onEvent(cb: (f: { epoch: number; seq: number; ev: unknown }) => void) { subs.add(cb); return () => subs.delete(cb); },
-      onSession(cb: (s: Session) => void) { sessions.add(cb); cb({ phase: 'live' }); return () => sessions.delete(cb); },
+      onSession(cb: (s: Session) => void) { sessions.add(cb); cb({ phase: 'ready' }); return () => sessions.delete(cb); },
       installNow: () => new Promise<unknown>((r) => { answers.push(r); }),
     };
     const seen: unknown[] = [];
     subscribeInstall(b as never, (steps) => seen.push(steps));
-    expect(answers).toHaveLength(1);                 // mounted at `live`: asked once, nothing cleared
+    expect(answers).toHaveLength(1);                 // mounted at `ready`: asked once, nothing cleared
     for (const cb of sessions) cb({ phase: 'warming' });
     expect(answers).toHaveLength(2);
     answers[0]({ type: 'install:step', steps: failed });   // the old engine's answer, late
     answers[1](null);
     await new Promise((r) => setTimeout(r, 0));
     // Unknown at the new life — the late answer from the old engine never lands — and still unknown on the
-    // replacement's null, live or not: `live` is the binding, before the install; only the install decides.
-    for (const cb of sessions) cb({ phase: 'live' });
+    // replacement's null, ready or not: `ready` is the binding, before the install; only the install decides.
+    for (const cb of sessions) cb({ phase: 'ready' });
     expect(seen).toEqual([null]);
     for (const cb of subs) cb({ epoch: 2, seq: 1, ev: { type: 'install:step', steps: [] } });
     expect(seen).toEqual([null, []]);

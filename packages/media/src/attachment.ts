@@ -152,21 +152,38 @@ export type Attachment = Descriptor & { readonly [ROOT]: true };
  */
 export function asAttachment(d: unknown): Attachment | null {
   if (typeof d !== 'object' || d === null) return null;
-  const { digest, mediaType, size } = d as Record<string, unknown>;
-  return typeof digest === 'string' && DIGEST_PATTERN.test(digest) &&
+  const { digest, mediaType, size, annotations } = d as Record<string, unknown>;
+  if (!(typeof digest === 'string' && DIGEST_PATTERN.test(digest) &&
     mediaType === MANIFEST_TYPE &&
-    typeof size === 'number' && Number.isSafeInteger(size) && size >= 0
-    ? (d as Attachment)
-    : null;
+    typeof size === 'number' && Number.isSafeInteger(size) && size >= 0)) return null;
+  const canonical: Descriptor = { digest, mediaType, size };
+  if (annotations && typeof annotations === 'object' && !Array.isArray(annotations) &&
+    Object.values(annotations).every((value) => typeof value === 'string')) {
+    canonical.annotations = { ...(annotations as Record<string, string>) };
+  }
+  return canonical as Attachment;
+}
+
+/** A layer as any manifest carries it, a stored one or one read as JSON: what its role is read from. */
+type Layer = { annotations?: Record<string, string> };
+
+/** Roots joined once, by digest, in the order they came. */
+export function uniqueAttachments(roots: readonly Attachment[]): Attachment[] {
+  const seen = new Set<string>();
+  return roots.filter((root) => {
+    if (seen.has(root.digest)) return false;
+    seen.add(root.digest);
+    return true;
+  });
 }
 
 /** The layers that entered the cache, in marker order — what replay needs. */
-export function representationsOf(m: AttachmentManifest): Descriptor[] {
+export function representationsOf<L extends Layer = Descriptor>(m: { layers: readonly L[] }): L[] {
   return m.layers.filter(l => l.annotations?.[ROLE_ANNOTATION] !== 'source');
 }
 
 /** The original the representations were derived from, when it was retained. */
-export function sourceOf(m: AttachmentManifest): Descriptor | undefined {
+export function sourceOf<L extends Layer = Descriptor>(m: { layers: readonly L[] }): L | undefined {
   return m.layers.find(l => l.annotations?.[ROLE_ANNOTATION] === 'source');
 }
 

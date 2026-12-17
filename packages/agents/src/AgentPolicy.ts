@@ -187,6 +187,24 @@ export interface AgentPolicy {
   shouldExit?(agent: Agent, pressure: ContextPressure): boolean;
 
   /**
+   * PRODUCE phase (after the sample, before its commit): has a speculative
+   * agent reached the end of a stretch of work its orchestrator should keep
+   * before it writes on?
+   *
+   * Asked about each token a speculative agent samples, with that token's
+   * text; `agent.rawOutput` is its turn so far. Return true and the token is
+   * left unwritten: the agent is not stepped again until its orchestrator
+   * keeps the work (`PoolContext.keep`), and then samples afresh, so what is
+   * kept ends exactly where the policy said. Not asked while the agent has
+   * written nothing since it was last kept, during a recovery report, or once
+   * the orchestrator is done, when nobody is left to keep anything.
+   *
+   * Optional — absent, a speculative agent never waits, and its orchestrator
+   * keeps what the agent has written whenever it chooses.
+   */
+  shouldWait?(agent: Agent, text: string): boolean;
+
+  /**
    * Pressure thresholds for `ContextPressure`. The pool reads this once at
    * setup. Optional — defaults to ContextPressure.DEFAULT_SOFT_LIMIT /
    * DEFAULT_HARD_LIMIT.

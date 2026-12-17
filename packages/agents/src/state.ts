@@ -47,8 +47,8 @@ export type PrefillItem = {
    *  pool's own failure text. What `afterAdmit` is shown once the item is
    *  booked. Absent only for a recovery prompt. */
   result?: unknown;
-  /** The tool-result string the delta was built from — the heal record's
-   *  replay material. Absent for nudges and recovery turns. */
+  /** The string the delta was built from: what the agent's record keeps of a
+   *  result, or of a nudge in its place, to build it again. Absent for a recovery turn. */
   resultStr?: string;
 } & (
   /** The token rail: the delta tokenized here and prefilled as tokens. */
@@ -98,6 +98,9 @@ export interface SpawnRequest {
 export interface SpawnReplay {
   /** The lineage, built once and priced — what the replacement will prefill after its suffix. */
   steps: ReplayStep[]; cells: number;
+  /** The same lineage as records: what the replacement's own record starts with, since its branch holds it
+   *  once the steps have been prefilled. */
+  records: readonly AgentTurnRecord[];
   of: number; rc?: number; attempt: number;
   /** The original's attended tool history — re-booked onto the replacement so its
    *  receipt ledger matches the KV the steps replay. The replay restores content,
@@ -134,6 +137,24 @@ export function spawnCells(req: SpawnRequest): number {
 export interface ExtendRequest {
   tokens: number[]; userContent: string; assistantContent: string;
   resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+}
+
+/** Why the spine did not take an agent's branch: the wire union is the vocabulary. */
+export type FastForwardRefusal = Extract<TraceEvent, { type: 'spine:fastForwardRefused' }>['reason'];
+
+/**
+ * An orchestrator's request that work on a fork be kept: `fastForwardSpine` (the spine is to keep this agent's
+ * branch) or `keep` (a speculative agent's branch is to keep its fork). It asks for no cells, no sequence and
+ * no seat, so there is nothing to admit and the scheduler never sees it: the loop takes it in at the next
+ * observe outside a hold, with the tool completions and in the order it was asked, and the tick's one sample
+ * already holds the outcome. The orchestrator suspends on `resolve`, which answers with how far the kept-into branch moved,
+ * or on `reject`.
+ */
+export interface FastForwardRequest {
+  agent: Agent;
+  /** What is fast-forwarded: the agent's own `branch`, to its fork, or the `spine`, to the agent's branch. */
+  into: 'branch' | 'spine';
+  resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
 
@@ -241,10 +262,15 @@ export interface Schedule {
   /** Wind-down: parked retries settled as an honest failure instead of waited out. */
   abandoned: RetryPark[];
   dispatch: DispatchRequest[];
-  /** Agents that sample this tick: active now and not dropped. Agents the
-   *  execute step itself re-activates (admitted items, spawns) join
-   *  the decode set as they land. */
+  /** Agents that sample this tick: active now, not dropped, and not waiting
+   *  for a stretch of speculative work to be kept. Agents the execute step
+   *  itself re-activates (admitted items, spawns) join the decode set as
+   *  they land. */
   decode: Agent[];
+  /** The agents in `decode` that work in stretches their orchestrator keeps
+   *  ({@link keepsStretches}): each waits where its policy says a stretch
+   *  ends. */
+  waits: Agent[];
   /** The post-admission pressure — what produce-phase and dispatch decisions read. */
   pressure: ContextPressure;
   /** Agents that could still need recovery this tick (`active`|`awaiting`
@@ -335,11 +361,32 @@ export function owedParents(spawns: readonly SpawnRequest[]): Set<number> {
  * one holding the pin, so a queued child was neither seated nor refused.
  */
 export function reclaimable(a: Agent, owed: ReadonlySet<number>): boolean {
-  return prunable(a) && a.branch.children.length === 0 && !owed.has(a.branch.handle);
+  return prunable(a) && dependents(a) === 0 && !owed.has(a.branch.handle);
+}
+
+/** Branches that still fork from the agent's branch and are not its own: a speculative agent's fork is the
+ *  agent's, freed with it, and retains nothing. */
+export function dependents(a: Agent): number {
+  return a.branch.children.filter((handle) => handle !== a.fork?.handle).length;
 }
 
 export function alive(a: Agent): boolean {
   return a.status === 'active' || a.status === 'awaiting_tool';
+}
+
+/** Sequences an admitted spawn takes at its fork: one, or two for a speculative agent, its branch and the fork it
+ *  works on. Admission counts them and the fork takes them, so both read this. */
+export function leases(req: SpawnRequest): number {
+  return req.task.speculative ? 2 : 1;
+}
+
+/**
+ * Whether an agent works in stretches its orchestrator keeps, as things stand: it is speculative, it is working
+ * its turn and not writing a recovery report, which is the pool's own turn, and its orchestrator is still there to
+ * keep what it writes. Such an agent waits where its policy says a stretch ends, and is not stepped while it waits.
+ */
+export function keepsStretches(a: Agent, orchestratorDone: boolean): boolean {
+  return a.speculative && !a.extracting && !orchestratorDone;
 }
 
 /**

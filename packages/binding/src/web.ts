@@ -12,24 +12,94 @@
  * whether to reconnect.
  */
 
+import { channelOver, framedChannel, holding, owned } from "./carrier";
+import type { Carrier } from "./carrier";
+import type { EngineChannel } from "./channel";
+import { liveSocketPath } from "./live";
+import { liveFraming } from "./live-socket";
 import type { RoutedBindingFrame, SessionState } from "./index";
 import type { Bridge, Frame, Snapshot, WireStatus } from "./projection";
 
 /** The minimal browser WebSocket surface the client uses (structural). */
 interface BrowserWebSocket {
-  send(data: string): void;
+  /** How bytes are handed over. A stream's socket asks for `arraybuffer`, so samples are read where they arrive. */
+  binaryType?: string;
+  send(data: string | ArrayBuffer): void;
   close(): void;
+  addEventListener(type: "open", listener: () => void): void;
   addEventListener(
     type: "message",
     listener: (ev: { data: unknown }) => void,
   ): void;
   addEventListener(type: "close", listener: () => void): void;
+  removeEventListener?(
+    type: "message",
+    listener: (ev: { data: unknown }) => void,
+  ): void;
+  removeEventListener?(type: "close", listener: () => void): void;
+}
+
+/** The global WebSocket, read off `globalThis` with a narrow cast: no global `declare`, so nothing clashes with a
+ *  consumer's lib.dom. Browsers, Deno, Bun and Node >=21 all have one; where none exists this says so. */
+function webSocket(): new (url: string) => BrowserWebSocket {
+  const found = (globalThis as unknown as { WebSocket?: new (url: string) => BrowserWebSocket }).WebSocket;
+  if (!found) {
+    throw new Error(
+      "connectWss needs a global WebSocket (browsers, Deno, Bun, Node >=21). " +
+        "None found in this runtime; on the server use the node entry's wss() instead.",
+    );
+  }
+  return found;
+}
+
+/**
+ * A channel over a browser socket: the sibling of the server's `socketChannel`. What arrives is handed over as the
+ * socket delivered it, and closing the channel leaves the socket to whoever opened it.
+ */
+function browserSocketChannel(ws: BrowserWebSocket): EngineChannel {
+  return channelOver(browserSocketCarrier(ws));
+}
+
+/**
+ * The view's end of a live stream on a served host: a socket of the stream's own, at the path that names its
+ * session and the stream, with the stream's messages framed as the engine's end frames them.
+ *
+ * The socket is the stream's alone, so closing the channel closes it. What the engine sends is kept from the first
+ * frame until the view listens, as a port keeps its own. Answers once the host has accepted the socket; a host
+ * that closes it first has no such stream.
+ */
+function liveSocketChannel(hostUrl: string, session: string, stream: string): Promise<EngineChannel> {
+  const at = new (globalThis as unknown as { URL: new (url: string) => { pathname: string; toString(): string } }).URL(hostUrl);
+  at.pathname = at.pathname.replace(/\/$/, "") + liveSocketPath(session, stream);
+  const ws = new (webSocket())(at.toString());
+  ws.binaryType = "arraybuffer";
+  const channel = framedChannel(channelOver(holding(owned(browserSocketCarrier(ws), () => ws.close()))), liveFraming());
+  return new Promise<EngineChannel>((resolve, reject) => {
+    ws.addEventListener("open", () => resolve(channel));
+    channel.onClose(() => reject(new Error("the host has no channel for this stream")));
+  });
+}
+
+/** How a browser socket carries. It does not close the socket, which its opener does. */
+function browserSocketCarrier(ws: BrowserWebSocket): Carrier {
+  return {
+    post: (frame) => ws.send(frame as string | ArrayBuffer),
+    listen(listener) {
+      const heard = (ev: { data: unknown }): void => listener(ev.data);
+      ws.addEventListener("message", heard);
+      return () => ws.removeEventListener?.("message", heard);
+    },
+    onGone(gone) {
+      ws.addEventListener("close", gone);
+      return () => ws.removeEventListener?.("close", gone);
+    },
+  };
 }
 
 export interface WssClientHandlers<E> {
   /** a run-plane event (opaque to the binding) */
   onEvent: (event: E) => void;
-  /** the client-visible Session lifecycle (queued / warming / live / died / …) */
+  /** the client-visible Session lifecycle (queued / warming / ready / died / …) */
   onSession?: (state: SessionState) => void;
   /** the harness finished bootstrap and is ready */
   onReady?: () => void;
@@ -38,6 +108,8 @@ export interface WssClientHandlers<E> {
 }
 
 export interface WssClient<C> {
+  /** the session the host says this connection is, or "" before its first frame */
+  sessionId(): string;
   /** send a command up to the harness */
   send(command: C): void;
   /** close the connection */
@@ -53,31 +125,17 @@ export function connectWss<E, C>(
   url: string,
   handlers: WssClientHandlers<E>,
 ): WssClient<C> {
-  // DOM-lib-free: read the WebSocket constructor off `globalThis` with a narrow
-  // cast (no global `declare`, so nothing to clash with a consumer's lib.dom).
-  // Portable — browsers, Deno, Bun, and Node >=21 all expose a global WebSocket;
-  // fail fast where none exists instead of a cryptic ReferenceError.
-  const WebSocketCtor = (
-    globalThis as unknown as {
-      WebSocket?: new (url: string) => BrowserWebSocket;
-    }
-  ).WebSocket;
-  if (!WebSocketCtor) {
-    throw new Error(
-      "connectWss needs a global WebSocket (browsers, Deno, Bun, Node >=21). " +
-        "None found in this runtime; on the server use the node entry's wss() instead.",
-    );
-  }
-  const ws = new WebSocketCtor(url);
+  const ws = new (webSocket())(url);
+  // Once the socket has gone, a command is dropped: that is the stateless contract.
+  const over = browserSocketChannel(ws);
   // The server addresses every frame with a `sessionId`; capture the last-seen
   // one so the command up-channel echoes it (the MVP has one fixed id).
   let sessionId = "";
-  let closed = false; // stop send()ing once the socket is gone
 
-  ws.addEventListener("message", (ev) => {
+  over.onMessage((data) => {
     let m: RoutedBindingFrame<E, C>;
     try {
-      m = JSON.parse(String(ev.data));
+      m = JSON.parse(String(data));
     } catch {
       return; // ignore non-JSON frames
     }
@@ -90,14 +148,11 @@ export function connectWss<E, C>(
     else if (frame.t === "session") handlers.onSession?.(frame.payload);
     else if (frame.t === "ready") handlers.onReady?.();
   });
-  ws.addEventListener("close", () => {
-    closed = true;
-    handlers.onClose?.();
-  });
+  over.onClose(() => handlers.onClose?.());
 
   return {
+    sessionId: () => sessionId,
     send(command: C): void {
-      if (closed) return; // socket gone — dropping is the stateless contract
       // In the MVP `sessionId` may still be "" if send() precedes the first
       // inbound frame — harmless, the server ignores inbound sessionId (one
       // Session per connection). TODO(multi-session): fail-fast on "" once the
@@ -106,11 +161,7 @@ export function connectWss<E, C>(
         sessionId,
         frame: { t: "command", payload: command },
       };
-      try {
-        ws.send(JSON.stringify(routed));
-      } catch {
-        closed = true; // socket closing mid-send
-      }
+      over.send(JSON.stringify(routed));
     },
     close(): void {
       ws.close();
@@ -210,7 +261,7 @@ export function createBridge<E, C, S>(url: string, opts: CreateBridgeOpts<E, S>)
     onSession(cb) {
       sessionListeners.add(cb);
       // A view that mounts mid-session is told where things stand, rather than waiting for the
-      // next change that may never come: `live` is emitted once and a session can sit there for hours.
+      // next change that may never come: `ready` is emitted once and a session can sit there for hours.
       if (session) cb(session);
       return () => {
         sessionListeners.delete(cb);
@@ -218,6 +269,11 @@ export function createBridge<E, C, S>(url: string, opts: CreateBridgeOpts<E, S>)
     },
     ...(opts.recover ? { recover: opts.recover } : {}),
     ...(opts.contentOrigin !== undefined ? { contentOrigin: () => opts.contentOrigin! } : {}),
+    live(stream: string): Promise<EngineChannel> {
+      const session = client.sessionId();
+      if (session === "") return Promise.reject(new Error("this page has no session yet"));
+      return liveSocketChannel(url, session, stream);
+    },
     close() {
       client.close();
     },

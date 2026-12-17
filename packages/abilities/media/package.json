@@ -1,0 +1,36 @@
+{
+  "name": "@lloyal-labs/media-ability",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "private": true,
+  "description": "HDK ability: agents look at the images and watch the videos shared or attached to a conversation, a whole video or a span of it, and cite the moments they saw. Distributed via the signed-bundle channel, never public npm.",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "ability.json",
+    "skill.eta",
+    "LICENSE",
+    "LICENSE-FAQ.md"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "test:images": "tsx --tsconfig ../../../tsconfig.base.json --test test/look-watch-integration.ts"
+  },
+  "peerDependencies": {
+    "@lloyal-labs/lloyal-agents": ">=8.0.0-0 <9.0.0",
+    "@lloyal-labs/media": ">=0.5.0-0 <0.6.0",
+    "@lloyal-labs/rig": ">=8.0.0-0 <9.0.0",
+    "effection": "^4.2.0"
+  }
+}

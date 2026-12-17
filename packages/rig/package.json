@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/rig",
-  "version": "7.1.0",
+  "version": "8.0.0",
   "engines": {
     "node": ">=24"
   },
@@ -47,23 +47,26 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@lloyal-labs/binding": "^0.5.0",
+    "@lloyal-labs/binding": "^0.6.0",
     "@lloyal-labs/channel-verify": "^0.3.1",
-    "@lloyal-labs/host": "^0.5.0",
-    "@lloyal-labs/lloyal-agents": "^7.3.0",
-    "@lloyal-labs/media": "^0.4.0",
+    "@lloyal-labs/host": "^0.6.0",
+    "@lloyal-labs/lloyal-agents": "^8.0.0",
+    "@lloyal-labs/media": "^0.5.0",
     "@lloyal-labs/sdk": "^5.2.0",
     "@mozilla/readability": "^0.6.0",
-    "effection": "^4.1.0",
+    "effection": "^4.2.0",
     "ignore": "^7.0.5",
     "linkedom": "^0.18.12",
     "semver": "^7.8.1",
+    "tar-stream": "^3.3.0",
     "ws": "^8.18.0",
     "yaml": "^2.9.0",
     "zod": "^4.6.5"
   },
   "peerDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.2.0"
+    "@lloyal-labs/lloyal.node": "^4.2.0",
+    "onnxruntime-node": "^1.31.1",
+    "sherpa-onnx-node": "^2.0.3"
   },
   "files": [
     "dist/",
@@ -72,5 +75,13 @@
   ],
   "devDependencies": {
     "@types/ws": "^8.18.1"
+  },
+  "peerDependenciesMeta": {
+    "onnxruntime-node": {
+      "optional": true
+    },
+    "sherpa-onnx-node": {
+      "optional": true
+    }
   }
 }

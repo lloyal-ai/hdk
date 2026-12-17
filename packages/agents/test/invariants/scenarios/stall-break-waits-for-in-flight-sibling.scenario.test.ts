@@ -25,7 +25,7 @@ import { sleep } from 'effection';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import type { AgentPolicy } from '../../../src/AgentPolicy';
+import { callsOnce } from '../../helpers/lifecycle';
 import { runPool, STOP } from '../harness';
 
 class SlowFanoutTool extends Tool<Record<string, unknown>> {
@@ -44,14 +44,7 @@ class BigResultTool extends Tool<Record<string, unknown>> {
 
 /** One tool call each, then an idle the policy declines to recover: the skip
  *  requests the prune, which is what frees B's cells. */
-const policy: AgentPolicy = {
-  onProduced: (agent, parsed) => parsed.toolCalls.length > 0 && agent.toolCallCount === 0
-    ? { type: 'tool_call', tc: parsed.toolCalls[0] }
-    : { type: 'idle', reason: 'free_text_stop' },
-  hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }],
-  shouldExit: () => false,
-  onRecovery: () => ({ type: 'skip' }),
-};
+const policy = callsOnce('idle', { hooks: [{ beforeAdmit: () => ({ type: 'nudge', message: 'Tool result too large. Report now.' }) }] });
 
 describe('scenario: the stall-break waits for an in-flight sibling', () => {
   it('A\'s oversized result is neither nudged nor dropped while B\'s tool runs; it lands after B is pruned; the loop naps meanwhile', async () => {

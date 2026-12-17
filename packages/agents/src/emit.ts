@@ -3,14 +3,21 @@ import type { ParseChatOutputResult } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import type { AgentEvent } from './types';
-import type { TraceEvent } from './trace-types';
+import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
-import type { DropReason, SettleFailure } from './state';
+import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
+import type { AgentTurnRecord } from './replay';
 import type { Outcome } from './Tool';
 import { type ContextPressure, finiteOrNull, pressureRecord } from './pressure';
 
 /** The settle-order batch as the wire declares it — one declaration, in `trace-types`. */
 export type SettleBatch = Extract<TraceEvent, { type: 'tool:settle_order' }>['batch'];
+
+/** A sampled token's fields, as `agent:token` declares them. */
+export type SampledToken = Pick<Extract<TraceEvent, { type: 'agent:token' }>, 'token' | 'text' | 'stop' | 'written' | 'position'>;
+
+/** A grammar binding's fields, as `agent:grammar` declares them. */
+export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers'>;
 
 /**
  * The projection from what the pool DID to what the wire says.
@@ -46,6 +53,17 @@ export type Transition =
   /** A spawn the pool could not seat: no fork, no agent — the ledger's record. */
   | { kind: 'spawnRefused'; index: number; key?: string; reason: 'pressure_init' | 'no_sequence'; cells: number; of?: number }
   | { kind: 'created'; agent: Agent }
+  /** A speculative agent was given the fork it works on: at its seat, and again after each keep. */
+  | { kind: 'forked'; agent: Agent }
+  /** A speculative agent's branch was fast-forwarded to the fork it had been working on. */
+  | { kind: 'kept'; agent: Agent; childHandle: number; positionBefore: number; positionAfter: number }
+  /** A speculative agent reached the end of a stretch and waits for it to be kept. */
+  | { kind: 'waited'; agent: Agent; position: number }
+  /** A token sampled, recorded once the tick's commit has returned or the tick is abandoned: whether it was
+   *  written onto the branch, and where the branch stood when it was sampled. Trace-only, while the pool traces. */
+  | ({ kind: 'sampled'; agent: Agent } & SampledToken)
+  /** The grammar an agent was given as it was seated or set going again, or none. Trace-only, while the pool traces. */
+  | ({ kind: 'grammarSet'; agent: Agent } & GrammarSet)
   | { kind: 'formatted'; agent: Agent; promptText: string; taskContent: string; tokenCount: number; systemPrompt: string; tools?: string }
   | { kind: 'turn'; agent: Agent; parsed: ParseChatOutputResult }
   | { kind: 'produced'; agent: Agent; text: string; entropy?: number; surprisal?: number }
@@ -59,7 +77,8 @@ export type Transition =
   | { kind: 'healed'; of: number; agent: Agent; rc?: number; attempt: number; pressure: ContextPressure }
   | { kind: 'prefilled'; agent: Agent; cells: number; role: Outcome | 'probe'; attachments?: readonly Attachment[]; probeText?: string }
   | { kind: 'settleOrder'; batch: SettleBatch }
-  | { kind: 'pruned'; agent: Agent; position: number }
+  /** One of an agent's branches was pruned: its own, or, when `fork` names one, its speculative fork. */
+  | { kind: 'pruned'; agent: Agent; position: number; fork?: number }
   // ── nudges and guards ──
   | { kind: 'nudged'; agent: Agent; reason: 'nudge' | 'settle_reject'; message: string; tool?: string; args?: string; guard?: string }
   | { kind: 'authRejected'; agent: Agent; attemptedTool: string }
@@ -78,6 +97,9 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
+  /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
+  | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
+  | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
   | { kind: 'opened'; pressure: ContextPressure }
   | { kind: 'closed'; agents: readonly Agent[]; steps: number; durationMs: number }
   | { kind: 'tick'; activeAgents: number; pressure: ContextPressure }
@@ -94,9 +116,6 @@ const agentDone = (agent: Agent, reason?: DropReason | null): Emission[] => [
   // the stop where the text is. A return has none.
   { bus: { type: 'agent:done', agentId: agent.id, ...(reason ? { reason } : {}) } },
 ];
-
-/** Branch metrics for the close record: the pre-prune harvest once the branch is gone. */
-const pplOf = (a: Agent): number => a.branch.disposed ? (a.finalPpl ?? 0) : a.branch.perplexity;
 
 export function project(t: Transition): Emission[] {
   switch (t.kind) {
@@ -136,6 +155,26 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'created':
       return [{ trace: { type: 'branch:create', branchHandle: t.agent.id, parentHandle: t.agent.parentId, position: t.agent.forkHead, role: 'agentFork' } }];
+    case 'forked':
+      return [{ trace: {
+        type: 'branch:create', agentId: t.agent.id, branchHandle: t.agent.fork!.handle, parentHandle: t.agent.id,
+        position: t.agent.fork!.forkHead, role: 'speculativeFork',
+      } }];
+    case 'kept':
+      return [{ trace: {
+        type: 'branch:fastForward', agentId: t.agent.id, branchHandle: t.agent.id, childHandle: t.childHandle,
+        positionBefore: t.positionBefore, positionAfter: t.positionAfter,
+      } }];
+    case 'waited':
+      return [{ trace: { type: 'pool:agentWait', agentId: t.agent.id, position: t.position } }];
+    case 'sampled': {
+      const { kind: _kind, agent, ...payload } = t;
+      return [{ trace: { type: 'agent:token', agentId: agent.id, ...payload } }];
+    }
+    case 'grammarSet': {
+      const { kind: _kind, agent, ...payload } = t;
+      return [{ trace: { type: 'agent:grammar', agentId: agent.id, ...payload } }];
+    }
     case 'formatted':
       return [{ trace: {
         type: 'prompt:format', agentId: t.agent.id, promptText: t.promptText,
@@ -203,7 +242,9 @@ export function project(t: Transition): Emission[] {
     case 'settleOrder':
       return [{ trace: { type: 'tool:settle_order', batch: t.batch } }];
     case 'pruned':
-      return [{ trace: { type: 'branch:prune', branchHandle: t.agent.branch.handle, position: t.position } }];
+      return [{ trace: t.fork === undefined
+        ? { type: 'branch:prune', branchHandle: t.agent.branch.handle, position: t.position }
+        : { type: 'branch:prune', agentId: t.agent.id, branchHandle: t.fork, position: t.position } }];
     case 'nudged':
       return [{ trace: {
         type: 'pool:agentNudge', agentId: t.agent.id, reason: t.reason, message: t.message,
@@ -248,6 +289,13 @@ export function project(t: Transition): Emission[] {
       return [{ trace: { type: 'spine:extend', userContent: t.userContent, assistantContent: t.assistantContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
+    case 'fastForwarded':
+      return [{ trace: {
+        type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,
+        prompt: t.agent.prompt, enableThinking: t.agent.fmt.enableThinking, records: t.records,
+      } }];
+    case 'fastForwardRefused':
+      return [{ trace: { type: 'spine:fastForwardRefused', agentId: t.agent.id, reason: t.reason } }];
     case 'opened':
       return [{ trace: {
         type: 'pool:open', agentCount: 0, taskSuffixTokens: [],
@@ -256,7 +304,7 @@ export function project(t: Transition): Emission[] {
     case 'closed':
       return [{ trace: {
         type: 'pool:close',
-        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: pplOf(a) })),
+        agents: t.agents.map(a => ({ agentId: a.id, tokenCount: a.tokenCount, toolCallCount: a.toolCallCount, result: a.result, ppl: a.ppl })),
         totalTokens: t.agents.reduce((s, a) => s + a.tokenCount, 0),
         steps: t.steps, durationMs: t.durationMs,
       } }];
@@ -310,14 +358,19 @@ export class Emitter {
   }
 
   private write(body: TraceBody): void {
-    const { traceId, ts, parentTraceId, ...rest } = body;
-    this.tw.write({
-      traceId: traceId ?? this.tw.nextId(),
-      parentTraceId: parentTraceId === undefined ? this.scopeId : parentTraceId,
-      ts: ts ?? performance.now(),
-      ...rest,
-    } as TraceEvent);
+    writeTrace(this.tw, this.scopeId, body);
   }
 
   nextId(): number { return this.tw.nextId(); }
+}
+
+/** Write one trace event, stamping the writer's envelope; the one place the envelope is built. */
+export function writeTrace(writer: TraceWriter, parentTraceId: TraceId | null, body: TraceBody): void {
+  const { traceId, ts, parentTraceId: explicit, ...rest } = body;
+  writer.write({
+    traceId: traceId ?? writer.nextId(),
+    parentTraceId: explicit === undefined ? parentTraceId : explicit,
+    ts: ts ?? performance.now(),
+    ...rest,
+  } as TraceEvent);
 }

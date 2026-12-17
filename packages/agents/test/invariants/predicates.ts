@@ -471,6 +471,13 @@ export function I44_sampleFirstFollowsIdentification(run: PoolRun): PredicateRes
   const ordersSinceAttach = new Map<number, number>();
   for (const ev of run.grammarEvents) {
     if (ev.kind === 'attach') { lazy.set(ev.handle, ev.lazy); samplesSinceAttach.set(ev.handle, 0); ordersSinceAttach.set(ev.handle, 0); continue; }
+    if (ev.kind === 'inherit') {
+      // The grammar moves whole: what was attached, how far it has sampled, the order it was given.
+      for (const of of [lazy, samplesSinceAttach, ordersSinceAttach] as Map<number, boolean | number>[]) {
+        if (of.has(ev.from)) of.set(ev.handle, of.get(ev.from)!); else of.delete(ev.handle);
+      }
+      continue;
+    }
     if (ev.kind === 'sample') { samplesSinceAttach.set(ev.handle, (samplesSinceAttach.get(ev.handle) ?? 0) + 1); continue; }
     if (!ev.sampleFirst) return fail('I44', `branch ${ev.handle}: asked to mask first (seq ${ev.seq}); the attach already did that`, ev.seq);
     if (!lazy.has(ev.handle)) return fail('I44', `branch ${ev.handle}: asked to sample first (seq ${ev.seq}) with no grammar attached`, ev.seq);
@@ -497,6 +504,36 @@ export function I45_parseHandsBackAMintedParser(run: PoolRun): PredicateResult {
     const parser = run.parsers.parsed[i];
     if (parser === undefined) return fail('I45', `parse ${i}: no parser; the format's handle was dropped on the way to the parse`, i);
     if (!minted.has(parser)) return fail('I45', `parse ${i}: a parser this context never minted`, i);
+  }
+  return ok();
+}
+
+/**
+ * I46 nothing-after-the-spine-kept-it: once the spine has been fast-forwarded to an agent's branch
+ * (`spine:fastForward`), that branch is the spine's and the agent is over. The pool does no further work for
+ * it: nothing is admitted to it, nothing dispatched, no turn of its own follows on the trace, and on the
+ * channel nothing follows the end of its span.
+ *
+ * The trace is read for what the pool did to the cache, the channel for what a consumer saw. A kept agent
+ * never recovers, so unlike a dropped one nothing legitimately follows its `agent:done`.
+ */
+export function I46_nothingAfterTheSpineKeptIt(run: PoolRun): PredicateResult {
+  const LATER_TRACE = new Set(['branch:prefill', 'tool:dispatch', 'agent:turn', 'branch:prune']);
+  const LATER_CHANNEL = new Set(['agent:tool_call', 'agent:produce', 'agent:tool_result', 'agent:prefilled']);
+
+  const keptAt = new Map<number, number>();
+  run.traceEvents.forEach((e, i) => {
+    if (e.type === 'spine:fastForward') keptAt.set((e as unknown as { agentId: number }).agentId, i);
+  });
+  for (const [id, at] of keptAt) {
+    const later = run.traceEvents.slice(at + 1).find(e => idOf(e) === id && LATER_TRACE.has(e.type));
+    if (later) return fail('I46', `agent ${id}: \`${later.type}\` in the trace after the spine kept its branch`, at);
+
+    let ended = -1;
+    run.channelEvents.forEach((e, i) => { if (e.type === 'agent:done' && idOf(e) === id) ended = i; });
+    if (ended < 0) return fail('I46', `agent ${id}: the spine kept its branch but its span never ended on the channel`);
+    const after = run.channelEvents.slice(ended + 1).find(e => idOf(e) === id && LATER_CHANNEL.has(e.type));
+    if (after) return fail('I46', `agent ${id}: \`${after.type}\` on the channel after its span ended`, ended);
   }
   return ok();
 }

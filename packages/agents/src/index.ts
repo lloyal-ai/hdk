@@ -11,7 +11,7 @@ export {
 } from './context';
 export { Tool, ToolRetryError } from './Tool';
 export type {
-  Outcome, GuardInput, ToolGuard, Completion, ExecuteDecision, AdmitDecision, FollowUp, ToolLifecycleHooks, ReturnDecision,
+  Outcome, GuardInput, ToolGuard, Completion, ExecuteDecision, AdmitDecision, AfterAdmitDecision, ToolLifecycleHooks, ReturnDecision,
 } from './Tool';
 export { Agent } from './Agent';
 export type { AgentStatus, ResultSource, FormatConfig, ToolHistoryEntry } from './Agent';
@@ -26,7 +26,7 @@ export { useAgent, agent } from './use-agent';
 export type { UseAgentOpts } from './use-agent';
 export { agentPool } from './create-agent-pool';
 export type { CreateAgentPoolOpts } from './create-agent-pool';
-export { ExtensionRefused, SpawnRefused } from './spawns';
+export { ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
 export type { ParallelOptions } from './orchestrators';
 export { useAgentPool } from './agent-pool';
 export { ContextPressure } from './pressure';
@@ -34,6 +34,8 @@ export { createToolkit } from './toolkit';
 export { initAgents } from './init';
 export { withSpine } from './spine';
 export { NullTraceWriter, JsonlTraceWriter } from './trace-writer';
+export { writeTrace } from './emit';
+export type { TraceBody } from './emit';
 // The content vocabulary is NOT re-exported. It lives in `@lloyal-labs/media`
 // and eighteen symbols of it used to surface here, in the package whose job is
 // orchestration — `agents` NAMES attachments, it does not define them. What it
@@ -53,11 +55,11 @@ export { parallel, chain, fanout, dag } from './orchestrators';
 export type { SpawnSpec, ChainStep, DAGNode, Orchestrator, PoolContext } from './orchestrators';
 export { extractSpineSeed, extractSpineCheckpoint, reconstructBranch, replayTurns, replayAgentTurns } from './replay';
 export type { AgentTurnRecord } from './replay';
-export type { BranchCheckpoint } from './replay';
+export type { BranchCheckpoint, SpineTurn } from './replay';
 
 export type { Toolkit } from './toolkit';
 export type { TraceWriter } from './trace-writer';
-export type { TraceEvent, TraceId } from './trace-types';
+export type { TraceEvent, TraceId, TraceVocabulary } from './trace-types';
 export type { AgentHandle } from './init';
 export type { SpineOptions } from './spine';
 

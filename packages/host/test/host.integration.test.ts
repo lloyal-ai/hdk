@@ -273,10 +273,10 @@ describeWithModel(`@lloyal-labs/host integration — ${SKIP_REASON ?? path.basen
       });
       host.admit({ sessionId: "A", onState: () => {} });
       host.admit({ sessionId: "B", onState: () => {} });
-      // Wait until A has FINISHED its decode (not just gone `live` — the host emits
-      // `live` right after spawn, before decode completes; releasing then would dispose
+      // Wait until A has FINISHED its decode (not just gone `ready` — the host emits
+      // `ready` right after spawn, before decode completes; releasing then would dispose
       // a context under an in-flight native decode) and B is queued behind the cap.
-      yield* waitFor(() => h.decoded.has("A") && host.queueDepth === 1, "A decoded + live; B queued");
+      yield* waitFor(() => h.decoded.has("A") && host.queueDepth === 1, "A decoded + ready; B queued");
       expect(host.occupancy).toBe(1);
       expect([...host.sessions.keys()]).toEqual(["A"]);
 

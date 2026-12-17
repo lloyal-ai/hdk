@@ -1,0 +1,10 @@
+{
+  "name": "media",
+  "abilityProtocolVersion": "3.0",
+  "protocol": {
+    "name": "media",
+    "useWhen": "looking at an image or watching a video shared or attached here, when it is not already in front of you: a span of a video to see closely, or a picture you were told about but not shown.",
+    "tools": ["look", "watch"]
+  },
+  "services": ["vision"]
+}

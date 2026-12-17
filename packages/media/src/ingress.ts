@@ -7,12 +7,13 @@
  */
 import { representationsOf } from './attachment';
 import { PROJECTOR_FORMATS } from './media-type';
-import { resolveSoundtrack, resolveVideo, VIDEO_CONFIG_TYPE } from './video';
-import { AUDIO_CONFIG_TYPE, resolveAudio } from './audio';
+import { resolveSoundtrack, resolveVideo } from './video';
+import { VIDEO_CONFIG_TYPE } from './video-format';
+import { AUDIO_CONFIG_TYPE, AUDIO_MEDIA_TYPE, resolveAudio } from './audio';
 import type { AudioAdmission } from './audio';
 import type { VideoInput } from './video';
 import type { Attachment, AttachmentManifest } from './attachment';
-import { ContentLost } from './store';
+import { ContentLost, readBlob } from './store';
 import type { AttachmentStore } from './store';
 
 /**
@@ -90,11 +91,18 @@ export function materialize(
           'in the content store, or its bytes no longer hash to its digest.',
       );
     }
+    verifyRoot(store, manifest);
     const own = inputsOf(store, root, manifest, opts);
     if (own.length === 0) skipped.push({ root, reason: manifest.config.mediaType === AUDIO_CONFIG_TYPE ? 'unheard' : 'text' });
     inputs.push(...own);
   }
   return { attachments: roots, inputs, skipped };
+}
+
+/** Verify the config and every representation a manifest names, before anything reads it for the projector. */
+function verifyRoot(store: AttachmentStore, manifest: AttachmentManifest): void {
+  readBlob(store, manifest.config, 'config');
+  for (const rep of representationsOf(manifest)) readBlob(store, rep, `${rep.mediaType} representation`);
 }
 
 /** What one root gives the projector, by what kind of attachment it is. */
@@ -111,20 +119,8 @@ function inputsOf(store: AttachmentStore, root: Attachment, manifest: Attachment
   // Only what the projector decodes is an input. A text representation is
   // real content — retrieval reads it — but handing it to the image decoder
   // would poison the branch it was prefilled on.
-  return representationsOf(manifest).filter(rep => PROJECTOR_FORMATS.includes(rep.mediaType)).map(rep => {
-    // Replay rebuilds KV from these bytes under this digest. The store
-    // refuses bytes that drifted from their name, so null here means absent
-    // or drifted — either must refuse, not decode as something else.
-    const bytes = store.get(rep.digest);
-    if (!bytes) {
-      throw new ContentLost(
-        `blob ${rep.digest.slice(0, 19)}… (${rep.mediaType}) is ` +
-          'referenced by a manifest but missing from the content store, or its ' +
-          'bytes no longer hash to its digest.',
-      );
-    }
-    return bytes;
-  });
+  return representationsOf(manifest).filter(rep => PROJECTOR_FORMATS.includes(rep.mediaType))
+    .map(rep => readBlob(store, rep, `${rep.mediaType} representation`));
 }
 
 /**
