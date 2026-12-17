@@ -1,3 +1,4 @@
+import { uniqueAttachments } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 
 /**
@@ -17,10 +18,10 @@ export interface AvailableAssets {
 
 /** The assets available to a run, starting from what the host stages it with. */
 export function availableAssets(staged: readonly Attachment[] = []): AvailableAssets {
-  const roots: Attachment[] = [];
+  let roots: Attachment[] = [];
   const assets: AvailableAssets = {
     admit(more) {
-      for (const root of more) if (!roots.some((known) => known.digest === root.digest)) roots.push(root);
+      roots = uniqueAttachments([...roots, ...more]);
     },
     snapshot: () => [...roots],
   };

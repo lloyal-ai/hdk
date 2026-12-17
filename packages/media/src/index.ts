@@ -17,7 +17,7 @@
  */
 export {
   asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, DERIVE_PREFIX, DIGEST_PATTERN,
-  EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf,
+  EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf, uniqueAttachments,
 } from './attachment';
 export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 

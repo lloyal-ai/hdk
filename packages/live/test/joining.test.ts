@@ -3,13 +3,13 @@
  * read, its tracks, a way to speak on it and a way to end it.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { all, each, ensure, sleep, spawn, suspend, withResolvers } from 'effection';
-import { asAttachment } from '@lloyal-labs/media';
+import { asAttachment, composeVideo } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
-import { FileAttachmentStore } from '@lloyal-labs/media/node';
+import { FileAttachmentStore, createContentIngress } from '@lloyal-labs/media/node';
 import type { Speech } from '@lloyal-labs/rig';
 import type { LiveFact, LiveStream } from '../src/stream';
 import { factLine, has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
@@ -377,6 +377,52 @@ describe('a stream, as the harness holds it', () => {
     expect(await heardWhenTyped({ attachments: store }, [{ text: 'read these', attachments: [root, document] }])).toEqual([
       { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'read these', attachments: [document], refused: [root] },
     ]);
+  });
+
+  it('refuses typed attachments where no content store is installed, without ending the stream', async () => {
+    expect(await heardWhenTyped({ vision: SIGHT }, [{ text: 'look at this', attachments: [LOST] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'look at this', refused: [LOST] },
+    ]);
+  });
+
+  it('admits each root once when the same root is handed over more than once', async () => {
+    const { store, root } = storeHolding();
+    expect(await heardWhenTyped({ attachments: store, vision: SIGHT }, [
+      { text: 'twice', attachments: [root, root, LOST, LOST] },
+    ])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'twice', attachments: [root], refused: [LOST] },
+    ]);
+  });
+
+  it('refuses a video where the harness cannot see, and admits it where it can', async () => {
+    const { store } = storeHolding();
+    const ingress = createContentIngress(store);
+    const frames = await Promise.all(['frame-00.png', 'frame-01.png'].map(async (name, i) => ({
+      root: await ingress.ingest(new Uint8Array(readFileSync(join(__dirname, '../../media/test/fixtures/video', name)))),
+      tMs: i * 250,
+    })));
+    const video = await composeVideo(store, { frames, sampling: { fps: 4, timestampIntervalMs: 5000, maxFrames: 64 }, durationMs: 500 });
+    expect(await heardWhenTyped({ attachments: store }, [{ text: 'watch', attachments: [video] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'watch', refused: [video] },
+    ]);
+    expect(await heardWhenTyped({ attachments: store, vision: SIGHT }, [{ text: 'watch', attachments: [video] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'watch', attachments: [video] },
+    ]);
+  });
+
+  it('ignores typed words after the track has ended', async () => {
+    const record: LiveFact[] = [];
+    await session({ transcription: listeningTranscriber([]), options: { *join(stream) {
+      for (const fact of yield* each(stream.facts)) { record.push(fact); yield* each.next(); }
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(USER);
+      view.say({ type: 'end', track: 'user' });
+      yield* s.until(has('"type":"end"'));
+      view.say({ type: 'write', track: 'user', text: 'too late' });
+      yield* sleep(1);
+    });
+    expect(record.some((fact) => fact.type === 'heard')).toBe(false);
   });
 
   it('refuses to speak for the harness where no voice is bound', async () => {

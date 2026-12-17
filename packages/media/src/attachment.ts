@@ -167,6 +167,16 @@ export function asAttachment(d: unknown): Attachment | null {
 /** A layer as any manifest carries it, a stored one or one read as JSON: what its role is read from. */
 type Layer = { annotations?: Record<string, string> };
 
+/** Roots joined once, by digest, in the order they came. */
+export function uniqueAttachments(roots: readonly Attachment[]): Attachment[] {
+  const seen = new Set<string>();
+  return roots.filter((root) => {
+    if (seen.has(root.digest)) return false;
+    seen.add(root.digest);
+    return true;
+  });
+}
+
 /** The layers that entered the cache, in marker order — what replay needs. */
 export function representationsOf<L extends Layer = Descriptor>(m: { layers: readonly L[] }): L[] {
   return m.layers.filter(l => l.annotations?.[ROLE_ANNOTATION] !== 'source');

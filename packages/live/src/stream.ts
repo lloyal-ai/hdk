@@ -27,6 +27,7 @@ import { createChannel, createQueue, each, race, spawn, withResolvers } from 'ef
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
+import { uniqueAttachments } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
@@ -372,10 +373,11 @@ export function* serveStream(
       if (!own || own.ended) return;
       const held: Attachment[] = [];
       const refused: Attachment[] = [];
-      // Each root is admitted alone, so one the host cannot read is refused without the others.
-      for (const root of attachments) {
+      // Each root is admitted alone, so one the host cannot read is refused without the others; duplicates join once.
+      for (const root of uniqueAttachments(attachments)) {
         const admission = yield* admitted([root]);
-        ('refused' in admission ? refused : held).push(root);
+        if ('refused' in admission) refused.push(root);
+        else held.push(...admission.roots);
       }
       const heard: LiveHeard = {
         type: 'heard', id: randomUUID(), track, startSample: own.samples, endSample: own.samples, text,
