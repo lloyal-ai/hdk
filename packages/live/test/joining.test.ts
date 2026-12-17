@@ -410,6 +410,14 @@ describe('a stream, as the harness holds it', () => {
     ]);
   });
 
+  it('keeps only descriptor fields on a refused root', async () => {
+    const { store, root } = storeHolding();
+    const extra = { ...root, extra: 'client data' } as Attachment;
+    expect(await heardWhenTyped({ attachments: store }, [{ text: 'look', attachments: [extra] }])).toEqual([
+      { type: 'heard', track: 'user', startSample: 0, endSample: 0, text: 'look', refused: [root] },
+    ]);
+  });
+
   it('ignores typed words after the track has ended', async () => {
     const record: LiveFact[] = [];
     await session({ transcription: listeningTranscriber([]), options: { *join(stream) {
