@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileAttachmentStore } from '../src/node';
 import { createImageIngress } from '../src/image';
+import { composeVideo } from '../src/video';
 import { materialize } from '../src/ingress';
 import { ContentLost } from '../src/store';
 
@@ -64,6 +65,31 @@ describe('materialize — inputs are the projector-decodable representations', (
 
     expect(prepared.attachments).toEqual([root]);
     expect(prepared.inputs).toEqual([]);
+  });
+
+  it('reads and verifies each named blob once', async () => {
+    const store = new FileAttachmentStore(mkdtempSync(join(tmpdir(), 'materialize-')));
+    const root = await createImageIngress(store).ingest(await png());
+    const get = vi.spyOn(store, 'get');
+
+    materialize(store, [root]);
+
+    expect(get).toHaveBeenCalledTimes(3); // manifest, config and the image representation
+  });
+
+  it('reads a repeated frame blob once', async () => {
+    const store = new FileAttachmentStore(mkdtempSync(join(tmpdir(), 'materialize-')));
+    const root = await createImageIngress(store).ingest(await png());
+    const video = await composeVideo(store, {
+      frames: [{ root, tMs: 0 }, { root, tMs: 250 }],
+      sampling: { fps: 4, timestampIntervalMs: 5000, maxFrames: 64 },
+      durationMs: 500,
+    });
+    const get = vi.spyOn(store, 'get');
+
+    materialize(store, [video]);
+
+    expect(get).toHaveBeenCalledTimes(3); // manifest, config and the shared frame
   });
 
   it('yields exactly the image inputs for a mixed batch, in root order', async () => {
