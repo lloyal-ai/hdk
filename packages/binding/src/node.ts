@@ -34,7 +34,7 @@ import { pack, unpack } from "./wire";
 import { isLiveHandOff } from "./live";
 import { liveFraming } from "./live-socket";
 import type { LiveHandOff } from "./live";
-import { portCarrier, portChannel } from "./port";
+import { detachPort, portCarrier, portChannel } from "./port";
 import type { ChannelPort, ListenedPort, PortMessage } from "./port";
 export type { EngineChannel } from "./channel";
 export { pack, unpack } from "./wire";
@@ -272,7 +272,7 @@ export function tryLiveChannels(): LiveChannels | undefined {
       };
       pp.on("message", arrived);
       pp.start?.();
-      return () => (pp.off ?? pp.removeListener)?.call(pp, "message", arrived);
+      return () => detachPort(pp, "message", arrived);
     },
   };
 }

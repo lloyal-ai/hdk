@@ -26,12 +26,21 @@ export interface ListenedPort {
   off?(event: 'message', listener: (ev: PortMessage) => void): unknown;
   off?(event: 'close', listener: () => void): unknown;
   removeListener?(event: 'message', listener: (ev: PortMessage) => void): unknown;
+  removeListener?(event: 'close', listener: () => void): unknown;
   start?(): void;
 }
 
 /** A port that is one channel's alone, so it can be closed with it. */
 export interface ChannelPort extends ListenedPort {
   close(): void;
+}
+
+/** Detach one listener from a port, whichever of `off` and `removeListener` it offers. */
+export function detachPort(port: ListenedPort, event: 'message', listener: (ev: PortMessage) => void): void;
+export function detachPort(port: ListenedPort, event: 'close', listener: () => void): void;
+export function detachPort(port: ListenedPort, event: 'message' | 'close', listener: ((ev: PortMessage) => void) | (() => void)): void {
+  const detach = (port.off ?? port.removeListener) as ((event: 'message' | 'close', listener: unknown) => unknown) | undefined;
+  detach?.call(port, event, listener);
 }
 
 /**
@@ -45,11 +54,11 @@ export function portCarrier(port: ListenedPort): Carrier {
       const heard = (ev: { data: unknown }): void => listener(ev.data);
       port.on('message', heard);
       port.start?.();
-      return () => void (port.off ?? port.removeListener)?.call(port, 'message', heard);
+      return () => detachPort(port, 'message', heard);
     },
     onGone(gone) {
       port.on('close', gone);
-      return () => void port.off?.('close', gone);
+      return () => detachPort(port, 'close', gone);
     },
   };
 }
