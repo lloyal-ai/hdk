@@ -66,6 +66,16 @@ describe('materialize — inputs are the projector-decodable representations', (
     expect(prepared.inputs).toEqual([]);
   });
 
+  it('reads and verifies each named blob once', async () => {
+    const store = new FileAttachmentStore(mkdtempSync(join(tmpdir(), 'materialize-')));
+    const root = await createImageIngress(store).ingest(await png());
+    const get = vi.spyOn(store, 'get');
+
+    materialize(store, [root]);
+
+    expect(get).toHaveBeenCalledTimes(3); // manifest, config and the image representation
+  });
+
   it('yields exactly the image inputs for a mixed batch, in root order', async () => {
     const store = new FileAttachmentStore(mkdtempSync(join(tmpdir(), 'materialize-')));
     const bytes = await png();
