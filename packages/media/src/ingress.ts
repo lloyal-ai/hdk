@@ -9,11 +9,11 @@ import { representationsOf } from './attachment';
 import { PROJECTOR_FORMATS } from './media-type';
 import { resolveSoundtrack, resolveVideo } from './video';
 import { VIDEO_CONFIG_TYPE } from './video-format';
-import { AUDIO_CONFIG_TYPE, resolveAudio } from './audio';
+import { AUDIO_CONFIG_TYPE, AUDIO_MEDIA_TYPE, resolveAudio } from './audio';
 import type { AudioAdmission } from './audio';
 import type { VideoInput } from './video';
 import type { Attachment, AttachmentManifest } from './attachment';
-import { ContentLost, readBlob, verifiedStore } from './store';
+import { ContentLost, readBlob } from './store';
 import type { AttachmentStore } from './store';
 
 /**
@@ -91,12 +91,18 @@ export function materialize(
           'in the content store, or its bytes no longer hash to its digest.',
       );
     }
-    const view = verifiedStore(store, root, manifest);
-    const own = inputsOf(view, root, manifest, opts);
+    verifyRoot(store, manifest);
+    const own = inputsOf(store, root, manifest, opts);
     if (own.length === 0) skipped.push({ root, reason: manifest.config.mediaType === AUDIO_CONFIG_TYPE ? 'unheard' : 'text' });
     inputs.push(...own);
   }
   return { attachments: roots, inputs, skipped };
+}
+
+/** Verify the config and every representation a manifest names, before anything reads it for the projector. */
+function verifyRoot(store: AttachmentStore, manifest: AttachmentManifest): void {
+  readBlob(store, manifest.config, 'config');
+  for (const rep of representationsOf(manifest)) readBlob(store, rep, `${rep.mediaType} representation`);
 }
 
 /** What one root gives the projector, by what kind of attachment it is. */
