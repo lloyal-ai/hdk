@@ -14,6 +14,7 @@
  * keeps it is harness policy and stays with the harness.
  */
 
+import { representationsOf } from './attachment';
 import type { Attachment, AttachmentManifest, Descriptor } from './attachment';
 
 /**
@@ -40,6 +41,22 @@ export function readBlob(store: AttachmentStore, d: Descriptor, what: string): U
   const bytes = store.get(d.digest);
   if (!bytes) throw new ContentLost(`the ${what} ${d.digest.slice(0, 19)}… is missing or no longer hashes to its digest`);
   return bytes;
+}
+
+/** A store view that has already read and verified one root's manifest blobs, delegating everything else. */
+export function verifiedStore(store: AttachmentStore, root: Attachment, manifest: AttachmentManifest): AttachmentStore {
+  const bytes = new Map<string, Uint8Array>();
+  bytes.set(manifest.config.digest, readBlob(store, manifest.config, 'config'));
+  for (const rep of representationsOf(manifest)) bytes.set(rep.digest, readBlob(store, rep, `${rep.mediaType} representation`));
+  return {
+    putBlob: (blob, mediaType, annotations) => store.putBlob(blob, mediaType, annotations),
+    putAttachment: (parts) => store.putAttachment(parts),
+    get: (digest) => bytes.get(digest) ?? store.get(digest),
+    getManifest: (digest) => (digest === root.digest ? manifest : store.getManifest(digest)),
+    size: (digest) => bytes.get(digest)?.length ?? store.size(digest),
+    readRange: (digest, range) => store.readRange(digest, range),
+    readWhole: (digest) => store.readWhole(digest),
+  };
 }
 
 /**
