@@ -22,7 +22,8 @@
     "skill.eta",
     "personality.eta",
     "LICENSE",
-    "LICENSE-FAQ.md"
+    "LICENSE-FAQ.md",
+    "attention-surface.json"
   ],
   "scripts": {
     "build": "tsc -b"
