@@ -15,7 +15,11 @@ const VALID = { digest: DIGEST, mediaType: MANIFEST_TYPE, size: 9 };
 
 describe('asAttachment', () => {
   it('brands the complete, well-formed shape', () => {
-    expect(asAttachment(VALID)).toBe(VALID);
+    expect(asAttachment(VALID)).toEqual(VALID);
+  });
+
+  it('keeps only the descriptor fields, dropping anything else a client sent', () => {
+    expect(asAttachment({ ...VALID, extra: 'client data', nested: { a: 1 } })).toEqual(VALID);
   });
 
   it('refuses non-objects without throwing', () => {

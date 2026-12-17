@@ -152,12 +152,16 @@ export type Attachment = Descriptor & { readonly [ROOT]: true };
  */
 export function asAttachment(d: unknown): Attachment | null {
   if (typeof d !== 'object' || d === null) return null;
-  const { digest, mediaType, size } = d as Record<string, unknown>;
-  return typeof digest === 'string' && DIGEST_PATTERN.test(digest) &&
+  const { digest, mediaType, size, annotations } = d as Record<string, unknown>;
+  if (!(typeof digest === 'string' && DIGEST_PATTERN.test(digest) &&
     mediaType === MANIFEST_TYPE &&
-    typeof size === 'number' && Number.isSafeInteger(size) && size >= 0
-    ? (d as Attachment)
-    : null;
+    typeof size === 'number' && Number.isSafeInteger(size) && size >= 0)) return null;
+  const canonical: Descriptor = { digest, mediaType, size };
+  if (annotations && typeof annotations === 'object' && !Array.isArray(annotations) &&
+    Object.values(annotations).every((value) => typeof value === 'string')) {
+    canonical.annotations = { ...(annotations as Record<string, string>) };
+  }
+  return canonical as Attachment;
 }
 
 /** A layer as any manifest carries it, a stored one or one read as JSON: what its role is read from. */
