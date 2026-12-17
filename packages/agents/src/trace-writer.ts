@@ -63,7 +63,13 @@ export class JsonlTraceWriter implements TraceWriter {
   nextId(): TraceId { return this._nextId++; }
 
   write(event: TraceEvent): void {
-    this._buffer.push(JSON.stringify(event));
+    let line: string;
+    try {
+      line = JSON.stringify(event);
+    } catch {
+      return; // non-fatal: an event that cannot be serialized is dropped
+    }
+    this._buffer.push(line);
     if (this._buffer.length >= this._bufferSize) this.flush();
   }
 
