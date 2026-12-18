@@ -13,22 +13,17 @@
  *   - a spawn without an ending is prefilled exactly as before.
  */
 import { describe, it, expect } from 'vitest';
-import { createChannel, run, scoped } from 'effection';
-import type { Channel } from 'effection';
 import { Branch } from '../../../../sdk/src/Branch';
-import { BranchStore } from '../../../../sdk/src/BranchStore';
 import { MockSessionContext } from '../../../../sdk/src/testing.js';
 import type { AgentPolicy } from '../../../src/AgentPolicy';
 import type { Tool } from '../../../src/Tool';
 import type { Agent } from '../../../src/Agent';
 import type { TraceEvent } from '../../../src/trace-types';
-import type { AgentEvent } from '../../../src/types';
 import { extractSpineCheckpoint, replayTurns } from '../../../src/replay';
-import { Attachments, Ctx, Events, Store, Trace } from '../../../src/context';
-import { NullTraceWriter } from '../../../src/trace-writer';
 import { callsOnce } from '../../helpers/lifecycle';
 import { MediaTool, PNG_BYTES, MEDIA_TEST_NCTX, mediaFailures } from '../../helpers/media';
-import { MemoryAttachmentStore } from '../../helpers/memory-store';
+import { BranchStore } from '../../../../sdk/src/BranchStore';
+import { withTestScope } from '../../helpers/effection-harness';
 import { runPool, STOP } from '../harness';
 import type { InstrumentedMockSessionContext, PoolRun } from '../harness';
 import { I1_nativeStoreSingleFiber, I42_noLeakedBranches, formatResult } from '../predicates';
@@ -131,9 +126,9 @@ describe('scenario: a spawn closes its parent\'s last turn with an ending', () =
     const rebuilt: number[][] = [];
     const prefill = ctx._storePrefill.bind(ctx);
     ctx._storePrefill = async (handles: number[], tokenArrays: number[][]) => { rebuilt.push(...tokenArrays); return prefill(handles, tokenArrays); };
-    await run_(ctx, function* () {
+    await withTestScope(function* () {
       yield* replayTurns(Branch.create(ctx as unknown as Parameters<typeof Branch.create>[0], 0), checkpoint.turns);
-    });
+    }, { ctx, store: new BranchStore(ctx) });
     // The rebuild writes each turn's suffix, then what its agent wrote. The next turn's suffix, the third write, is
     // the live one token for token: the ending, the separator, the prompt. (The mock gives an agent's text other
     // cells than the tokens it sampled, so whole positions are compared on a real model, not here.)
@@ -184,16 +179,3 @@ describe('scenario: a spawn closes its parent\'s last turn with an ending', () =
     expect(kept(run).map((k) => [k.agentId, k.ending])).toEqual([[replacement.id, ENDING]]);
   });
 });
-
-/** Run a rebuild in a fresh scope over its own mock context. */
-async function run_(ctx: MockSessionContext, body: () => Generator<unknown, void, unknown>): Promise<void> {
-  await run(function* () {
-    yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
-    yield* Store.set(new BranchStore(ctx as unknown as ConstructorParameters<typeof BranchStore>[0]));
-    const events: Channel<AgentEvent, void> = createChannel();
-    yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
-    yield* Trace.set(new NullTraceWriter());
-    yield* Attachments.set(new MemoryAttachmentStore());
-    yield* scoped(body as never);
-  });
-}
