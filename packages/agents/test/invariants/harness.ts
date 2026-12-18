@@ -327,70 +327,56 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
     cellsUsed: spec.cellsUsed,
     nSeqMax: spec.nSeqMax,
   });
-  // Wire scripted _branchSample: index by forkCount, advance per sample.
+  // What the scripted model writes on each branch is its agent's script, by fork order: the mock carries it as it
+  // carries the branch's contents (`ScriptedTurn`), and counts the tokens it has had committed. A script's stops are
+  // not committed, so the script counts those it has written past itself, and keeps the text of the turn each stop
+  // ended: what a parse of that turn presents.
+  type Scripted = { index: number; owner: number; stops: number; from: number; last: string | null };
   let forkCount = 0;
-  const branchForkIndex = new Map<number, number>();
-  const branchSampleCount = new Map<number, number>();
 
-  // A speculative agent samples on a fork of its branch, and that fork is replaced each time its work is kept.
-  // Such a fork is the same scripted model going on, so it reads its agent's script and counts: `scripted` maps
-  // it to the agent's branch. It is told from another agent forked from that branch by there being no live
-  // fork of that kind already, which is how the pool makes them: one at a time, the next as the last is kept.
-  const scripted = new Map<number, number>();
-  const speculativeForkOf = new Map<number, number>();
-  const scriptOf = (handle: number): number => scripted.get(handle) ?? handle;
-
+  // A speculative agent samples on a fork of its branch, and that fork is replaced each time its work is kept. Such
+  // a fork is the same scripted model going on: it is made from the agent's own branch, as that branch's one live
+  // child, and the mock has handed it the turn. Any other fork, another agent's among them, is the next script.
   const origFork = ctx._branchFork.bind(ctx);
   ctx._branchFork = (parentHandle: number): number => {
     const handle = origFork(parentHandle);
     ctx.noteGrammar({ kind: 'inherit', handle, from: parentHandle });
-    const parentIndex = branchForkIndex.get(parentHandle);
-    const live = speculativeForkOf.get(parentHandle);
-    if (parentIndex !== undefined && spec.scripts[parentIndex]?.speculative
-        && (live === undefined || !ctx._branchIsActive(live))) {
-      scripted.set(handle, parentHandle);
-      speculativeForkOf.set(parentHandle, handle);
-      return handle;
-    }
-    branchForkIndex.set(handle, forkCount++);
-    branchSampleCount.set(handle, 0);
+    const turn = ctx.scriptedTurn<Scripted>(handle);
+    const goesOn = turn !== undefined && spec.scripts[turn.script.index]?.speculative === true
+      && turn.script.owner === parentHandle && ctx._branchChildren(parentHandle).length === 1;
+    if (!goesOn) ctx.beginScriptedTurn<Scripted>(handle, { index: forkCount++, owner: handle, stops: 0, from: 0, last: null });
     return handle;
   };
 
   // parseChatOutput receives the raw string of the turn it is parsing, not the
-  // branch handle. The turn's text identifies its branch: each branch's text
-  // since its last stop is kept, and the parse looks up the branch whose last
-  // turn produced exactly this output. The branch sampled LAST is only the
+  // branch handle. The turn's text identifies its script: each script keeps the
+  // text of the turn its last stop ended, and the parse looks up the script whose
+  // last turn produced exactly this output. The script sampled LAST is only the
   // fallback, for a turn nothing else could have produced — it is not the
   // rule, because an extracting agent's strict parse is deferred past its
   // siblings' samples (`apply.ts` `finishExtraction`), and two recoveries
   // stopping in one tick would both read whichever branch sampled last.
-  let lastSampledHandle = 0;
-  const turnText = new Map<number, string>();
-  const lastTurnText = new Map<number, string>();
+  const scripts: Scripted[] = [];
+  let lastSampled: Scripted | undefined;
   ctx._branchSample = (sampled: number): number => {
     ctx.noteGrammar({ kind: 'sample', handle: sampled });
-    const handle = scriptOf(sampled);
-    lastSampledHandle = handle;
-    const fi = branchForkIndex.get(handle) ?? -1;
-    const script = fi >= 0 ? spec.scripts[fi] : undefined;
-    const tokens = script?.tokens ?? [STOP];
-    const idx = branchSampleCount.get(handle) ?? 0;
-    branchSampleCount.set(handle, idx + 1);
-    const token = idx < tokens.length ? tokens[idx] : STOP;
-    if (token === STOP) {
-      lastTurnText.set(handle, turnText.get(handle) ?? '');
-      turnText.set(handle, '');
-    } else {
-      turnText.set(handle, (turnText.get(handle) ?? '') + ctx.tokenToText(token));
+    const turn = ctx.scriptedTurn<Scripted>(sampled);
+    const script = turn?.script;
+    lastSampled = script;
+    if (script && !scripts.includes(script)) scripts.push(script);
+    const tokens = script ? spec.scripts[script.index]?.tokens ?? [STOP] : [STOP];
+    // Read from what the branch holds: a sample that was not written comes back the same.
+    const at = (turn?.written ?? 0) + (script?.stops ?? 0);
+    const token = at < tokens.length ? tokens[at]! : STOP;
+    if (script && token === STOP && at < tokens.length) {
+      script.last = tokens.slice(script.from, at).map((t) => ctx.tokenToText(t)).join('');
+      script.stops++;
+      script.from = at + 1;
     }
     return token;
   };
-  const handleOf = (output: string): number => {
-    if (lastTurnText.get(lastSampledHandle) === output) return lastSampledHandle;
-    for (const [handle, text] of lastTurnText) if (text === output) return handle;
-    return lastSampledHandle;
-  };
+  const scriptOf = (output: string): Scripted | undefined =>
+    lastSampled?.last === output ? lastSampled : scripts.find((script) => script.last === output) ?? lastSampled;
 
   ctx.parseChatOutput = (
     output: string,
@@ -398,8 +384,8 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
     opts?: ParseChatOutputOptions,
   ): ParseChatOutputResult => {
     // A partial parse runs on the branch mid-turn, right after its own sample; a strict parse may not.
-    const fi = branchForkIndex.get(opts?.isPartial ? lastSampledHandle : handleOf(output)) ?? -1;
-    const script = fi >= 0 ? spec.scripts[fi] : undefined;
+    const scripted = opts?.isPartial ? lastSampled : scriptOf(output);
+    const script = scripted ? spec.scripts[scripted.index] : undefined;
     if (opts?.isPartial) {
       // Partial parse — if the script declares a partialToolCall, latch it
       // so agent.observe() sets currentTool. Used for terminal-tool-protection

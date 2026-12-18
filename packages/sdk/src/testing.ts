@@ -20,6 +20,9 @@
  *   (passes the tool-calling support check in agent-pool.ts)
  * - Tokenization: deterministic ~1 token per 4 chars
  *
+ * - Scripted turns: what a test's scripted "model" is writing on each branch
+ *   ({@link ScriptedTurn}), carried as the branch's contents are
+ *
  * **Extension points (override in subclass or on instance):**
  * - `_branchSample(handle)` — control what tokens the "model" produces
  * - `parseChatOutput(output, format, opts)` — control parsed tool calls / content
@@ -80,6 +83,25 @@ function videoRefusal(input: MultimodalInput): string | null {
 }
 
 /** Internal branch state tracked by the mock */
+/**
+ * The turn a scripted "model" is writing on a branch: what the test scripts (`script`, which the mock never reads),
+ * how many of its tokens have been committed (`written`), whether anything else has been prefilled onto the branch
+ * since the turn last wrote (`prefilled`), and whether the branch has the turn from the branch it was forked from
+ * and has not yet written to it (`inherited`).
+ *
+ * The mock carries it as it carries the branch's contents, so a script follows the branch as a model's text follows
+ * its context: a fork starts with a copy of its parent's turn as it stands; a fast-forward hands the child's to its
+ * parent; a commit is the turn's own writing; and a prefill, on either rail, is not. What a
+ * branch writes next is the test's to decide from it: the next token of the turn, the turn after a call's result,
+ * or another turn altogether.
+ */
+export interface ScriptedTurn<T = unknown> {
+  script: T;
+  written: number;
+  prefilled: boolean;
+  inherited: boolean;
+}
+
 interface BranchState {
   position: number;
   forkHead: number;
@@ -99,6 +121,8 @@ interface BranchState {
   sampling: string;
   /** The grammar order (the kernel's `grammar_sample_first`). */
   sampleFirst: boolean;
+  /** The turn a scripted model is writing on it, if a test scripts one. */
+  turn?: ScriptedTurn;
 }
 
 /** The kernel's cached parameters (`CachedSamplingParams`), its defaults filled in, as one comparable value. */
@@ -240,6 +264,7 @@ export class MockSessionContext implements SessionContext {
       poisoned: parent.poisoned,
       sampling: parent.sampling,
       sampleFirst: parent.sampleFirst,
+      ...(parent.turn ? { turn: { ...parent.turn, inherited: true } } : {}),
     });
     return handle;
   }
@@ -290,6 +315,7 @@ export class MockSessionContext implements SessionContext {
     a!.imgSlack += p!.imgSlack;
     a!.sampling = p!.sampling;
     a!.sampleFirst = p!.sampleFirst;
+    a!.turn = p!.turn ? { ...p!.turn } : undefined;
     a!.revision++;
     p!.disposed = true;
     a!.children.delete(childHandle);
@@ -302,6 +328,20 @@ export class MockSessionContext implements SessionContext {
       const child = this._branches.get(h);
       return child && !child.disposed;
     });
+  }
+
+  // ── Scripted turns ───────────────────────────────────────────
+
+  /** The turn a scripted model is writing on a branch, as it stands, or none. */
+  scriptedTurn<T = unknown>(handle: number): Readonly<ScriptedTurn<T>> | undefined {
+    return this._branches.get(handle)?.turn as Readonly<ScriptedTurn<T>> | undefined;
+  }
+
+  /** Begin a turn on a branch: its script, with nothing of it written yet. */
+  beginScriptedTurn<T>(handle: number, script: T): void {
+    const b = this._branches.get(handle);
+    if (!b) throw new Error(`MockSessionContext.beginScriptedTurn: unknown handle ${handle}`);
+    b.turn = { script, written: 0, prefilled: false, inherited: false };
   }
 
   // ── Produce/commit protocol ───────────────────────────────────
@@ -341,6 +381,7 @@ export class MockSessionContext implements SessionContext {
         b.position++;
         b.revision++;
         this.cellsUsed++;
+        if (b.turn) b.turn = { ...b.turn, written: b.turn.written + 1, prefilled: false, inherited: false };
       }
     }
   }
@@ -353,6 +394,7 @@ export class MockSessionContext implements SessionContext {
         b.position += tokenArrays[i].length;
         b.revision++;
         this.cellsUsed += tokenArrays[i].length;
+        if (b.turn && tokenArrays[i].length > 0) b.turn = { ...b.turn, prefilled: true };
       }
     }
   }
@@ -433,6 +475,7 @@ export class MockSessionContext implements SessionContext {
         b.imgSlack += tokensDecoded - positionAdvance;
         b.revision++;
         this.cellsUsed += tokensDecoded;
+        if (b.turn && positionAdvance > 0) b.turn = { ...b.turn, prefilled: true };
       }
       out.push({ tokensDecoded, positionAdvance });
     }

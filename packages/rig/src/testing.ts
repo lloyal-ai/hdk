@@ -16,8 +16,15 @@
  * the first time is assigned the next entry of `spec.utterances` (run order is
  * deterministic under the single-fiber pool). A branch streams `stallTokens`
  * filler ticks first (scheduling room for the command loop to interleave — how
- * "during a live run" scenarios exist without timers), then ONE fat token whose
- * text is the whole utterance, then stop.
+ * "during a live run" scenarios exist without timers), then the utterance (ONE
+ * fat token whose text is the whole of it, or a token a word for one written
+ * `inWords`), then stop.
+ *
+ * A turn follows the branch, as a model's text does: the mock carries the turn
+ * a branch is writing through its forks and fast-forwards (`ScriptedTurn`), and
+ * what a branch samples is read from how much of that turn has been written, so a
+ * sample that is not written (a speculative agent's stretch end, a failed
+ * commit) comes back the same. What a branch writes next is `nextTurn`'s to say.
  *
  *   kind 'text'   → parseChatOutput presents it as free-text content: the
  *                   JSON a grammar-constrained agent emits, or prose.
@@ -41,6 +48,7 @@ import * as path from 'node:path';
 import { run } from 'effection';
 import type { Operation, Signal } from 'effection';
 import { MockSessionContext } from '@lloyal-labs/sdk/dist/testing.js';
+import type { ScriptedTurn } from '@lloyal-labs/sdk/dist/testing.js';
 import type { SessionContext } from '@lloyal-labs/sdk';
 import { createBus } from '@lloyal-labs/binding';
 import type { EventBus } from '@lloyal-labs/binding';
@@ -74,6 +82,10 @@ interface Said {
   /** Filler ticks streamed before the utterance — scheduling room for the
    *  command loop. A "live run" a scenario interrupts wants hundreds. */
   stallTokens?: number;
+  /** Written a word at a time, each word with the whitespace before it, as a model writes prose, instead of in one
+   *  token: what reads a turn as it is written (a call's clauses) has words to read. A partial parse of a text turn
+   *  written in words presents the words so far as its content, as a template's parser reads prose. */
+  inWords?: boolean;
 }
 
 /** One scripted turn, by how parseChatOutput presents it (see module doc): a tool turn names its call, a
@@ -253,61 +265,81 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
   const ctx = new MockSessionContext({ nCtx: 32_768, ...(spec.nSeqMax !== undefined ? { nSeqMax: spec.nSeqMax } : {}) });
 
   // ── The utterance wiring (see module doc) ──
-  // Every turn is numbered the first time a branch streams it: the fat token names its turn.
-  const turns: Utterance[] = [];
-  const turnIndex = new Map<Utterance, number>();
+  // Every piece a turn is written in is numbered the first time a branch begins that turn: its token names it.
+  const pieces: string[] = [];
+  const firstPiece = new Map<Utterance, number>();
+  const piecesOf = (u: Utterance): string[] => (u.inWords ? u.text.split(/(?=\s)/) : [u.text]);
+  /** The text a turn produced, as the pool accumulated it: its filler ticks, then its pieces. */
+  const producedBy = (u: Utterance): string => ' .'.repeat(u.stallTokens ?? 0) + piecesOf(u).join('');
+  /** How many tokens a turn writes before it stops. */
+  const lengthOf = (u: Utterance): number => (u.stallTokens ?? 0) + piecesOf(u).length;
+  /** The turn each branch was writing when it last sampled: what a parse, which is handed only the output, looks for
+   *  the turn of that output among. */
+  const writing = new Map<number, Utterance>();
   let nextUtterance = 0;
-  /** Per branch: the turn streaming now (`u`), the turn after it (`next`, taken up when `u` is over), the one it last
-   *  finished (`last`, what parseChatOutput presents), and how many tokens of the current turn it has produced. */
-  const assigned = new Map<number, { u: Utterance | undefined; next: Utterance['then']; last: Utterance | undefined; produced: number }>();
-  let lastSampled = 0;
+  /** What a branch writes, as the mock carries it: one turn of the script, or nothing once the script has run out. */
+  type Scripted = Utterance | undefined;
+  /**
+   * The turn a branch begins before it samples, or `null` to go on with the one it holds. A branch with no turn
+   * begins the next utterance. One prefilled since its turn last wrote has been given something to answer: the
+   * result its turn's call was waiting on, when the turn ended in one (`then`); a prompt of its own, when it has
+   * the turn from the branch it was forked from (the next utterance); or, on its own turn, a nudge, which it answers
+   * as it did.
+   */
+  const nextTurn = (turn: Readonly<ScriptedTurn<Scripted>> | undefined): { turn: Scripted } | null => {
+    if (!turn) return { turn: utterances[nextUtterance++] };
+    if (!turn.prefilled) return null;
+    const u = turn.script;
+    if (u?.then !== undefined && turn.written >= lengthOf(u)) return { turn: typeof u.then === 'function' ? u.then() : u.then };
+    return turn.inherited ? { turn: utterances[nextUtterance++] } : null;
+  };
+  let lastSampled: Scripted;
   ctx._branchSample = (handle: number): number => {
-    lastSampled = handle;
-    let a = assigned.get(handle);
-    if (!a) {
-      a = { u: utterances[nextUtterance++], next: undefined, last: undefined, produced: 0 };
-      assigned.set(handle, a);
+    const next = nextTurn(ctx.scriptedTurn<Scripted>(handle));
+    if (next) {
+      ctx.beginScriptedTurn<Scripted>(handle, next.turn);
+      if (next.turn && !firstPiece.has(next.turn)) {
+        firstPiece.set(next.turn, pieces.length);
+        pieces.push(...piecesOf(next.turn));
+      }
     }
-    if (a.u === undefined && a.next !== undefined) {
-      a.u = typeof a.next === 'function' ? a.next() : a.next;   // the next turn, decided as it begins
-      a.next = undefined;
-      a.produced = 0;
-    }
-    const u = a.u;
-    if (!u) { a.last = undefined; return STOP; } // unscripted branch, or a turn past its script — stops at once
-    if (!turnIndex.has(u)) { turnIndex.set(u, turns.length); turns.push(u); }
+    const { script: u, written } = ctx.scriptedTurn<Scripted>(handle)!;
+    lastSampled = u;
+    if (!u) { writing.delete(handle); return STOP; }   // a branch past the script stops at once
+    writing.set(handle, u);
     const stall = u.stallTokens ?? 0;
-    a.produced++;
-    if (a.produced <= stall) return FILLER;
-    if (a.produced === stall + 1) return UTTER_BASE + turnIndex.get(u)!;
-    a.last = u;   // the turn is over; a branch with a `then` starts it next, one without says the same thing again
-    if (u.then !== undefined) { a.u = undefined; a.next = u.then; }
-    return STOP;
+    if (written < stall) return FILLER;
+    if (written < lengthOf(u)) return UTTER_BASE + firstPiece.get(u)! + (written - stall);
+    return STOP;   // the turn is over; asked again with nothing new, it says the same thing again
   };
   ctx.tokenToText = (token: number): string => {
-    if (token >= UTTER_BASE) return turns[token - UTTER_BASE]?.text ?? '';
+    if (token >= UTTER_BASE) return pieces[token - UTTER_BASE] ?? '';
     return token === FILLER ? ' .' : '';
   };
-  /** The text a turn produced, as the pool accumulated it: its filler ticks, then its one fat token. */
-  const producedBy = (u: Utterance): string => ' .'.repeat(u.stallTokens ?? 0) + u.text;
   /** What a turn is presented as, for telling two turns with the same text apart. */
   const presentation = (u: Utterance): string => JSON.stringify(u.kind === 'tool' ? u.tool : u.kind === 'report' ? [u.text, u.sources ?? []] : u.text);
   ctx.parseChatOutput = (output, _format, opts) => {
+    // The turn a parse is of: the one the branch sampled last was writing, when that turn produced this output, or
+    // else whichever branch's turn did; a partial parse is of a turn still being written, whose output so far this is.
     // The strict parse belongs to the OUTPUT, not to the branch sampled last: an extracting agent's parse is
-    // deferred past its siblings' samples (`apply.ts` `finishExtraction`), so two recoveries stopping in one
-    // tick would otherwise both read the last branch's turn. Every branch whose last turn produced this text
-    // is a candidate; two candidates presented differently (two tool calls with different arguments, say)
-    // are a fixture the rig cannot tell apart from the text — refused, whatever the sampling order says,
-    // because a deferred parse has no order to lean on. Among candidates presented alike, the branch sampled
-    // last is preferred (its own parse follows its own sample) and any of them would do.
-    const last = assigned.get(lastSampled)?.last;
-    const candidates = [...assigned.values()].map((a) => a.last).filter((t): t is Utterance => !!t && producedBy(t) === output);
-    const distinct = new Set(candidates.map(presentation));
-    if (distinct.size > 1) {
-      throw new Error(`runHarness: ${distinct.size} scripted turns produce the same text ${JSON.stringify(output)} but are presented differently — give them distinct text`);
+    // deferred past its siblings' samples (`apply.ts` `finishExtraction`), so two recoveries stopping in one tick
+    // would otherwise both read the last branch's turn. Two candidates presented differently (two tool calls with
+    // different arguments, say) are a fixture the rig cannot tell apart from the text: refused, whatever the
+    // sampling order says, because a deferred parse has no order to lean on.
+    const produced = (u: Utterance): boolean => (opts?.isPartial ? producedBy(u).startsWith(output) : producedBy(u) === output);
+    const candidates = [...new Set(writing.values())].filter(produced);
+    if (!opts?.isPartial) {
+      const distinct = new Set(candidates.map(presentation));
+      if (distinct.size > 1) {
+        throw new Error(`runHarness: ${distinct.size} scripted turns produce the same text ${JSON.stringify(output)} but are presented differently — give them distinct text`);
+      }
     }
-    const u: Utterance | undefined = last && producedBy(last) === output ? last : candidates[0] ?? last;
-    if (opts?.isPartial || !u) {
+    const u: Scripted = lastSampled && produced(lastSampled) ? lastSampled : candidates[0] ?? (opts?.isPartial ? undefined : lastSampled);
+    if (opts?.isPartial) {
+      // A text turn written in words is read as it is written; anything else says nothing until it is over.
+      return { content: u?.kind === 'text' && u.inWords ? output : '', reasoningContent: '', toolCalls: [] };
+    }
+    if (!u) {
       return { content: '', reasoningContent: '', toolCalls: [] };
     }
     if (u.kind === 'tool') {

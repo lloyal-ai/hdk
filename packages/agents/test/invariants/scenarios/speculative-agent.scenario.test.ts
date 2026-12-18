@@ -10,7 +10,8 @@
  * What the pool promises:
  *   - two sequences from its seat to its end, or no seat: its branch and one fork, however often it is kept;
  *   - nothing is ever decoded on its branch, and its tokens ride the tick's one commit with its siblings';
- *   - a wait leaves the sampled token unwritten and the agent unstepped; after the keep it goes on;
+ *   - a wait leaves the sampled token unwritten and the agent unstepped; after the keep it goes on, sampling that
+ *     token again, as a model would, and writing it;
  *   - a waiting agent keeps the pool open and costs nothing; it is still cancelled, and freed whole;
  *   - with nobody left to keep its work it does not wait;
  *   - the spine takes only what was kept: `fastForwardSpine` discards the fork first.
@@ -104,8 +105,9 @@ describe('scenario: a speculative agent', () => {
     // The keep moved the branch to where the fork stood, and answered with how far.
     expect(kept.branch).toBe(waiting.fork);
     expect(moved).toBe(waiting.fork - forkedAt);
-    // It went on from there. The token the wait was decided on was never written.
-    expect(agent!.rawOutput).toBe('t1t2t3t4');
+    // It went on from there. The token the wait was decided on was not written at the wait; sampled again after the
+    // keep, it was.
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3t4`);
     expect(agent!.result).toBe('done');
 
     expect(ofType(run, 'pool:agentWait')).toMatchObject([{ agentId: agent!.id, position: waiting.fork }]);
@@ -115,7 +117,7 @@ describe('scenario: a speculative agent', () => {
     ]);
     // One fork at its seat, one after each keep, each named as what it is.
     expect(ofType(run, 'branch:create').filter((e) => e.role === 'speculativeFork')).toHaveLength(3);
-    expect(ofType(run, 'spine:fastForward')[0].records).toEqual([{ kind: 'assistant', text: 't1t2t3t4' }]);
+    expect(ofType(run, 'spine:fastForward')[0].records).toEqual([{ kind: 'assistant', text: `t1t2t${END}t3t4` }]);
     expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
     expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
@@ -281,7 +283,7 @@ describe('scenario: a speculative agent', () => {
     expect(tokensThen).toBe(2);
     expect(tokensLater).toBe(2);
     expect(agent!.status).not.toBe('active');
-    expect(agent!.rawOutput).toBe('t1t2t3');
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3`);
     expect(run.traceEvents.some((e) => e.type === 'pool:close')).toBe(true);
   }, 4000);
 
@@ -290,8 +292,8 @@ describe('scenario: a speculative agent', () => {
     const run = await runPool({
       nCtx: 4096,
       cellsUsed: 0,
-      // Two ends of a stretch in a row: the second is sampled straight after the keep, with nothing new on the fork.
-      scripts: [{ tokens: [1, END, END, 2, STOP], speculative: true }],
+      // The token the stretch ended on is sampled again straight after the keep, with nothing new on the fork.
+      scripts: [{ tokens: [1, END, 2, STOP], speculative: true }],
       policy,
       orchestrate: function* (pool) {
         agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
@@ -369,7 +371,7 @@ describe('scenario: a speculative agent', () => {
     expect(ordered).toHaveLength(1);
     expect(ordered[0]).not.toBe(attached[0]);
     expect(formatResult('I44', I44_sampleFirstFollowsIdentification(run))).toBe('I44: ok');
-    expect(agent!.rawOutput).toBe('t1t2t3t4');
+    expect(agent!.rawOutput).toBe(`t1t${END}t2t3t4`);
   }, 4000);
 
   it('cancelled while it waits, it is freed whole', async () => {
@@ -412,10 +414,10 @@ describe('scenario: a speculative agent', () => {
       },
     });
 
-    // It was let go, and wrote to its own end without waiting again: the second end of a stretch is a token
-    // like any other now, and is written. The pool closed.
+    // It was let go, and wrote to its own end without waiting again: the end of a stretch is a token like any
+    // other now, sampled again and written, and so is the next one. The pool closed.
     expect(agent!.result).toBe('done');
-    expect(agent!.rawOutput).toBe(`t1t2t3t4t${END}t5`);
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3t4t${END}t5`);
     expect(ofType(run, 'pool:agentWait')).toHaveLength(1);
     expect(ofType(run, 'branch:fastForward')).toHaveLength(0);
     expect(run.traceEvents.some((e) => e.type === 'pool:close')).toBe(true);
@@ -572,7 +574,7 @@ describe('scenario: a speculative agent', () => {
       },
     });
 
-    expect(agent!.rawOutput).toBe('t1t2t3t4');
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3t4`);
     // The spine stands where the branch stood at the keep, and holds the first stretch alone.
     expect(run.ctx.positionOf(run.rootHandle)).toBe(keptAt);
     expect(ofType(run, 'spine:fastForward')).toMatchObject([
