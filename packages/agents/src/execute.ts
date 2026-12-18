@@ -991,6 +991,13 @@ export class Executor {
   private *fastForwardSpine(req: FastForwardRequest): Operation<void> {
     const d = this.d;
     const a = req.agent;
+    // A branch that holds nothing past where it forked (a speculative agent never kept) has nothing to give: the
+    // spine is left as it was, so what forked from it where it stands can still be kept, and the agent is pruned.
+    if (a.uniqueCells === 0) {
+      yield* this.pruneAgent(a);
+      req.resolve(0);
+      return;
+    }
     const positionBefore = d.spine.position;
     const { records, said } = a.held();
     const running = alive(a);
@@ -1027,15 +1034,18 @@ export class Executor {
    * recovered writes its report, and is pruned as its recovery ends.
    */
   private *prune(req: PruneRequest): Operation<void> {
-    const a = req.agent;
-    const reclaim = (): Operation<void> => this.reclaim();
-    if (!this.decided(a)) {
-      yield* this.endWhereItStands(a, a.held().said, alive(a), function* () {
-        a.pruneRequested = true;
-        yield* reclaim();
-      });
-    }
+    yield* this.pruneAgent(req.agent);
     req.resolve();
+  }
+
+  /** The agent ends where it stands, its branches owed a prune, reclaimed at once or once nothing holds them. */
+  private *pruneAgent(a: Agent): Operation<void> {
+    if (this.decided(a)) return;
+    const reclaim = (): Operation<void> => this.reclaim();
+    yield* this.endWhereItStands(a, a.held().said, alive(a), function* () {
+      a.pruneRequested = true;
+      yield* reclaim();
+    });
   }
 
   // ── Reclamation ──────────────────────────────────────────────

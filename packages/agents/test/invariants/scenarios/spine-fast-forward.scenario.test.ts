@@ -691,4 +691,33 @@ describe('scenario: the spine keeps an agent\'s branch', () => {
     expect(kept(run)).toHaveLength(1);
     expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
   });
+
+  it('a speculative agent never kept gives the spine nothing: the spine is left as it was, so a sibling forked beside it is still kept', async () => {
+    let cut: Agent | null = null;
+    const moved: number[] = [];
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, 2, STOP], speculative: true }, { tokens: [3, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        cut = yield* pool.spawn({ content: 'a turn never kept', systemPrompt: SYSTEM, speculative: true });
+        const sibling = yield* pool.spawn({ content: 'a turn beside it', systemPrompt: SYSTEM });
+        yield* pool.waitFor(cut);
+        yield* pool.waitFor(sibling);
+        moved.push(yield* pool.fastForwardSpine(cut));
+        moved.push(yield* pool.fastForwardSpine(sibling));
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(moved[0], 'nothing reached the spine').toBe(0);
+    expect(moved[1]).toBeGreaterThan(0);
+    expect(cut!.branch.disposed, 'the agent with nothing to give was pruned').toBe(true);
+    // Only the sibling's turn is on the spine's record: a rebuild replays nothing of the other.
+    expect(kept(run).map((k) => k.agentId)).toEqual([run.result.agents[1]!.agentId]);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+    expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
+  });
 });

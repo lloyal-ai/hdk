@@ -98,7 +98,9 @@ export interface PoolContext {
    * was waiting on is halted. The agent must have been forked from the spine. Returns how far the spine moved,
    * in positions. Throws {@link FastForwardRefused}, with nothing changed, when the branch is gone or owed a
    * prune, when other work still forks from it, or when the spine has decoded since the agent forked, so one
-   * branch can be kept for each place the spine has stood. A paused pool carries the request until it resumes.
+   * branch can be kept for each place the spine has stood. An agent whose branch holds nothing past where it forked
+   * (a speculative agent never kept) has nothing to give: the spine is left as it was, the agent is pruned, and the
+   * call answers 0. A paused pool carries the request until it resumes.
    */
   fastForwardSpine(agent: Agent): Operation<number>;
 

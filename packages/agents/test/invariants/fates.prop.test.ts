@@ -66,6 +66,7 @@ describe('property: the fate of work on a fork', () => {
         });
 
         expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+        expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
         expect(gone.every(Boolean), 'every branch its orchestrator pruned was gone once the prune returned').toBe(true);
         expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
         expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
