@@ -153,6 +153,8 @@ export interface AgentTaskSpec {
   key?: string;
   /** Work on a fork of its own branch, kept or discarded by the orchestrator — see {@link SpawnSpec.speculative}. */
   speculative?: boolean;
+  /** The text the parent's last turn ends with: see {@link SpawnSpec.ending}. */
+  ending?: string;
 }
 
 /**

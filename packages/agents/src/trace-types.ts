@@ -388,6 +388,8 @@ export interface TraceVocabulary {
     positionBefore: number;
     positionAfter: number;
     prompt: string;
+    /** The text its suffix closed the turn before it with, written ahead of the separator; absent when none. */
+    ending?: string;
     /** How the agent's deltas were formatted, which a rebuild must repeat. */
     enableThinking: boolean;
     records: readonly AgentTurnRecord[];

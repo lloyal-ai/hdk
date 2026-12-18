@@ -287,3 +287,49 @@ describe('replay of an agent turn in which it wrote nothing', () => {
     expect(replayed.cells).toBe(replayed.steps[0]!.kind === 'tokens' ? replayed.steps[0]!.tokens.length : -1);
   });
 });
+
+describe('replay of a turn whose suffix wrote an ending', () => {
+  /** A kept turn whose spawn closed the turn before it with an ending. */
+  const endedTurn = (): TraceEvent => ({ ...keptTurn(1), ending: '…' } as TraceEvent);
+
+  it('extractSpineCheckpoint keeps the ending on the turn that wrote it', () => {
+    const checkpoint = extractSpineCheckpoint([makeTrace()[0], keptTurn(1), endedTurn()]);
+    expect(checkpoint.turns.map((t) => (t.kind === 'fastForward' ? t.ending : undefined))).toEqual([undefined, '…']);
+  });
+
+  it('reconstructBranch writes the ending, then the separator, then the prompt, as the live suffix was', async () => {
+    const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
+    const store = new BranchStore(ctx);
+    let withEnding = -1;
+    await run(function* () {
+      yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
+      yield* Store.set(store);
+      const events: Channel<AgentEvent, void> = createChannel();
+      yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
+      yield* Trace.set(new NullTraceWriter());
+      yield* Attachments.set(new MemoryAttachmentStore());
+      yield* scoped(function* () {
+        withEnding = (yield* reconstructBranch(extractSpineCheckpoint([makeTrace()[0], endedTurn()]))).position;
+      });
+    });
+    // The ending is tokenized on its own, just before the prompt the separator opens.
+    const at = ctx.tokenizeCalls.indexOf('…');
+    expect(at).toBeGreaterThan(-1);
+    expect(ctx.tokenizeCalls[at + 1]).toBe(KEPT_PROMPT);
+    // It is one cell more than the same turn without an ending.
+    const without = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
+    let plain = -1;
+    await run(function* () {
+      yield* Ctx.set(without as unknown as Parameters<typeof Ctx.set>[0]);
+      yield* Store.set(new BranchStore(without));
+      const events: Channel<AgentEvent, void> = createChannel();
+      yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
+      yield* Trace.set(new NullTraceWriter());
+      yield* Attachments.set(new MemoryAttachmentStore());
+      yield* scoped(function* () {
+        plain = (yield* reconstructBranch(extractSpineCheckpoint([makeTrace()[0], keptTurn(1)]))).position;
+      });
+    });
+    expect(withEnding - plain).toBe(ctx.tokenizeSync('…', false).length);
+  });
+});

@@ -292,7 +292,8 @@ export function project(t: Transition): Emission[] {
     case 'fastForwarded':
       return [{ trace: {
         type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,
-        prompt: t.agent.prompt, enableThinking: t.agent.fmt.enableThinking, records: t.records,
+        prompt: t.agent.prompt, ...(t.agent.spec?.ending ? { ending: t.agent.spec.ending } : {}),
+        enableThinking: t.agent.fmt.enableThinking, records: t.records,
       } }];
     case 'fastForwardRefused':
       return [{ trace: { type: 'spine:fastForwardRefused', agentId: t.agent.id, reason: t.reason } }];
