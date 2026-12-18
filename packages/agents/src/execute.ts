@@ -28,7 +28,7 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest,
+  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
   classifyRc, prunable, reclaimable, owedParents, alive, dependents, leases } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
@@ -904,11 +904,11 @@ export class Executor {
     d.pending.items.push(item);
   }
 
-  // ── The spine keeps a branch ─────────────────────────────────
+  // ── What an orchestrator decides for work on a fork ──────────
 
   /** Whether an agent's fate is decided already, so no orchestrator's decision can be carried out for it: its branch
    *  is gone or owed a prune, or the pool is recovering it, which ends in a prune once its report is written. */
-  private decided(a: Agent): Extract<FastForwardRefusal, 'pruned' | 'recovering'> | null {
+  private decided(a: Agent): DecidedFate | null {
     if (a.branch.disposed || a.pruneRequested) return 'pruned';
     if (a.extracting) return 'recovering';
     return null;
@@ -925,25 +925,25 @@ export class Executor {
   }
 
 
-  /**
-   * Carry out a fast-forward an orchestrator asked for: `keep` (a speculative agent's branch takes its fork) or
-   * `fastForwardSpine` (the spine takes an agent's branch, and the agent is over).
-   *
-   * The other fate of work on a fork, beside the prune pass, and run where that pass runs: at observe, where no
-   * decode is in flight, which the kernel requires of a fast-forward and only this fiber knows. From the check
-   * to its end it is one synchronous step, so a refusal changes nothing and nothing can come between. No cells
-   * move and nothing is decoded: the cells were counted as the agent wrote them.
-   *
-   * Past the checks here the kernel refuses only a branch that something outside the loop has touched since
-   * the fork was made, which is the run's failure, as any throw that is not a named refusal is for a spawn or
-   * a spine extension.
-   */
-  /** Carry out what an orchestrator decided for an agent's work: keep it, or prune it. */
+  /** Carry out what an orchestrator decided for an agent's work: keep it, or prune it. Both are carried out where the
+   *  prune pass runs, at observe, where no decode is in flight. */
   *decide(req: FateRequest): Operation<void> {
     if (req.discarded) return;
     yield* (req.fate === 'keep' ? this.fastForward(req) : this.prune(req));
   }
 
+  /**
+   * Carry out a fast-forward an orchestrator asked for: `keep` (a speculative agent's branch takes its fork) or
+   * `fastForwardSpine` (the spine takes an agent's branch, and the agent is over).
+   *
+   * Run at observe, where no decode is in flight, which the kernel requires of a fast-forward and only this fiber
+   * knows. From the check to its end it is one synchronous step, so a refusal changes nothing and nothing can come
+   * between. No cells move and nothing is decoded: the cells were counted as the agent wrote them.
+   *
+   * Past the checks here the kernel refuses only a branch that something outside the loop has touched since
+   * the fork was made, which is the run's failure, as any throw that is not a named refusal is for a spawn or
+   * a spine extension.
+   */
   private *fastForward(req: FastForwardRequest): Operation<void> {
     const refusal = this.fastForwardRefusal(req);
     if (refusal) {

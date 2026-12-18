@@ -172,6 +172,10 @@ export interface PruneRequest {
 /** What an orchestrator has decided for an agent's work on a fork: kept, or pruned. */
 export type FateRequest = FastForwardRequest | PruneRequest;
 
+/** Why an agent's fate is decided already, so no orchestrator's decision can be carried out for it, in the words a
+ *  refused fast-forward is traced with: its branch is gone or owed a prune, or the pool is recovering it. */
+export type DecidedFate = Extract<FastForwardRefusal, 'pruned' | 'recovering'>;
+
 
 /** Everything that is waiting, by kind. ONE record the loop owns; the
  *  scheduler reads it and returns what remains after this tick's admissions. */
