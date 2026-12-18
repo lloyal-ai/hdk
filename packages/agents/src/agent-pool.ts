@@ -441,9 +441,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
         for (;;) {
           // OBSERVE — reclaim, hold, drain, sample.
-          if (executor.prunePass() > 0) {
-            yield* emit.emit({ kind: 'kvTick', pressure: new ContextPressure(ctx, pressureOpts) });
-          }
+          yield* executor.reclaim();
           // Heals the ladder decided are priced and queued here, after the prune
           // pass has reclaimed what it could: a replacement forks the original's
           // parent and needs a sequence, and the poisoned branch is the one that

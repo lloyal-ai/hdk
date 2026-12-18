@@ -25,7 +25,7 @@ import { call, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import { callsOnce } from '../../helpers/lifecycle';
+import { callsOnce, HeldTool } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { TraceEvent } from '../../../src/trace-types';
 import { FastForwardRefused } from '../../../src/spawns';
@@ -666,4 +666,28 @@ describe('scenario: the spine keeps an agent\'s branch', () => {
     expect(formatResult('I32', I32_pauseHoldsNative(run))).toBe('I32: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   }, 4000);
+
+  it('an agent whose call is in flight is over, and the spine\'s move recorded, before its call is halted', async () => {
+    const lookup = new HeldTool();
+    let agent: Agent | null = null;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, STOP], toolCall: { name: 'lookup', arguments: '{}' } }],
+      tools: new Map<string, Tool>([['lookup', lookup]]),
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn that calls', systemPrompt: SYSTEM });
+        while (agent.status !== 'awaiting_tool') yield* sleep(1);
+        yield* pool.fastForwardSpine(agent);
+        lookup.release();
+        yield* sleep(5);
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(lookup.statusWhenHalted, 'the agent was over when its call was halted').toBe('disposed');
+    expect(kept(run)).toHaveLength(1);
+    expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
+  });
 });

@@ -118,8 +118,9 @@ export interface PoolContext {
    * themselves; an agent that returned in prose is left to its orchestrator, to keep or to prune. An agent still
    * running ends where it stands, as a return of what its branch holds, and a tool call it was waiting on is
    * halted. Its branch is pruned, a speculative agent's fork first, once no other work forks from it. An agent
-   * whose branch is gone, or owed a prune already, needs nothing more. The loop carries it out between decodes,
-   * and a paused pool carries the request until it resumes.
+   * whose branch is gone, or owed a prune already, needs nothing more, and one the pool is recovering writes its
+   * report and is pruned as its recovery ends. The loop carries it out between decodes, and a paused pool carries
+   * the request until it resumes.
    */
   prune(agent: Agent): Operation<void>;
 

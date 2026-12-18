@@ -1001,37 +1001,48 @@ export class Executor {
       throw err;
     }
     const positions = d.spine.position - positionBefore;
-    yield* this.endWhereItStands(a, said, running);
-    a.transition('disposed');
-    d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
+    yield* this.endWhereItStands(a, said, running, function* () {
+      a.transition('disposed');
+      d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
+    });
     req.resolve(positions);
   }
 
-  /** An agent whose work its orchestrator kept or pruned ends where it stands: one still running ends as a return of
-   *  `said`, what its branch held before that branch was given its fate, and a tool call it was waiting on is halted. */
-  private *endWhereItStands(a: Agent, said: string, running: boolean): Operation<void> {
+  /** An agent whose work its orchestrator kept or pruned ends where it stands. One still running ends as a return of
+   *  `said`, what its branch held before that branch was given its fate; `record` then records the fate, so the
+   *  agent is over from there; and only then is a tool call it was waiting on halted, and its return said. */
+  private *endWhereItStands(a: Agent, said: string, running: boolean, record: () => Operation<void>): Operation<void> {
     const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
+    yield* record();
     yield* this.halt(a);
     if (returned) yield* this.d.emit.emit(returned);
   }
 
   /**
    * Prune an agent's work, as its orchestrator decided: the agent is over and nothing it wrote is kept. It ends
-   * where it stands; its branch is then owed a prune, which the prune pass carries out at once, a speculative
-   * agent's fork first, or once the work that forks from it has gone. An agent whose fate is decided already needs
-   * nothing more.
+   * where it stands, its branch owed a prune, which is reclaimed at once, a speculative agent's fork first, or once
+   * the work that forks from it has gone. An agent whose fate is decided already needs nothing more: one being
+   * recovered writes its report, and is pruned as its recovery ends.
    */
   private *prune(req: PruneRequest): Operation<void> {
     const a = req.agent;
+    const reclaim = (): Operation<void> => this.reclaim();
     if (!this.decided(a)) {
-      yield* this.endWhereItStands(a, a.held().said, alive(a));
-      a.pruneRequested = true;
-      this.prunePass();
+      yield* this.endWhereItStands(a, a.held().said, alive(a), function* () {
+        a.pruneRequested = true;
+        yield* reclaim();
+      });
     }
     req.resolve();
   }
 
   // ── Reclamation ──────────────────────────────────────────────
+
+  /** Reclaim every branch owed a prune that can be (`prunePass`), and say how the context stands when anything was
+   *  given back. */
+  *reclaim(): Operation<void> {
+    if (this.prunePass() > 0) yield* this.d.emit.emit({ kind: 'kvTick', pressure: new ContextPressure(this.d.ctx, this.d.pressureOpts) });
+  }
 
   /** Prune every branch that is owed a prune and is a childless leaf, until
    *  nothing reclaimable is left. Returns how many were freed.
@@ -1045,7 +1056,7 @@ export class Executor {
    *  no reclaimable leaf survives an observe. Registration order would reach
    *  the same fixpoint walked in reverse; the loop states the invariant
    *  instead of relying on the order. */
-  prunePass(): number {
+  private prunePass(): number {
     let total = 0;
     // A request that has not forked yet holds nothing native — that is what lets admission weigh
     // it before any lease is taken — so nothing else tells this pass that a branch is still owed
