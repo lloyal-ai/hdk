@@ -82,7 +82,6 @@ function videoRefusal(input: MultimodalInput): string | null {
   return null;
 }
 
-/** Internal branch state tracked by the mock */
 /**
  * The turn a scripted "model" is writing on a branch: what the test scripts (`script`, which the mock never reads),
  * how many of its tokens have been committed (`written`), whether anything else has been prefilled onto the branch
@@ -91,9 +90,9 @@ function videoRefusal(input: MultimodalInput): string | null {
  *
  * The mock carries it as it carries the branch's contents, so a script follows the branch as a model's text follows
  * its context: a fork starts with a copy of its parent's turn as it stands; a fast-forward hands the child's to its
- * parent; a commit is the turn's own writing; and a prefill, on either rail, is not. What a
- * branch writes next is the test's to decide from it: the next token of the turn, the turn after a call's result,
- * or another turn altogether.
+ * parent; a commit is the turn's own writing; and a prefill, on either rail, is not. What a branch writes next is
+ * the test's to decide from it: the next token of the turn, the turn after a call's result, or another turn
+ * altogether.
  */
 export interface ScriptedTurn<T = unknown> {
   script: T;
@@ -102,6 +101,7 @@ export interface ScriptedTurn<T = unknown> {
   inherited: boolean;
 }
 
+/** Internal branch state tracked by the mock */
 interface BranchState {
   position: number;
   forkHead: number;
