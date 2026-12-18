@@ -186,6 +186,15 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 510_061,
   },
   {
+    id: 'smart-turn-v3.2', role: 'transcription-turn-detection', label: 'Smart Turn v3.2 · CPU',
+    // Our repack: Pipecat's CPU export, byte-identical to the file on its model card, with the BSD 2-Clause licence
+    // it is shared under, as one `.tar.gz` whose manifest names both.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/smart-turn-v3.2-28febd52.tar.gz'],
+    sha256: '28febd522282bea6df015d2df012c9a4bd21ba1e6bed70491ff8eeeda328ab2b',
+    sizeBytes: 7_547_846,
+  },
+  {
     id: 'pocket-tts-int8', role: 'speech', label: 'Pocket TTS · int8',
     // Our repack: Kyutai's weights as sherpa-onnx distributes them, with the voice the model speaks in (Alba MacKenna,
     // "casual") and the licence both are shared under, CC BY 4.0, as one `.tar.gz` whose manifest names every file.

@@ -102,6 +102,16 @@ describe('a bundle model plans like any other', () => {
     // Its voice and its licence are inside the bundle, so the plan asks for one file.
     expect(steps.filter(s => s.role?.startsWith('speech'))).toHaveLength(1);
   });
+
+  it('a turn detection model named by catalog id plans as one bundle in its own slot, with nothing paired to it', () => {
+    const steps = planInstall({ 'transcription-turn-detection': { id: 'smart-turn-v3.2' } } as never, { lenient: true });
+    const step = steps.find(s => s.role === 'transcription-turn-detection');
+    expect(step?.refused).toBeUndefined();
+    expect(step?.slot).toBe('models/transcription-turn-detection/smart-turn-v3.2.tar.gz');
+    expect(slotOf('transcription-turn-detection', 'smart-turn-v3.2')).toBe(step?.slot);
+    // Its licence is inside the bundle, so the plan asks for one file.
+    expect(steps.filter(s => s.role === 'transcription-turn-detection')).toHaveLength(1);
+  });
 });
 
 describe('a runtime that listens live pairs the detector of speech with its model', () => {
