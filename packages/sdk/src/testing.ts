@@ -89,8 +89,10 @@ function videoRefusal(input: MultimodalInput): string | null {
  * and has not yet written to it (`inherited`).
  *
  * The mock carries it as it carries the branch's contents, so a script follows the branch as a model's text follows
- * its context: a fork starts with a copy of its parent's turn as it stands; a fast-forward hands the child's to its
- * parent; a commit is the turn's own writing; and a prefill, on either rail, is not. What a branch writes next is
+ * its context: a fork starts with a copy of its parent's turn as it stands, when the parent holds it as its own (a
+ * branch that has only inherited a turn hands none on, so a turn goes on along one line); a fast-forward hands the
+ * child's to its parent, as the parent's own; a commit is the turn's own writing; and a prefill, on either rail, is
+ * not. What a branch writes next is
  * the test's to decide from it: the next token of the turn, the turn after a call's result, or another turn
  * altogether.
  */
@@ -264,7 +266,7 @@ export class MockSessionContext implements SessionContext {
       poisoned: parent.poisoned,
       sampling: parent.sampling,
       sampleFirst: parent.sampleFirst,
-      ...(parent.turn ? { turn: { ...parent.turn, inherited: true } } : {}),
+      ...(parent.turn && !parent.turn.inherited ? { turn: { ...parent.turn, inherited: true } } : {}),
     });
     return handle;
   }
@@ -315,7 +317,7 @@ export class MockSessionContext implements SessionContext {
     a!.imgSlack += p!.imgSlack;
     a!.sampling = p!.sampling;
     a!.sampleFirst = p!.sampleFirst;
-    a!.turn = p!.turn ? { ...p!.turn } : undefined;
+    a!.turn = p!.turn ? { ...p!.turn, inherited: false } : undefined;
     a!.revision++;
     p!.disposed = true;
     a!.children.delete(childHandle);

@@ -80,6 +80,24 @@ describe('MockSessionContext: a scripted turn', () => {
     expect(ctx.scriptedTurn(next.handle), 'the fork made after it goes on with it').toMatchObject({ written: 2, inherited: true });
   });
 
+  it('a fork of a branch that has only inherited its turn hands none on: a turn goes on along one line, not two', async () => {
+    const { ctx, branch } = rig();
+    ctx.beginScriptedTurn(branch.handle, 'a turn');
+    await branch.commit(1);
+    const child = branch.forkSync();
+    await child.prefill([7]);
+    expect(ctx.scriptedTurn(child.forkSync().handle)).toBeUndefined();
+  });
+
+  it('is the parent\'s own once a fast-forward hands it over, whether or not the child wrote to it', async () => {
+    const { ctx, branch } = rig();
+    ctx.beginScriptedTurn(branch.handle, 'a turn');
+    const fork = branch.forkSync();
+    branch.fastForwardSync(fork);
+    expect(ctx.scriptedTurn(branch.handle)).toMatchObject({ written: 0, inherited: false });
+    expect(ctx.scriptedTurn(branch.forkSync().handle), 'so the next fork goes on with it').toMatchObject({ inherited: true });
+  });
+
   it('a branch with no turn hands none on', () => {
     const { ctx, branch } = rig();
     expect(ctx.scriptedTurn(branch.forkSync().handle)).toBeUndefined();
