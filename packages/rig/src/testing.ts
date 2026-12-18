@@ -70,6 +70,8 @@ import { RIG_REPORT } from './tools';
 
 const STOP = 999;
 const FILLER = 7;
+/** The text of a filler tick. */
+const FILLER_TEXT = ' .';
 const UTTER_BASE = 50_000;
 
 /** What every utterance carries, whatever it is presented as. */
@@ -269,13 +271,15 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
   const pieces: string[] = [];
   const firstPiece = new Map<Utterance, number>();
   const piecesOf = (u: Utterance): string[] => (u.inWords ? u.text.split(/(?=\s)/) : [u.text]);
+  /** The filler ticks a turn streams before it is written. */
+  const fillerOf = (u: Utterance): string => FILLER_TEXT.repeat(u.stallTokens ?? 0);
   /** The text a turn produced, as the pool accumulated it: its filler ticks, then its pieces. */
-  const producedBy = (u: Utterance): string => ' .'.repeat(u.stallTokens ?? 0) + piecesOf(u).join('');
+  const producedBy = (u: Utterance): string => fillerOf(u) + piecesOf(u).join('');
   /** How many tokens a turn writes before it stops. */
   const lengthOf = (u: Utterance): number => (u.stallTokens ?? 0) + piecesOf(u).length;
-  /** The turn each branch was writing when it last sampled: what a parse, which is handed only the output, looks for
-   *  the turn of that output among. */
-  const writing = new Map<number, Utterance>();
+  /** The branches that have sampled: the scripted model's. A parse, which is handed only its output, looks for the
+   *  turn of that output among the turns the live ones are writing (`liveTurns`). */
+  const sampled = new Set<number>();
   let nextUtterance = 0;
   /** What a branch writes, as the mock carries it: one turn of the script, or nothing once the script has run out. */
   type Scripted = Utterance | undefined;
@@ -284,7 +288,9 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
    * begins the next utterance. One prefilled since its turn last wrote has been given something to answer: the
    * result its turn's call was waiting on, when the turn ended in one (`then`); a prompt of its own, when it has
    * the turn from the branch it was forked from (the next utterance); or, on its own turn, a nudge, which it answers
-   * as it did.
+   * as it did. A turn that ended in a call is taken up by the fork a keep made and given the call's result, and alike
+   * by another agent forked from that branch and given its own prompt: the mock cannot tell those two apart, so a
+   * scenario of that shape scripts the child's turn as the call's `then`.
    */
   const nextTurn = (turn: Readonly<ScriptedTurn<Scripted>> | undefined): { turn: Scripted } | null => {
     if (!turn) return { turn: utterances[nextUtterance++] };
@@ -294,7 +300,13 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
     return turn.inherited ? { turn: utterances[nextUtterance++] } : null;
   };
   let lastSampled: Scripted;
+  /** The turns the scripted model's live branches are writing, as the mock holds them. */
+  const liveTurns = (): Utterance[] => [...new Set([...sampled]
+    .filter((handle) => ctx._branchIsActive(handle))
+    .map((handle) => ctx.scriptedTurn<Scripted>(handle)?.script)
+    .filter((u): u is Utterance => u !== undefined))];
   ctx._branchSample = (handle: number): number => {
+    sampled.add(handle);
     const next = nextTurn(ctx.scriptedTurn<Scripted>(handle));
     if (next) {
       ctx.beginScriptedTurn<Scripted>(handle, next.turn);
@@ -305,8 +317,7 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
     }
     const { script: u, written } = ctx.scriptedTurn<Scripted>(handle)!;
     lastSampled = u;
-    if (!u) { writing.delete(handle); return STOP; }   // a branch past the script stops at once
-    writing.set(handle, u);
+    if (!u) return STOP;   // a branch past the script stops at once
     const stall = u.stallTokens ?? 0;
     if (written < stall) return FILLER;
     if (written < lengthOf(u)) return UTTER_BASE + firstPiece.get(u)! + (written - stall);
@@ -314,7 +325,7 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
   };
   ctx.tokenToText = (token: number): string => {
     if (token >= UTTER_BASE) return pieces[token - UTTER_BASE] ?? '';
-    return token === FILLER ? ' .' : '';
+    return token === FILLER ? FILLER_TEXT : '';
   };
   /** What a turn is presented as, for telling two turns with the same text apart. */
   const presentation = (u: Utterance): string => JSON.stringify(u.kind === 'tool' ? u.tool : u.kind === 'report' ? [u.text, u.sources ?? []] : u.text);
@@ -327,7 +338,7 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
     // different arguments, say) are a fixture the rig cannot tell apart from the text: refused, whatever the
     // sampling order says, because a deferred parse has no order to lean on.
     const produced = (u: Utterance): boolean => (opts?.isPartial ? producedBy(u).startsWith(output) : producedBy(u) === output);
-    const candidates = [...new Set(writing.values())].filter(produced);
+    const candidates = liveTurns().filter(produced);
     if (!opts?.isPartial) {
       const distinct = new Set(candidates.map(presentation));
       if (distinct.size > 1) {
@@ -336,8 +347,10 @@ export async function runHarness<T extends ConfigTable, C extends { type: string
     }
     const u: Scripted = lastSampled && produced(lastSampled) ? lastSampled : candidates[0] ?? (opts?.isPartial ? undefined : lastSampled);
     if (opts?.isPartial) {
-      // A text turn written in words is read as it is written; anything else says nothing until it is over.
-      return { content: u?.kind === 'text' && u.inWords ? output : '', reasoningContent: '', toolCalls: [] };
+      // A text turn written in words is read as it is written, its words without the filler ticks before them;
+      // anything else says nothing until it is over.
+      const words = u?.kind === 'text' && u.inWords ? output.slice(fillerOf(u).length) : '';
+      return { content: words, reasoningContent: '', toolCalls: [] };
     }
     if (!u) {
       return { content: '', reasoningContent: '', toolCalls: [] };

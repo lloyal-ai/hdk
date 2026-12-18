@@ -224,15 +224,26 @@ describe('runHarness over a harness of its own', () => {
 // A pool whose agent works on a fork of its own branch, as a call's turns do: it writes a stretch, waits for the
 // stretch to be kept, and goes on on a new fork. Its script must follow it there, as a model's text does.
 
-/** Calls once if its turn is a call, answers in words otherwise; a stretch ends where `waitAt` says. */
+/** Makes each call its turn is, answers in words otherwise; a stretch ends where `waitAt` says. */
 const speaking = (waitAt: (text: string) => boolean): AgentPolicy => ({
-  onProduced: (agent, parsed) => (parsed.toolCalls[0] && agent.toolCallCount === 0
+  onProduced: (_agent, parsed) => (parsed.toolCalls[0]
     ? { type: 'tool_call', tc: parsed.toolCalls[0] }
     : { type: 'free_text_return', content: parsed.content ?? '' }),
   shouldExit: () => false,
   onRecovery: () => ({ type: 'skip' }),
   shouldWait: (_agent, text) => waitAt(text),
 });
+
+/** A call that answers once it is let go, off the loop as a search is, so the pool goes on while it is in flight. */
+class Held extends Tool<Record<string, unknown>> {
+  readonly name = 'lookup';
+  readonly description = 'answers once it is let go';
+  readonly parameters: JsonSchema = { type: 'object', properties: {} };
+  readonly fanout = true;
+  private readonly released = withResolvers<void>();
+  release(): void { this.released.resolve(); }
+  *execute(): Operation<unknown> { yield* this.released.operation; return { found: true }; }
+}
 
 /** One pool on a spine of its own, its orchestrator the scenario's. */
 const onePool = (policy: AgentPolicy, tools: Tool[], orchestrate: (pool: PoolContext) => Operation<void>) =>
@@ -279,23 +290,38 @@ describe('runHarness under a speculative agent', () => {
   });
 
   it('a call kept while it waits on its result takes up the turn after the call, the result written onto the fork the keep made', async () => {
-    const released = withResolvers<void>();
-    class Held extends Tool<Record<string, unknown>> {
-      readonly name = 'lookup';
-      readonly description = 'answers once it is let go';
-      readonly parameters: JsonSchema = { type: 'object', properties: {} };
-      *execute(): Operation<unknown> { yield* released.operation; return { found: true }; }
-    }
+    const held = new Held();
     let result: string | null = null;
     await runHarness<typeof table, Command, Event>({
       ...spec,
-      harness: onePool(speaking(() => false), [new Held()], function* (pool) {
+      harness: onePool(speaking(() => false), [held], function* (pool) {
         const agent = yield* pool.spawn({ content: 'Q', systemPrompt: 's', speculative: true });
         while (agent.status !== 'awaiting_tool') yield* sleep(1);
-        // The call is on its fork. The keep and the call's result reach the loop together, and the keep is taken
-        // in first: it makes a new fork, and the result is written onto that.
+        // The call is on its fork; keeping it makes a new fork, and the result is written onto that.
+        yield* pool.keep(agent);
+        held.release();
+        result = (yield* pool.waitFor(agent)).result;
+      }),
+      utterances: [
+        { kind: 'tool', text: 'looking', tool: { name: 'lookup', args: {} }, then: { kind: 'text', text: 'found it' } },
+        { kind: 'text', text: 'the next turn' },
+      ],
+      script: askThenAnswer,
+    });
+    expect(result).toBe('found it');
+  });
+
+  it('a keep and its call\'s result taken in on one tick: the keep first, and the result written onto the fork it made', async () => {
+    const held = new Held();
+    let result: string | null = null;
+    await runHarness<typeof table, Command, Event>({
+      ...spec,
+      harness: onePool(speaking(() => false), [held], function* (pool) {
+        const agent = yield* pool.spawn({ content: 'Q', systemPrompt: 's', speculative: true });
+        while (agent.status !== 'awaiting_tool') yield* sleep(1);
+        // The keep is asked for and the call let go before either is taken in, so they reach the loop together.
         const keeping = yield* spawn(() => pool.keep(agent));
-        released.resolve();
+        held.release();
         yield* keeping;
         result = (yield* pool.waitFor(agent)).result;
       }),
@@ -306,6 +332,67 @@ describe('runHarness under a speculative agent', () => {
       script: askThenAnswer,
     });
     expect(result).toBe('found it');
+  });
+
+  it('a turn cut while its call is in flight, and taken by the spine, leaves the next turn its own utterance, not the call\'s next turn', async () => {
+    const run = await runHarness<typeof table, Command, Event>({
+      ...spec,
+      harness: onePool(speaking(() => false), [new Held()], function* (pool) {
+        const cut = yield* pool.spawn({ content: 'Q', systemPrompt: 's', speculative: true });
+        while (cut.status !== 'awaiting_tool') yield* sleep(1);
+        // The call is its branch's, and the turn is cut while the call is in flight: the spine takes it as it stands.
+        yield* pool.keep(cut);
+        yield* pool.fastForwardSpine(cut);
+        const next = yield* pool.spawn({ content: 'Q2', systemPrompt: 's', speculative: true });
+        yield* pool.waitFor(next);
+        yield* pool.keep(next);
+        yield* pool.fastForwardSpine(next);
+      }),
+      utterances: [
+        { kind: 'tool', text: 'looking', tool: { name: 'lookup', args: {} }, then: { kind: 'text', text: 'found it' } },
+        { kind: 'text', text: 'the next turn' },
+      ],
+      script: askThenAnswer,
+    });
+    expect(keptText(run.trace).at(-1)).toBe('the next turn');
+  });
+
+  it('a speculative agent\'s two calls with the same text, either side of a keep, are each read as the turn its branch is writing', async () => {
+    const held = new Held();
+    let result: string | null = null;
+    await runHarness<typeof table, Command, Event>({
+      ...spec,
+      harness: onePool(speaking(() => false), [held], function* (pool) {
+        const agent = yield* pool.spawn({ content: 'Q', systemPrompt: 's', speculative: true });
+        while (agent.status !== 'awaiting_tool') yield* sleep(1);
+        yield* pool.keep(agent);
+        held.release();
+        result = (yield* pool.waitFor(agent)).result;
+      }),
+      utterances: [{
+        kind: 'tool', text: '', tool: { name: 'lookup', args: { q: 'alpha' } },
+        then: { kind: 'tool', text: '', tool: { name: 'lookup', args: { q: 'beta' } }, then: { kind: 'text', text: 'both' } },
+      }],
+      script: askThenAnswer,
+    });
+    expect(result).toBe('both');
+  });
+
+  it('a turn written in words after filler ticks is read as its words alone while it is written', async () => {
+    let read = '';
+    await runHarness<typeof table, Command, Event>({
+      ...spec,
+      harness: onePool(speaking((text) => text === ' What'), [], function* (pool) {
+        const agent = yield* pool.spawn({ content: 'Q', systemPrompt: 's', speculative: true });
+        while (!agent.waiting && agent.status === 'active') yield* sleep(1);
+        read = yield* readSoFar(agent);
+        yield* pool.keep(agent);
+        yield* pool.waitFor(agent);
+      }),
+      utterances: [{ kind: 'text', text: GREETING, inWords: true, stallTokens: 2 }],
+      script: askThenAnswer,
+    });
+    expect(read).toBe('Hello, this is Fieldnote.');
   });
 
   it('a turn kept in part and taken by the spine leaves the next turn, forked from the spine and given its prompt, to say the next utterance', async () => {
