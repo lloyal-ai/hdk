@@ -986,13 +986,13 @@ export class Executor {
    * The spine takes an agent's branch, and the agent is over. A speculative agent's unkept fork is freed first,
    * as `release` frees it, since the spine takes what the branch holds. An agent still running ends as a return
    * of what its turn had written there, and its fan-out tool is halted; one that had returned is only disposed.
-   * The asker hears how far the spine moved.
+   * The asker hears how far the spine moved. A branch that holds nothing past where it forked (a speculative agent
+   * never kept) has nothing to give: the spine is left as it was, so what forked from it where it stands can still
+   * be kept, and the agent is pruned.
    */
   private *fastForwardSpine(req: FastForwardRequest): Operation<void> {
     const d = this.d;
     const a = req.agent;
-    // A branch that holds nothing past where it forked (a speculative agent never kept) has nothing to give: the
-    // spine is left as it was, so what forked from it where it stands can still be kept, and the agent is pruned.
     if (a.uniqueCells === 0) {
       yield* this.pruneAgent(a);
       req.resolve(0);
