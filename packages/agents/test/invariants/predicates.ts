@@ -537,3 +537,22 @@ export function I46_nothingAfterTheSpineKeptIt(run: PoolRun): PredicateResult {
   }
   return ok();
 }
+
+/**
+ * I47 nothing-after-its-branch-is-pruned: once an agent's own branch is pruned (`branch:prune` of the branch whose
+ * handle is the agent's id), the agent is over, whatever asked for the prune: a drop, a return through the terminal
+ * tool, a recovery's end, or its orchestrator (`PoolContext.prune`). The pool does no further work for it: nothing
+ * is prefilled to it, nothing dispatched, and no turn of its own follows on the trace. The prune of a speculative
+ * agent's fork names the agent and is not its end: a keep goes on to a new fork.
+ */
+export function I47_nothingAfterItsBranchIsPruned(run: PoolRun): PredicateResult {
+  const LATER = new Set(['branch:prefill', 'tool:dispatch', 'agent:turn']);
+  for (const [at, e] of run.traceEvents.entries()) {
+    const prune = e as { type: string; agentId?: number; branchHandle?: number };
+    if (prune.type !== 'branch:prune' || prune.agentId !== undefined || prune.branchHandle === undefined) continue;
+    const id = prune.branchHandle;
+    const later = run.traceEvents.slice(at + 1).find((x) => idOf(x) === id && LATER.has(x.type));
+    if (later) return fail('I47', `agent ${id}: \`${later.type}\` in the trace after its branch was pruned`, at);
+  }
+  return ok();
+}

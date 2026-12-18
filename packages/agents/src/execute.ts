@@ -28,7 +28,7 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal,
+  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest,
   classifyRc, prunable, reclaimable, owedParents, alive, dependents, leases } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
@@ -906,10 +906,18 @@ export class Executor {
 
   // ── The spine keeps a branch ─────────────────────────────────
 
-  /** Why the fast-forward asked for may not be carried out as things stand, or null. */
-  private fastForwardRefusal({ agent: a, into }: FastForwardRequest): FastForwardRefusal | null {
+  /** Whether an agent's fate is decided already, so no orchestrator's decision can be carried out for it: its branch
+   *  is gone or owed a prune, or the pool is recovering it, which ends in a prune once its report is written. */
+  private decided(a: Agent): Extract<FastForwardRefusal, 'pruned' | 'recovering'> | null {
     if (a.branch.disposed || a.pruneRequested) return 'pruned';
     if (a.extracting) return 'recovering';
+    return null;
+  }
+
+  /** Why the fast-forward asked for may not be carried out as things stand, or null. */
+  private fastForwardRefusal({ agent: a, into }: FastForwardRequest): FastForwardRefusal | null {
+    const decided = this.decided(a);
+    if (decided) return decided;
     if (into === 'branch') return null;
     if (dependents(a) > 0 || owedParents(this.d.pending.spawns).has(a.branch.handle)) return 'retained';
     if (a.forkHead !== this.d.spine.position) return 'spine_moved';
@@ -930,8 +938,13 @@ export class Executor {
    * the fork was made, which is the run's failure, as any throw that is not a named refusal is for a spawn or
    * a spine extension.
    */
-  *fastForward(req: FastForwardRequest): Operation<void> {
+  /** Carry out what an orchestrator decided for an agent's work: keep it, or prune it. */
+  *decide(req: FateRequest): Operation<void> {
     if (req.discarded) return;
+    yield* (req.fate === 'keep' ? this.fastForward(req) : this.prune(req));
+  }
+
+  private *fastForward(req: FastForwardRequest): Operation<void> {
     const refusal = this.fastForwardRefusal(req);
     if (refusal) {
       this.d.emit.trace({ kind: 'fastForwardRefused', agent: req.agent, reason: refusal });
@@ -988,12 +1001,34 @@ export class Executor {
       throw err;
     }
     const positions = d.spine.position - positionBefore;
-    const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
+    yield* this.endWhereItStands(a, said, running);
     a.transition('disposed');
     d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
-    yield* this.halt(a);
-    if (returned) yield* d.emit.emit(returned);
     req.resolve(positions);
+  }
+
+  /** An agent whose work its orchestrator kept or pruned ends where it stands: one still running ends as a return of
+   *  `said`, what its branch held before that branch was given its fate, and a tool call it was waiting on is halted. */
+  private *endWhereItStands(a: Agent, said: string, running: boolean): Operation<void> {
+    const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
+    yield* this.halt(a);
+    if (returned) yield* this.d.emit.emit(returned);
+  }
+
+  /**
+   * Prune an agent's work, as its orchestrator decided: the agent is over and nothing it wrote is kept. It ends
+   * where it stands; its branch is then owed a prune, which the prune pass carries out at once, a speculative
+   * agent's fork first, or once the work that forks from it has gone. An agent whose fate is decided already needs
+   * nothing more.
+   */
+  private *prune(req: PruneRequest): Operation<void> {
+    const a = req.agent;
+    if (!this.decided(a)) {
+      yield* this.endWhereItStands(a, a.held().said, alive(a));
+      a.pruneRequested = true;
+      this.prunePass();
+    }
+    req.resolve();
   }
 
   // ── Reclamation ──────────────────────────────────────────────

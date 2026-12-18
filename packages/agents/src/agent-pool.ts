@@ -21,7 +21,7 @@ import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, emptyPending,
 } from './state';
 import type { PoolContext } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -191,10 +191,10 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const totals = { toolCalls: 0, steps: 0 };
     const inflight = new Map<number, Task<void>>();
     const completed: ToolCompletion[] = [];
-    /** Work on a fork an orchestrator has asked to be kept, in the order it asked. Like a tool's completion
-     *  each arrives from outside the loop and is taken in at the next observe; it asks for nothing the
+    /** What an orchestrator has decided for work on a fork, kept or pruned, in the order it asked. Like a tool's
+     *  completion each arrives from outside the loop and is taken in at the next observe; it asks for nothing the
      *  scheduler admits. */
-    const fastForwards: FastForwardRequest[] = [];
+    const fates: FateRequest[] = [];
     const pendingCancels: number[] = [];
     /** One wake for everything that can make a waiting tick runnable: a queue,
      *  because it is added to from other operations (the orchestrator, fan-out
@@ -261,17 +261,20 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       pressureOpts, ingress, attachments, available, ladder, trace,
     });
 
-    /** Post a request that work on a fork be kept, and suspend until the loop has carried it out or refused it. */
-    function* fastForward(agent: Agent, into: FastForwardRequest['into']): Operation<number> {
+    /** Post what an orchestrator decided for an agent's work, and suspend until the loop has carried it out or
+     *  refused it. */
+    function* decide<T>(agent: Agent, request: (resolve: (value: T) => void, reject: (err: Error) => void) => FateRequest): Operation<T> {
       if (closed) throw new Error('useAgentPool: the pool has closed');
       if (!agents.includes(agent)) throw new Error(`useAgentPool: agent ${agent.id} is not one of this pool's`);
-      return yield* action<number>((resolve, reject) => {
-        const req = { agent, into, resolve, reject, discarded: false };
-        fastForwards.push(req);
+      return yield* action<T>((resolve, reject) => {
+        const req = request(resolve, reject);
+        fates.push(req);
         wake.add();
         return () => { req.discarded = true; };
       });
     }
+    const fastForward = (agent: Agent, into: FastForwardRequest['into']): Operation<number> =>
+      decide<number>(agent, (resolve, reject) => ({ fate: 'keep', agent, into, resolve, reject, discarded: false }));
 
     // ── PoolContext — the orchestrator's API ─────────────────────
     const poolContext: PoolContext = {
@@ -341,6 +344,10 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       *keep(agent) {
         if (!agent.speculative) throw new Error(`useAgentPool: agent ${agent.id} is not speculative`);
         return yield* fastForward(agent, 'branch');
+      },
+
+      *prune(agent) {
+        yield* decide<void>(agent, (resolve, reject) => ({ fate: 'prune', agent, resolve, reject, discarded: false }));
       },
 
       canFit(estimatedSuffixTokens) {
@@ -424,10 +431,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         let wasPaused = false;
         let heldAt = 0;
         let idleTicks = 0;
-        /** What arrived from outside the loop since it last looked. What is to be kept goes first: an agent
-         *  whose branch the spine takes is over from then, so a completion of its own is dropped at intake. */
+        /** What arrived from outside the loop since it last looked. What an orchestrator decided goes first: an
+         *  agent whose work is kept by the spine or pruned is over from then, so a completion of its own is
+         *  dropped at intake. */
         const takeIn = function* (): Operation<void> {
-          for (const req of fastForwards.splice(0)) yield* executor.fastForward(req);
+          for (const req of fates.splice(0)) yield* executor.decide(req);
           for (const c of completed.splice(0)) yield* executor.intake(c);
         };
 

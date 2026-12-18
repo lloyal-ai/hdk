@@ -151,11 +151,26 @@ export type FastForwardRefusal = Extract<TraceEvent, { type: 'spine:fastForwardR
  * or on `reject`.
  */
 export interface FastForwardRequest {
+  fate: 'keep';
   agent: Agent;
   /** What is fast-forwarded: the agent's own `branch`, to its fork, or the `spine`, to the agent's branch. */
   into: 'branch' | 'spine';
   resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
+
+/**
+ * An orchestrator's request that an agent's work be pruned (`prune`): the other fate of work on a fork. Taken in
+ * with the fast-forwards, in the order it was asked, and like them it asks for nothing the scheduler admits. The
+ * orchestrator suspends on `resolve`.
+ */
+export interface PruneRequest {
+  fate: 'prune';
+  agent: Agent;
+  resolve: () => void; reject: (err: Error) => void; discarded: boolean;
+}
+
+/** What an orchestrator has decided for an agent's work on a fork: kept, or pruned. */
+export type FateRequest = FastForwardRequest | PruneRequest;
 
 
 /** Everything that is waiting, by kind. ONE record the loop owns; the

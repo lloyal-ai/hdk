@@ -90,9 +90,9 @@ export interface PoolContext {
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so
-   * what the branch holds is what every later agent forks from, with nothing decoded again. It is the other
-   * fate of an agent's work, beside the prune a return or a drop asks for: fork, work on the fork, then
-   * fast-forward to it or prune it. The loop carries it out between decodes.
+   * what the branch holds is what every later agent forks from, with nothing decoded again. It is one fate of an
+   * agent's work, and {@link prune} is the other: fork, work on the fork, then fast-forward to it or prune it.
+   * The loop carries it out between decodes.
    *
    * An agent still running ends where it stands, as a return of what its turn had written, and a tool call it
    * was waiting on is halted. The agent must have been forked from the spine. Returns how far the spine moved,
@@ -111,6 +111,17 @@ export interface PoolContext {
    * carries the request until it resumes.
    */
   keep(agent: Agent): Operation<number>;
+
+  /**
+   * Prune an agent's work: the agent is over and nothing it wrote is kept, the other fate of work on a fork beside
+   * {@link fastForwardSpine}. A drop, a recovery and a return through the terminal tool ask for the prune
+   * themselves; an agent that returned in prose is left to its orchestrator, to keep or to prune. An agent still
+   * running ends where it stands, as a return of what its branch holds, and a tool call it was waiting on is
+   * halted. Its branch is pruned, a speculative agent's fork first, once no other work forks from it. An agent
+   * whose branch is gone, or owed a prune already, needs nothing more. The loop carries it out between decodes,
+   * and a paused pool carries the request until it resumes.
+   */
+  prune(agent: Agent): Operation<void>;
 
   /** Whether another spawn with this suffix size would fit under current pressure. */
   canFit(estimatedSuffixTokens: number): boolean;
