@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/rig",
-  "version": "8.1.0",
+  "version": "8.2.0",
   "engines": {
     "node": ">=24"
   },
@@ -52,7 +52,7 @@
     "@lloyal-labs/host": "^0.6.0",
     "@lloyal-labs/lloyal-agents": "^8.0.0",
     "@lloyal-labs/media": "^0.5.0",
-    "@lloyal-labs/sdk": "^5.2.0",
+    "@lloyal-labs/sdk": "^5.3.0",
     "@mozilla/readability": "^0.6.0",
     "effection": "^4.2.0",
     "ignore": "^7.0.5",
