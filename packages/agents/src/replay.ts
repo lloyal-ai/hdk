@@ -1,6 +1,6 @@
 import { ensure } from 'effection';
 import type { Operation } from 'effection';
-import { prefill, prefillBranch, prefillBranchMultimodal, measureCells } from './execute';
+import { prefill, prefillBranch, prefillBranchMultimodal, measureCells, spawnSuffix } from './execute';
 import {
   Branch, buildToolResultDelta,
   buildToolResultDeltaMultimodal, buildTurnDelta, MEDIA_MARKER,
@@ -14,13 +14,14 @@ import { materialize, ContentLost } from '@lloyal-labs/media';
 /**
  * One thing a spine was given after its seed: a user/assistant pair an orchestrator extended it with
  * (`PoolContext.extendSpine`), or an agent's branch it was fast-forwarded to (`PoolContext.fastForwardSpine`),
- * as the agent's own formatted prompt and every delta its branch held after it.
+ * as the agent's own formatted prompt, the ending its suffix closed the turn before it with, if any, and every
+ * delta its branch held after it.
  *
  * @category Agents
  */
 export type SpineTurn =
   | { kind: 'extend'; userContent: string; assistantContent: string }
-  | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean };
+  | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean; ending?: string };
 
 /**
  * Serialized state needed to reconstruct a Branch deterministically.
@@ -120,7 +121,7 @@ export function extractSpineCheckpoint(
     if (opts.poolTraceId != null && e.parentTraceId !== opts.poolTraceId) continue;
     turns.push(e.type === 'spine:extend'
       ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
-      : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking });
+      : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) });
   }
   return {
     seedPrompt: seed.seedPrompt,
@@ -275,9 +276,9 @@ export function* replayTurns(
   const store = yield* Store.expect();
   for (const turn of turns) {
     if (turn.kind === 'fastForward') {
-      // An agent's branch the spine was fast-forwarded to: its suffix as a spawn tokenizes it, then its own
-      // record, by the replay a heal uses.
-      const suffix = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(turn.prompt, false)];
+      // An agent's branch the spine was fast-forwarded to: its suffix as its spawn wrote it, then its own record,
+      // by the replay a heal uses.
+      const suffix = spawnSuffix(ctx, turn.prompt, turn.ending);
       const { steps } = yield* prepareReplay(turn.records, { enableThinking: turn.enableThinking });
       yield* runReplay(branch, [{ kind: 'tokens', tokens: suffix }, ...steps]);
       continue;

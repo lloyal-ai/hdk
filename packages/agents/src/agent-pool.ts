@@ -285,6 +285,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           ...(spec.after && spec.after.length > 0 ? { after: spec.after } : {}),
           parent, assignedAbility: spec.assignedAbility, ...(spec.key !== undefined ? { key: spec.key } : {}),
           ...(spec.speculative ? { speculative: true } : {}),
+          ...(spec.ending ? { ending: spec.ending } : {}),
         };
         // The entry first: a repeated key is refused before anything is priced.
         const entry = spawns.open(spec.key);

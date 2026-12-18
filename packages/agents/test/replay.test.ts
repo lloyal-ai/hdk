@@ -13,8 +13,7 @@
  * trace emission path (which is covered by other scenarios).
  */
 import { describe, it, expect } from 'vitest';
-import { run, scoped, createChannel } from 'effection';
-import type { Channel } from 'effection';
+import { scoped } from 'effection';
 import { MockSessionContext } from '../../sdk/src/testing.js';
 import { BranchStore } from '../../sdk/src/BranchStore';
 import {
@@ -25,11 +24,8 @@ import {
   type AgentTurnRecord,
   type BranchCheckpoint,
 } from '../src/replay';
-import { Ctx, Store, Events, Trace, Attachments } from '../src/context';
-import { MemoryAttachmentStore } from './helpers/memory-store';
-import { NullTraceWriter } from '../src/trace-writer';
+import { withTestScope } from './helpers/effection-harness';
 import type { TraceEvent } from '../src/trace-types';
-import type { AgentEvent } from '../src/types';
 
 const KEPT_PROMPT = '<|im_start|>user\nWhat is Z?<|im_end|>\n<|im_start|>assistant\n';
 const KEPT_RECORDS: AgentTurnRecord[] = [
@@ -194,17 +190,11 @@ describe('replay primitives — round-trip', () => {
     const store = new BranchStore(ctx);
     let position = -1;
 
-    await run(function* () {
-      yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
-      yield* Store.set(store);
-      const events: Channel<AgentEvent, void> = createChannel();
-      yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
-      yield* Trace.set(new NullTraceWriter());
-      yield* Attachments.set(new MemoryAttachmentStore());
+    await withTestScope(function* () {
       yield* scoped(function* () {
         position = (yield* reconstructBranch(checkpoint)).position;
       });
-    });
+    }, { ctx, store });
 
     // The agent's own prompt is tokenized as its suffix was, with no template round trip.
     expect(ctx.tokenizeCalls).toContain(KEPT_PROMPT);
@@ -238,13 +228,7 @@ describe('replay primitives — round-trip', () => {
     let disposedInsideScope = true;
     let branchHandle = -1;
 
-    await run(function* () {
-      yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
-      yield* Store.set(store);
-      const events: Channel<AgentEvent, void> = createChannel();
-      yield* Events.set(events as unknown as Parameters<typeof Events.set>[0]);
-      yield* Trace.set(new NullTraceWriter());
-
+    await withTestScope(function* () {
       yield* scoped(function* () {
         const branch = yield* reconstructBranch(checkpoint);
         branchHandle = branch.handle;
@@ -255,7 +239,7 @@ describe('replay primitives — round-trip', () => {
         // is deterministic (~1 token per 4 chars); the exact count isn't
         // important — only that prefill advanced position past zero.
       });
-    });
+    }, { ctx, store });
 
     // Inside scope: branch alive and prefilled past position 0
     expect(positionInsideScope).toBeGreaterThan(0);
@@ -273,17 +257,41 @@ describe('replay primitives — round-trip', () => {
 describe('replay of an agent turn in which it wrote nothing', () => {
   it('puts nothing on the branch: no step and no cells, as the live turn committed no token', async () => {
     const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
-    const replayed = await run(function* () {
-      yield* Ctx.set(ctx as unknown as Parameters<typeof Ctx.set>[0]);
-      yield* Attachments.set(new MemoryAttachmentStore());
+    const replayed = await withTestScope(function* () {
       return yield* prepareReplay([
         { kind: 'assistant', text: '' },
         { kind: 'toolResult', resultStr: '{"found":true}', callId: 'c1' },
         { kind: 'assistant', text: '' },
       ]);
-    });
+    }, { ctx });
     // The result between them is the one thing on the branch: an empty turn is the open turn closed by what follows it.
     expect(replayed.steps).toHaveLength(1);
     expect(replayed.cells).toBe(replayed.steps[0]!.kind === 'tokens' ? replayed.steps[0]!.tokens.length : -1);
+  });
+});
+
+describe('replay of a turn whose suffix wrote an ending', () => {
+  /** A kept turn whose spawn closed the turn before it with an ending. */
+  const endedTurn = (): TraceEvent => ({ ...keptTurn(1), ending: '…' } as TraceEvent);
+
+  it('extractSpineCheckpoint keeps the ending on the turn that wrote it', () => {
+    const checkpoint = extractSpineCheckpoint([makeTrace()[0], keptTurn(1), endedTurn()]);
+    expect(checkpoint.turns.map((t) => (t.kind === 'fastForward' ? t.ending : undefined))).toEqual([undefined, '…']);
+  });
+
+  it('reconstructBranch writes the ending, then the separator, then the prompt, as the live suffix was', async () => {
+    const rebuild = (events: TraceEvent[]): { ctx: MockSessionContext; at: Promise<number> } => {
+      const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
+      return { ctx, at: withTestScope(function* () { return (yield* reconstructBranch(extractSpineCheckpoint(events))).position; }, { ctx, store: new BranchStore(ctx) }) };
+    };
+    const ended = rebuild([makeTrace()[0], endedTurn()]);
+    const withEnding = await ended.at;
+    // The ending is tokenized on its own, just before the prompt the separator opens.
+    const at = ended.ctx.tokenizeCalls.indexOf('…');
+    expect(at).toBeGreaterThan(-1);
+    expect(ended.ctx.tokenizeCalls[at + 1]).toBe(KEPT_PROMPT);
+    // It is the ending's cells more than the same turn without one.
+    const plain = await rebuild([makeTrace()[0], keptTurn(1)]).at;
+    expect(withEnding - plain).toBe(ended.ctx.tokenizeSync('…', false).length);
   });
 });

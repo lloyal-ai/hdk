@@ -22,7 +22,7 @@ import { Branch, BranchStore } from '@lloyal-labs/sdk';
 import type { SessionContext } from '@lloyal-labs/sdk';
 import { createLocalContext, nativeRepo } from '../../sdk/test/local-native';
 import { useAgentPool } from '../src/agent-pool';
-import { priceSpawn } from '../src/execute';
+import { priceSpawn, spawnSuffix } from '../src/execute';
 import { alive } from '../src/state';
 import { Ctx, Store, Events, Trace, Attachments, Ingress } from '../src/context';
 import { replayTurns } from '../src/replay';
@@ -145,8 +145,7 @@ test('a turn kept by fast-forward leaves the spine where decoding it in place le
   try {
     const opening = header();
     await line.prefill(opening);
-    const suffix = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(kept.prompt, false)];
-    await line.prefill(suffix);
+    await line.prefill(spawnSuffix(ctx, kept.prompt));
     const sampled: number[] = [];
     const reply = await write(line, sampled);
     const logits = line.getLogits();
@@ -190,6 +189,73 @@ test('a turn kept by fast-forward leaves the spine where decoding it in place le
       console.log(`rebuilt from the record: at ${rebuilt.position}, the line at ${line.position}; next-token logits apart by at most ${off}`);
       assert.equal(rebuilt.position, line.position, 'the rebuilt turn stands where the line stands');
       assert.equal(choice(again), choice(logits), 'and would write the same next token');
+    } finally {
+      rebuilt.pruneSubtreeSync();
+    }
+  } finally {
+    line.pruneSubtreeSync();
+  }
+  assert.equal(ctx._storeKvPressure().cellsUsed, 0);
+});
+
+test('a turn cut short and kept, then a turn that closes it with an ending: the spine, a line and a rebuild agree', async () => {
+  const ENDING = '…';
+  type Kept = Extract<TraceEvent, { type: 'spine:fastForward' }>;
+  const from = written.length;
+  // ── Kept: the first turn is cut after two stretches and kept as it stands; the next turn closes it with the ending. ──
+  const spine = Branch.create(ctx, 0, GREEDY);
+  await spine.prefill(header());
+  const kept: { position: number; logits: Float32Array; reply: string } = { position: 0, logits: new Float32Array(0), reply: '' };
+  try {
+    await pool(spine, function* (p) {
+      const cut = yield* p.spawn({ content: FIRST, systemPrompt: '', speculative: true });
+      for (let keeps = 0; keeps < 2;) {
+        if (cut.waiting) keeps += (yield* p.keep(cut)) > 0 ? 1 : 0;
+        else yield* sleep(1);
+      }
+      yield* p.fastForwardSpine(cut);
+      const next = yield* p.spawn({ content: SECOND, systemPrompt: '', ending: ENDING });
+      yield* p.waitFor(next);
+      kept.reply = next.rawOutput;
+      yield* p.fastForwardSpine(next);
+      kept.position = p.spine.position;
+      kept.logits = p.spine.getLogits();
+    });
+  } finally {
+    spine.pruneSubtreeSync();
+  }
+  const [cutTurn, nextTurn] = written.slice(from).filter((e): e is Kept => e.type === 'spine:fastForward');
+  assert.ok(cutTurn && nextTurn, 'the spine recorded both turns');
+  assert.equal(cutTurn.ending, undefined, 'the cut turn wrote no ending of its own');
+  assert.equal(nextTurn.ending, ENDING, 'the next turn recorded the ending its suffix wrote');
+  const cutText = cutTurn.records.map((r) => (r.kind === 'assistant' ? r.text : '')).join('');
+  assert.ok(cutText.length > 0, 'the cut turn kept what it had written');
+
+  // ── On the line: the same turns decoded in place, the ending where the next turn's suffix wrote it. ──
+  const line = Branch.create(ctx, 0, GREEDY);
+  try {
+    await line.prefill(header());
+    await line.prefill(spawnSuffix(ctx, cutTurn.prompt));
+    await line.prefill(ctx.tokenizeSync(cutText, false));
+    await line.prefill(spawnSuffix(ctx, nextTurn.prompt, ENDING));
+    const reply = await write(line);
+    console.log(`after a cut, closed with ${JSON.stringify(ENDING)}: ${JSON.stringify(reply)}`);
+    assert.equal(kept.reply, reply, 'the next turn says the same on the spine as on the line');
+    assert.equal(kept.position, line.position, 'the spine stands where the line stands');
+
+    // ── Rebuilt from the trace: both turns, the ending written by the next turn's suffix. ──
+    const rebuilt = Branch.create(ctx, 0, GREEDY);
+    try {
+      await rebuilt.prefill(header());
+      await run(function* () {
+        yield* framework();
+        yield* replayTurns(rebuilt, [cutTurn, nextTurn].map((t) => ({
+          kind: 'fastForward' as const, prompt: t.prompt, records: t.records, enableThinking: t.enableThinking, ...(t.ending ? { ending: t.ending } : {}),
+        })));
+      });
+      const choice = (scores: Float32Array): number => scores.reduce((best, score, i) => (score > scores[best] ? i : best), 0);
+      assert.equal(rebuilt.position, line.position, 'the rebuild stands where the line stands');
+      assert.equal(choice(rebuilt.getLogits()), choice(kept.logits), 'and would write the same next token');
     } finally {
       rebuilt.pruneSubtreeSync();
     }

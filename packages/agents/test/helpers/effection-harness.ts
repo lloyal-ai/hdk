@@ -6,10 +6,12 @@
  */
 import { run, createChannel } from 'effection';
 import type { Operation, Channel } from 'effection';
-import { Ctx, Store, Events, Trace, CallingAgent } from '../../src/context';
+import type { AttachmentStore } from '@lloyal-labs/media';
+import { Ctx, Store, Events, Trace, CallingAgent, Attachments } from '../../src/context';
 import { NullTraceWriter } from '../../src/trace-writer';
 import type { AgentEvent } from '../../src/types';
 import { createMockBranch } from './mock-branch';
+import { MemoryAttachmentStore } from './memory-store';
 
 /** Minimal mock SessionContext — just enough for pool/tool tests */
 export function createMockSessionContext(opts?: {
@@ -61,6 +63,8 @@ export async function withTestScope<T>(
   opts?: {
     ctx?: any;
     store?: any;
+    /** Where content resolves; an empty in-memory store when not given. */
+    attachments?: AttachmentStore;
     pressure?: { nCtx: number; cellsUsed: number; remaining: number };
   },
 ): Promise<T> {
@@ -73,6 +77,7 @@ export async function withTestScope<T>(
     yield* Store.set(store);
     yield* Events.set(events as any);
     yield* Trace.set(new NullTraceWriter());
+    yield* Attachments.set(opts?.attachments ?? new MemoryAttachmentStore());
 
     return yield* fn();
   });

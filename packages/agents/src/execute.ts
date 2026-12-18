@@ -89,6 +89,14 @@ function toError(err: unknown): Error {
 export interface PricedSpawn { suffixTokens: number[]; formattedPrompt: string; fmt: FormatConfig }
 
 /**
+ * What a spawn writes onto its parent: the text the parent's last turn ends with, when the spawn was given one, the
+ * separator that closes that turn, then the spawn's own prompt. A rebuild writes the same from what the trace kept.
+ */
+export function spawnSuffix(ctx: SessionContext, prompt: string, ending?: string): number[] {
+  return [...(ending ? ctx.tokenizeSync(ending, false) : []), ...ctx.getTurnSeparator(), ...ctx.tokenizeSync(prompt, false)];
+}
+
+/**
  * Price a spawn: format its chat, refuse a model without tool calling, and
  * tokenize the suffix. No branch, no decode — the request the orchestrator
  * posts carries this and nothing more, so admission can weigh it before any
@@ -115,7 +123,7 @@ export function* priceSpawn(task: AgentTaskSpec, ctx: SessionContext, enableThin
       && (fmt.format === CHAT_FORMAT_CONTENT_ONLY || fmt.format === CHAT_FORMAT_GENERIC)) {
     throw new Error('Model does not support tool calling. Please use a model with native tool support (e.g. Qwen3, Llama 3.x, Mistral).');
   }
-  const suffixTokens = [...ctx.getTurnSeparator(), ...ctx.tokenizeSync(fmt.prompt, false)];
+  const suffixTokens = spawnSuffix(ctx, fmt.prompt, task.ending);
   const src = sharedFmt ?? fmt;
   const fmtConfig: FormatConfig = {
     format: src.format, generationPrompt: src.generationPrompt,

@@ -48,6 +48,13 @@ export interface SpawnSpec {
    * sequences for as long as it lives and is seated only when two are vacant.
    */
   speculative?: boolean;
+  /**
+   * The text the parent's last turn ends with, written ahead of the separator that closes it, and so the last thing
+   * that turn says: an orchestrator that kept a turn it cut short closes it this way, and the conversation does not
+   * show the cut turn as a finished one. It is part of this spawn's suffix, so it reaches the parent only if this
+   * spawn's branch is kept, and it is recorded on this spawn's `spine:fastForward`. An extend writes no ending.
+   */
+  ending?: string;
 }
 
 /**
