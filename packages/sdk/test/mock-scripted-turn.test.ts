@@ -5,8 +5,8 @@
  * scripted, how many of its tokens have been written, whether anything else has been prefilled onto the branch
  * since, and whether the branch has the turn from the branch it was forked from. The mock carries it as it carries
  * the branch's contents, so a script follows the branch as a model's text follows its context: a fork starts with
- * its parent's turn, a fast-forward hands the child's to its parent, a commit is the turn's own writing, and a
- * prefill is not.
+ * its parent's turn when the parent holds it as its own, a fast-forward hands the child's to its parent as its own,
+ * a commit is the turn's own writing, and a prefill is not.
  */
 import { describe, it, expect } from 'vitest';
 import { MockSessionContext } from '../src/testing';
