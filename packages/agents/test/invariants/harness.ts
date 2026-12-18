@@ -335,15 +335,17 @@ export async function runPool(spec: PoolSpec): Promise<PoolRun> {
   let forkCount = 0;
 
   // A speculative agent samples on a fork of its branch, and that fork is replaced each time its work is kept. Such
-  // a fork is the same scripted model going on: it is made from the agent's own branch, as that branch's one live
-  // child, and the mock has handed it the turn. Any other fork, another agent's among them, is the next script.
+  // a fork is the same scripted model going on: it is made from the agent's own branch, the mock has handed it the
+  // turn, and no other live child of that branch carries it. Any other fork, another agent's among them, is the next
+  // script.
   const origFork = ctx._branchFork.bind(ctx);
   ctx._branchFork = (parentHandle: number): number => {
     const handle = origFork(parentHandle);
     ctx.noteGrammar({ kind: 'inherit', handle, from: parentHandle });
     const turn = ctx.scriptedTurn<Scripted>(handle);
+    const carried = (child: number): boolean => child !== handle && ctx.scriptedTurn<Scripted>(child)?.script === turn?.script;
     const goesOn = turn !== undefined && spec.scripts[turn.script.index]?.speculative === true
-      && turn.script.owner === parentHandle && ctx._branchChildren(parentHandle).length === 1;
+      && turn.script.owner === parentHandle && !ctx._branchChildren(parentHandle).some(carried);
     if (!goesOn) ctx.beginScriptedTurn<Scripted>(handle, { index: forkCount++, owner: handle, stops: 0, from: 0, last: null });
     return handle;
   };

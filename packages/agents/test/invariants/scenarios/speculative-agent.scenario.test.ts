@@ -260,6 +260,30 @@ describe('scenario: a speculative agent', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
+  it('goes on with its own script across a keep while another agent forks from its branch', async () => {
+    let agent: Agent | null = null;
+    let other: Agent | null = null;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, 2, END, 3, STOP], speculative: true }, { tokens: [9, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        while (!agent.waiting) yield* sleep(1);
+        // Another agent forks from its branch and stays: the fork made at the keep is still the agent's own.
+        other = yield* pool.spawn({ content: 'work from it', systemPrompt: SYSTEM, parent: agent.branch });
+        yield* pool.waitFor(other);
+        yield* pool.keep(agent);
+        yield* pool.waitFor(agent);
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(other!.rawOutput).toBe('t9');
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3`);
+  }, 4000);
+
   it('a waiting agent is not stepped, and the pool stays open for it', async () => {
     let agent: Agent | null = null;
     let tokensThen = -1;
