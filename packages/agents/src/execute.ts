@@ -29,7 +29,7 @@ import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
   type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, owedParents, alive, dependents, leases } from './state';
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -918,8 +918,10 @@ export class Executor {
   private fastForwardRefusal({ agent: a, into }: FastForwardRequest): FastForwardRefusal | null {
     const decided = this.decided(a);
     if (decided) return decided;
-    if (into === 'branch') return null;
-    if (dependents(a) > 0 || owedParents(this.d.pending.spawns).has(a.branch.handle)) return 'retained';
+    const owed = owedParents(this.d.pending.spawns);
+    // A keep takes the fork into the branch, so only what forks from the fork holds it; the spine takes both.
+    if (into === 'branch') return forkHeld(a, owed) ? 'retained' : null;
+    if (retained(a, owed)) return 'retained';
     if (a.forkHead !== this.d.spine.position) return 'spine_moved';
     return null;
   }
@@ -1085,12 +1087,15 @@ export class Executor {
   }
 }
 
+/** At teardown no spawn waits: what was never admitted has been given back first. */
+const NOTHING_OWED: ReadonlySet<number> = new Set();
+
 /** Teardown: free every agent branch that is still a leaf, children first. */
 export function pruneAll(agents: readonly Agent[], emit: Emitter): void {
   for (let i = agents.length - 1; i >= 0; i--) {
     const a = agents[i];
     a.harvestMetrics();
-    if (!a.branch.disposed && dependents(a) === 0) release(a, emit);
+    if (!a.branch.disposed && !retained(a, NOTHING_OWED)) release(a, emit);
     // Teardown may find an agent mid-flight (a partial close); the pool is
     // ending, so the status is forced rather than transitioned.
     if (a.branch.disposed && a.status !== 'disposed') a.dispose();

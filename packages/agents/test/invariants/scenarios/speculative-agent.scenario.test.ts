@@ -280,6 +280,7 @@ describe('scenario: a speculative agent', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(other!.rawOutput).toBe('t9');
     expect(agent!.rawOutput).toBe(`t1t2t${END}t3`);
   }, 4000);
@@ -349,6 +350,7 @@ describe('scenario: a speculative agent', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(mediaFailures(run.channelEvents)).toHaveLength(1);
     expect(agent!.failed).toBe('media_prefill_failed');
     // An ordinary agent poisoned this way is replaced; this one's failure stands.

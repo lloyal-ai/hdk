@@ -686,6 +686,7 @@ describe('scenario: the spine keeps an agent\'s branch', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(lookup.statusWhenHalted, 'the agent was over when its call was halted').toBe('disposed');
     expect(kept(run)).toHaveLength(1);
     expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');

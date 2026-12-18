@@ -379,7 +379,20 @@ export function owedParents(spawns: readonly SpawnRequest[]): Set<number> {
  * one holding the pin, so a queued child was neither seated nor refused.
  */
 export function reclaimable(a: Agent, owed: ReadonlySet<number>): boolean {
-  return prunable(a) && dependents(a) === 0 && !owed.has(a.branch.handle);
+  return prunable(a) && !retained(a, owed);
+}
+
+/** Whether other work holds an agent's branches, so neither can be freed nor its branch taken by the spine: a branch
+ *  forked from its branch besides its own fork, a spawn waiting to fork from its branch, or work its fork holds. */
+export function retained(a: Agent, owed: ReadonlySet<number>): boolean {
+  return dependents(a) > 0 || owed.has(a.branch.handle) || forkHeld(a, owed);
+}
+
+/** Whether other work holds a speculative agent's fork: a branch forked from it, or a spawn waiting to fork from it.
+ *  While it does, the fork can neither be freed nor take its branch's place. */
+export function forkHeld(a: Agent, owed: ReadonlySet<number>): boolean {
+  const fork = a.fork;
+  return fork !== null && !fork.disposed && (fork.children.length > 0 || owed.has(fork.handle));
 }
 
 /** Branches that still fork from the agent's branch and are not its own: a speculative agent's fork is the

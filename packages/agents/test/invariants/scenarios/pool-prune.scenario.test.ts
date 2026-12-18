@@ -12,15 +12,17 @@
  *   - nothing it wrote reaches the spine;
  *   - an agent whose call is in flight is over before the call is halted, and nothing comes of the call;
  *   - the cells it gave back are reported as reclamation is;
- *   - a branch other work forks from is pruned once that work has gone;
+ *   - a branch other work forks from is pruned once that work has gone, a speculative agent's fork among them;
+ *   - while other work forks from a speculative agent's fork, or waits to, a keep and the spine are refused by name;
  *   - a recovering agent writes its report first, and is pruned as its recovery ends;
  *   - an agent whose branch is already gone needs nothing more.
  */
 import { describe, it, expect } from 'vitest';
-import { sleep } from 'effection';
+import { sleep, spawn } from 'effection';
 import { callsOnce, HeldTool } from '../../helpers/lifecycle';
 import type { Tool } from '../../../src/Tool';
 import type { Agent } from '../../../src/Agent';
+import { FastForwardRefused } from '../../../src/spawns';
 import { runPool, STOP } from '../harness';
 import type { InstrumentedMockSessionContext } from '../harness';
 import { I1_nativeStoreSingleFiber, I29_recoveryDiagnostic, I42_noLeakedBranches, I47_nothingAfterItsBranchIsPruned, formatResult } from '../predicates';
@@ -56,6 +58,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     // Its branch and its fork, both given back as the prune returned.
     expect(goneAtReturn).toBe(true);
     expect(live.pruned).toBe(live.finished - 2);
@@ -93,6 +96,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(goneAtReturn).toBe(true);
     expect(live.pruned).toBe(live.waiting - 2);
     expect(final).toBe(agent);
@@ -125,6 +129,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(spine.after).toBe(spine.kept);
     expect(agent!.status).toBe('disposed');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
@@ -152,6 +157,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(lookup.statusWhenHalted, 'the agent was over when its call was halted').toBe('disposed');
     expect(goneAtReturn).toBe(true);
     expect(run.traceEvents.some((e) => e.type === 'tool:result' && (e as { agentId?: number }).agentId === agent!.id)).toBe(false);
@@ -177,6 +183,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     const ticks = run.channelEvents.filter((e) => e.type === 'agent:tick') as { cellsUsed: number }[];
     expect(ticks.map((t) => t.cellsUsed)).toContain(after);
   });
@@ -203,6 +210,7 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(whileChild, 'kept while the child forked from it').toBe(false);
     expect(afterChild, 'pruned once the child had gone').toBe(true);
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
@@ -231,9 +239,107 @@ describe('scenario: an orchestrator prunes an agent\'s work', () => {
     });
 
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
     expect(result).toBe('what it found');
     expect(agent!.branch.disposed).toBe(true);
     expect(formatResult('I29', I29_recoveryDiagnostic(run))).toBe('I29: ok');
     expect(formatResult('I47', I47_nothingAfterItsBranchIsPruned(run))).toBe('I47: ok');
+  });
+
+  it('a speculative agent with another agent forked from its working fork is pruned once that agent has gone', async () => {
+    let agent: Agent | null = null;
+    let held = false;
+    let freed = false;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, 2, END, 3, STOP], speculative: true }, { tokens: [9, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        while (!agent.waiting) yield* sleep(1);
+        // Work forked from what it has written so far, kept or not.
+        const child = yield* pool.spawn({ content: 'work from its stretch', systemPrompt: SYSTEM, parent: agent.working });
+        yield* pool.waitFor(child);
+        yield* pool.prune(agent);
+        held = !agent.branch.disposed && agent.fork !== null && !agent.fork.disposed;
+        yield* pool.prune(child);
+        freed = agent.branch.disposed;
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(held, 'its branch and fork kept while the child forked from the fork').toBe(true);
+    expect(freed, 'both pruned once the child had gone').toBe(true);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+    expect(formatResult('I47', I47_nothingAfterItsBranchIsPruned(run))).toBe('I47: ok');
+  });
+
+  it('while another agent forks from its working fork, a speculative agent\'s keep and the spine\'s are refused as retained', async () => {
+    let agent: Agent | null = null;
+    const refused: string[] = [];
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, 2, END, 3, STOP], speculative: true }, { tokens: [9, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        while (!agent.waiting) yield* sleep(1);
+        const child = yield* pool.spawn({ content: 'work from its stretch', systemPrompt: SYSTEM, parent: agent.working });
+        yield* pool.waitFor(child);
+        for (const keepIt of [() => pool.keep(agent!), () => pool.fastForwardSpine(agent!)]) {
+          try { yield* keepIt(); } catch (error) {
+            if (!(error instanceof FastForwardRefused)) throw error;
+            refused.push(error.reason);
+          }
+        }
+        // Once the child has gone, the stretch is kept and the agent goes on.
+        yield* pool.prune(child);
+        yield* pool.keep(agent);
+        yield* pool.waitFor(agent);
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(refused).toEqual(['retained', 'retained']);
+    expect(agent!.rawOutput).toBe(`t1t2t${END}t3`);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
+  it('a spawn waiting to fork from a speculative agent\'s working fork holds the fork until it has forked', async () => {
+    let agent: Agent | null = null;
+    let child: Agent | null = null;
+    let held = false;
+    let freed = false;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      // One agent alive at a time: the child waits for a seat until the agent is over.
+      capacity: 1,
+      scripts: [{ tokens: [1, 2, END, 3, STOP], speculative: true }, { tokens: [9, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn', systemPrompt: SYSTEM, speculative: true });
+        while (!agent.waiting) yield* sleep(1);
+        const seating = yield* spawn(() => pool.spawn({ content: 'work from its stretch', systemPrompt: SYSTEM, parent: agent!.working }));
+        yield* sleep(5);
+        yield* pool.prune(agent);
+        held = agent.fork !== null && !agent.fork.disposed;
+        child = yield* seating;
+        yield* pool.waitFor(child);
+        yield* pool.prune(child);
+        freed = agent.branch.disposed;
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(held, 'the fork was kept for the spawn waiting to fork from it').toBe(true);
+    expect(child!.rawOutput).toBe('t9');
+    expect(freed).toBe(true);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 });

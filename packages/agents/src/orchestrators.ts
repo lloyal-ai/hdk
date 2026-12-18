@@ -107,8 +107,8 @@ export interface PoolContext {
    * branch is fast-forwarded to its fork and it goes on working on a new one, so the two sequences it holds
    * stay two. An agent that was waiting at the end of a stretch is stepped again. Returns how far its branch
    * moved, in positions. Throws {@link FastForwardRefused}, with nothing changed, when the pool has pruned the
-   * agent's branch or is recovering the agent. The loop carries it out between decodes, and a paused pool
-   * carries the request until it resumes.
+   * agent's branch or is recovering the agent, or while other work forks from its fork or waits to (`retained`).
+   * The loop carries it out between decodes, and a paused pool carries the request until it resumes.
    */
   keep(agent: Agent): Operation<number>;
 
@@ -117,8 +117,8 @@ export interface PoolContext {
    * {@link fastForwardSpine}. A drop, a recovery and a return through the terminal tool ask for the prune
    * themselves; an agent that returned in prose is left to its orchestrator, to keep or to prune. An agent still
    * running ends where it stands, as a return of what its branch holds, and a tool call it was waiting on is
-   * halted. Its branch is pruned, a speculative agent's fork first, once no other work forks from it. An agent
-   * whose branch is gone, or owed a prune already, needs nothing more, and one the pool is recovering writes its
+   * halted. Its branch is pruned, a speculative agent's fork first, once no other work forks from either or waits
+   * to. An agent whose branch is gone, or owed a prune already, needs nothing more, and one the pool is recovering writes its
    * report and is pruned as its recovery ends. The loop carries it out between decodes, and a paused pool carries
    * the request until it resumes.
    */
