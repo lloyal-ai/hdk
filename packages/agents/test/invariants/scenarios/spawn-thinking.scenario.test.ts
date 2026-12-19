@@ -41,11 +41,12 @@ const readWith = (f: { generationPrompt: string; parser: unknown }): string => `
 /** Run `body` with the pool's contexts over a mock whose formats name themselves. `refuse` names a format its
  *  template cannot make; with `headerReasons`, its template writes the header differently for reasoning, as a
  *  template that announces a reasoning effort in its system block does. */
-async function withContexts<T>(body: () => Operation<T>, { refuse, headerReasons = false }: { refuse?: Made; headerReasons?: boolean } = {}): Promise<T> {
+async function withContexts<T>(body: () => Operation<T>, { refuse, headerReasons = false, made: log }: { refuse?: Made; headerReasons?: boolean; made?: Made[] } = {}): Promise<T> {
   const { ctx, store } = createMockSdk({ nCtx: 16384, cellsUsed: 0 });
   const format = ctx.formatChatSync.bind(ctx);
   ctx.formatChatSync = (msgs, opts) => {
     const made = nameOf(msgs, opts);
+    log?.push(made);
     if (made === refuse) throw new Error(`the template cannot make the ${made} format`);
     const base = format(msgs, opts);
     const prompt = headerReasons && made === 'header, reasoning' ? `${base.prompt}\nReasoning effort: high` : base.prompt;
@@ -66,6 +67,7 @@ async function withContexts<T>(body: () => Operation<T>, { refuse, headerReasons
 
 describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
   it('under a shared header that reasons, a turn that does not reads its reply with the header\'s format as it does not', async () => {
+    const made: Made[] = [];
     const seen = await withContexts(function* () {
       const agents: Agent[] = [];
       yield* withSpine({ systemPrompt: 'the shared role', tools: [new MockTool('shared_tool')], enableThinking: true }, function* (spine) {
@@ -79,7 +81,9 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
         });
       });
       return agents.map((a) => ({ reasons: a.fmt.enableThinking, readWith: readWith(a.fmt) }));
-    });
+    }, { made });
+    // Each turn's own prompt is written as it reasons, beside the format its replies are read with.
+    expect(made.filter((m) => m.startsWith('turn')), 'each turn\'s own prompt, in spawn order').toEqual(['turn, answering', 'turn, reasoning']);
     // Read with the shared header's format for its own setting: its generation prompt and its parser alike.
     expect(seen[0], 'the turn spawned not to reason').toEqual({ reasons: false, readWith: 'header, answering / header, answering' });
     expect(seen[1], 'the turn that took the pool\'s setting').toEqual({ reasons: true, readWith: 'header, reasoning / header, reasoning' });
