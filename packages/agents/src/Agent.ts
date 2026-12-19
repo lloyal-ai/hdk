@@ -58,7 +58,7 @@ export interface FormatConfig {
    * (tool_result, nudge, etc.) for this agent — otherwise the parser's
    * `generation_prompt` diverges from actual KV state and reasoning
    * content leaks into visible content.
-   * Captured once at agent setup from the pool's `enableThinking` option.
+   * Captured once at agent setup: its spawn's `enableThinking`, else the pool's.
    */
   enableThinking: boolean;
   /** The template's reasoning closes — Qwen `</think>`, Magistral `[/THINK]`; empty when it does not think.

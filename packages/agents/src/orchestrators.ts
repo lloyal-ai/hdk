@@ -55,6 +55,12 @@ export interface SpawnSpec {
    * spawn's branch is kept, and it is recorded on this spawn's `spine:fastForward`. An extend writes no ending.
    */
   ending?: string;
+  /**
+   * Whether this agent reasons before it answers; unset, it does as the pool does. One pool can hold agents that
+   * answer at once beside agents that reason: a conversation's turns, say, and the work they hand on. Its reply is
+   * read as it was written: under a shared header, with the header's format for an agent that reasons, or does not.
+   */
+  enableThinking?: boolean;
 }
 
 /**

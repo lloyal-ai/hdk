@@ -139,7 +139,17 @@ export const TraceParent = createContext<TraceId | null>('lloyal.traceParent', n
 export const CallingAgent = createContext<Agent>('lloyal.callingAgent');
 
 /**
- * Effection context holding the spine's pre-computed {@link FormatConfig}
+ * The shared header's format, as an agent that reasons, or does not, reads it: the {@link FormatConfig} its
+ * replies are parsed with. The header is decoded once, as the spine reasons; an agent whose own setting differs
+ * reads with the same header formatted for its setting, since the generation prompt and the parser say whether a
+ * reply opens inside a reasoning block.
+ *
+ * @category Agents
+ */
+export type SharedFormat = (enableThinking: boolean) => FormatConfig;
+
+/**
+ * Effection context holding the spine's {@link SharedFormat}
  * when shared system+tools mode is active.
  *
  * Set by {@link withSpine} when its `systemPrompt` option is provided.
@@ -156,7 +166,7 @@ export const CallingAgent = createContext<Agent>('lloyal.callingAgent');
  *
  * @category Agents
  */
-export const SpineFmt = createContext<FormatConfig | null>('lloyal.spineFmt', null);
+export const SpineFmt = createContext<SharedFormat | null>('lloyal.spineFmt', null);
 
 /**
  * Effection context holding the session's {@link GrantStore}.

@@ -104,9 +104,10 @@ export function spawnSuffix(ctx: SessionContext, prompt: string, ending?: string
  */
 export function* priceSpawn(task: AgentTaskSpec, ctx: SessionContext, enableThinking: boolean): Operation<PricedSpawn> {
   // Shared mode: the spine already carries the [system + tools] header; the
-  // agent inherits parser/grammar/format/triggers and contributes a user turn.
+  // agent inherits parser/grammar/format/triggers, as one that reasons as it
+  // does reads them, and contributes a user turn.
   let sharedFmt: FormatConfig | null = null;
-  try { sharedFmt = (yield* SpineFmt.get()) ?? null; } catch { /* not in shared mode */ }
+  try { sharedFmt = (yield* SpineFmt.get())?.(enableThinking) ?? null; } catch { /* not in shared mode */ }
 
   // An empty system prompt is NO system message: in shared mode the spine carries the header; outside
   // it, a turn on a fork of the trunk (a passthrough answer) reads as the trunk's own next turn would.

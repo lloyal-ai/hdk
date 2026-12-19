@@ -50,7 +50,7 @@ describe('an agent inherits the reasoning tag its template declares', () => {
 
     const priced = await run(function* () {
       // What a system-only spine format yields under that template.
-      yield* SpineFmt.set(fmtWith({ thinkingEndTags: [], generationPrompt: '<|im_start|>assistant\n<think>\n' }));
+      yield* SpineFmt.set(() => fmtWith({ thinkingEndTags: [], generationPrompt: '<|im_start|>assistant\n<think>\n' }));
       return yield* priceSpawn(TASK, ctx as unknown as Parameters<typeof priceSpawn>[1], true);
     });
 

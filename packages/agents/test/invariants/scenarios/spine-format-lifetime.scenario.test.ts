@@ -81,7 +81,7 @@ describe('scenario: a shared spine\'s format lives as long as its body', () => {
     const { value } = await withContexts(function* () {
       return yield* withSpine({ ...SHARED, systemPrompt: 'outer' }, function* () {
         yield* withSpine({ ...SHARED, systemPrompt: 'inner' }, function* () {});
-        return (yield* SpineFmt.get())?.grammar ?? null;
+        return (yield* SpineFmt.get())?.(true).grammar ?? null;
       });
     });
     expect(value).toBe('grammar of outer');

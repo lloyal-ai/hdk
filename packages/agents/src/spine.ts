@@ -2,8 +2,9 @@
 import type { Operation } from "effection";
 import { prefillBranch, prefillBranchMultimodal } from "./execute";
 import { Branch, mediaContent } from "@lloyal-labs/sdk";
-import type { SessionContext } from "@lloyal-labs/sdk";
+import type { FormattedChatResult, SessionContext } from "@lloyal-labs/sdk";
 import { Ctx, Trace, TraceParent, SpineFmt, Attachments, Ingress } from "./context";
+import type { SharedFormat } from "./context";
 import type { Attachment } from "@lloyal-labs/media";
 import { prepareBatch } from "./prepare-content";
 import { useTraceScope } from "./trace-scope";
@@ -188,10 +189,10 @@ export function* withSpine<T>(
     // Shared role+tools mode: format the chat header once and prefill onto
     // the spine. Agents forking from this spine inherit system+tools tokens
     // via metadata-only prefix-share (no per-spawn re-prefill). The resulting
-    // FormatConfig is SpineFmt's value while the body runs, so setupAgent can
+    // format is SpineFmt's value while the body runs, so setupAgent can
     // detect shared mode and copy parser/grammar/format/triggers without
     // re-emitting the tool schemas in each agent's suffix.
-    let spineFmt: FormatConfig | null = null;
+    let spineFmt: SharedFormat | null = null;
     if (opts.systemPrompt !== undefined) {
       const enableThinking = opts.enableThinking ?? true;
 
@@ -297,15 +298,25 @@ export function* withSpine<T>(
           ...(attached ? { attachments: attached } : {}),
         });
       }
-      spineFmt = {
-        format: formatted.format,
-        generationPrompt: formatted.generationPrompt,
-        parser: formatted.parser,
-        grammar: formatted.grammar,
-        grammarLazy: formatted.grammarLazy,
-        grammarTriggers: formatted.grammarTriggers,
-        enableThinking,
-        thinkingEndTags: formatted.thinkingEndTags,
+      const configOf = (f: FormattedChatResult, thinking: boolean): FormatConfig => ({
+        format: f.format,
+        generationPrompt: f.generationPrompt,
+        parser: f.parser,
+        grammar: f.grammar,
+        grammarLazy: f.grammarLazy,
+        grammarTriggers: f.grammarTriggers,
+        enableThinking: thinking,
+        thinkingEndTags: f.thinkingEndTags,
+      });
+      // The header decoded is the one formatted above. An agent that reasons otherwise reads its replies with the
+      // same header formatted for its setting, made once, when the first such agent asks.
+      const formats = new Map<boolean, FormatConfig>([[enableThinking, configOf(formatted, enableThinking)]]);
+      spineFmt = (thinking) => {
+        const known = formats.get(thinking);
+        if (known) return known;
+        const made = configOf(ctx.formatChatSync(messages, { ...fmtOpts, enableThinking: thinking }), thinking);
+        formats.set(thinking, made);
+        return made;
       };
     }
     // The format is this spine's agents', for the body's lifetime: `with` restores what the caller had when the
