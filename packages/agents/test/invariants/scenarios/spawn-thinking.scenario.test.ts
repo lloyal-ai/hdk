@@ -40,7 +40,8 @@ const readWith = (f: { generationPrompt: string; parser: unknown }): string => `
 
 /** Run `body` with the pool's contexts over a mock whose formats name themselves. `refuse` names a format its
  *  template cannot make; with `headerReasons`, its template writes the header differently for reasoning, as a
- *  template that announces a reasoning effort in its system block does. */
+ *  template that announces a reasoning effort in its system block does; `made`, when given, collects the name of
+ *  every format it is asked for, in order. */
 async function withContexts<T>(body: () => Operation<T>, { refuse, headerReasons = false, made: log }: { refuse?: Made; headerReasons?: boolean; made?: Made[] } = {}): Promise<T> {
   const { ctx, store } = createMockSdk({ nCtx: 16384, cellsUsed: 0 });
   const format = ctx.formatChatSync.bind(ctx);
