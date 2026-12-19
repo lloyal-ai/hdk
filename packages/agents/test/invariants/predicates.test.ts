@@ -11,7 +11,7 @@ import { describe, it, expect } from 'vitest';
 import { Agent } from '../../src/Agent';
 import type { FormatConfig, ToolHistoryEntry } from '../../src/Agent';
 import type { PoolRun } from './harness';
-import { I43_attendedIsAdmitted } from './predicates';
+import { I43_attendedIsAdmitted, I47_nothingAfterItsBranchIsPruned } from './predicates';
 
 const entry = (name: string, args: object, outcome: 'toolResult' | 'nudge' | 'recovery' = 'toolResult'): ToolHistoryEntry =>
   ({ name, args: JSON.stringify(args), resultCells: 0, contextAfterPercent: 100, timestamp: 0, outcome });
@@ -99,5 +99,31 @@ describe('I43 attended-is-admitted', () => {
   it('CATCHES an admission with no dispatch behind it', () => {
     const a = agentAt(1, [entry('t', {})]);
     expect(I43_attendedIsAdmitted(runOf([a], [settled({ agentId: 1, callId: 'c1', kind: 'toolResult' })])).ok).toBe(false);
+  });
+});
+
+describe('I47 nothing-after-its-branch-is-pruned', () => {
+  // The prune of an agent's own branch names the branch, whose handle is the agent's id; a fork's names its agent.
+  const prunedBranch = (handle: number) => ({ type: 'branch:prune', branchHandle: handle, position: 10 });
+  const prunedFork = (agentId: number, fork: number) => ({ type: 'branch:prune', agentId, branchHandle: fork, position: 12 });
+  const prefill = (agentId: number) => ({ type: 'branch:prefill', agentId, branchHandle: agentId, role: 'toolResult' });
+  const trace = (events: object[]): PoolRun => ({ traceEvents: events } as unknown as PoolRun);
+
+  it('holds when nothing is done for an agent once its branch is pruned, and for others it goes on', () => {
+    expect(I47_nothingAfterItsBranchIsPruned(trace([
+      prefill(3), prunedFork(3, 4), prunedBranch(3), dispatch(5, 'c1', 'search'), prefill(5),
+    ])).ok).toBe(true);
+  });
+
+  it('fails when the pool prefills, dispatches or begins a turn for an agent after its branch was pruned', () => {
+    for (const later of [prefill(3), dispatch(3, 'c1', 'search'), { type: 'agent:turn', agentId: 3 }]) {
+      const result = I47_nothingAfterItsBranchIsPruned(trace([prunedBranch(3), later]));
+      expect(result.ok, (later as { type: string }).type).toBe(false);
+      expect(result.violations[0]?.invariant).toBe('I47');
+    }
+  });
+
+  it('reads a fork\'s prune as the fork\'s, not the agent\'s: an agent goes on once a fork of its own is pruned', () => {
+    expect(I47_nothingAfterItsBranchIsPruned(trace([prunedFork(3, 4), prefill(3)])).ok).toBe(true);
   });
 });

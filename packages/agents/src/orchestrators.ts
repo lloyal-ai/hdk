@@ -90,15 +90,17 @@ export interface PoolContext {
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so
-   * what the branch holds is what every later agent forks from, with nothing decoded again. It is the other
-   * fate of an agent's work, beside the prune a return or a drop asks for: fork, work on the fork, then
-   * fast-forward to it or prune it. The loop carries it out between decodes.
+   * what the branch holds is what every later agent forks from, with nothing decoded again. It is one fate of an
+   * agent's work, and {@link prune} is the other: fork, work on the fork, then fast-forward to it or prune it.
+   * The loop carries it out between decodes.
    *
    * An agent still running ends where it stands, as a return of what its turn had written, and a tool call it
    * was waiting on is halted. The agent must have been forked from the spine. Returns how far the spine moved,
    * in positions. Throws {@link FastForwardRefused}, with nothing changed, when the branch is gone or owed a
    * prune, when other work still forks from it, or when the spine has decoded since the agent forked, so one
-   * branch can be kept for each place the spine has stood. A paused pool carries the request until it resumes.
+   * branch can be kept for each place the spine has stood. An agent whose branch holds nothing past where it forked
+   * (a speculative agent never kept) has nothing to give: the spine is left as it was, the agent is pruned, and the
+   * call answers 0. A paused pool carries the request until it resumes.
    */
   fastForwardSpine(agent: Agent): Operation<number>;
 
@@ -107,10 +109,22 @@ export interface PoolContext {
    * branch is fast-forwarded to its fork and it goes on working on a new one, so the two sequences it holds
    * stay two. An agent that was waiting at the end of a stretch is stepped again. Returns how far its branch
    * moved, in positions. Throws {@link FastForwardRefused}, with nothing changed, when the pool has pruned the
-   * agent's branch or is recovering the agent. The loop carries it out between decodes, and a paused pool
-   * carries the request until it resumes.
+   * agent's branch or is recovering the agent, or while other work forks from its fork or waits to (`retained`).
+   * The loop carries it out between decodes, and a paused pool carries the request until it resumes.
    */
   keep(agent: Agent): Operation<number>;
+
+  /**
+   * Prune an agent's work: the agent is over and nothing it wrote is kept, the other fate of work on a fork beside
+   * {@link fastForwardSpine}. A drop, a recovery and a return through the terminal tool ask for the prune
+   * themselves; an agent that returned in prose is left to its orchestrator, to keep or to prune. An agent still
+   * running ends where it stands, as a return of what its branch holds, and a tool call it was waiting on is
+   * halted. Its branch is pruned, a speculative agent's fork first, once no other work forks from either or waits
+   * to. An agent whose branch is gone, or owed a prune already, needs nothing more, and one the pool is recovering writes its
+   * report and is pruned as its recovery ends. The loop carries it out between decodes, and a paused pool carries
+   * the request until it resumes.
+   */
+  prune(agent: Agent): Operation<void>;
 
   /** Whether another spawn with this suffix size would fit under current pressure. */
   canFit(estimatedSuffixTokens: number): boolean;

@@ -79,7 +79,8 @@ Implemented as predicates in `predicates.ts`, each wired into at least one test:
 - I43 (attended-is-admitted) — `scenarios/nudge-not-counted-as-received.scenario.test.ts`, `predicates.test.ts`
 - I44 (sample-first-follows-identification) — `scenarios/grammar-order.scenario.test.ts`
 - I45 (parse-hands-back-a-minted-key) — `scenarios/grammar-order.scenario.test.ts`, `scenarios/parser-key.scenario.test.ts`
-- I46 (nothing-after-the-spine-kept-it) — `scenarios/spine-fast-forward.scenario.test.ts`
+- I46 (nothing-after-the-spine-kept-it) — `scenarios/spine-fast-forward.scenario.test.ts`, `fates.prop.test.ts`
+- I47 (nothing-after-its-branch-is-pruned) — `scenarios/pool-prune.scenario.test.ts`, `fates.prop.test.ts`, `predicates.test.ts`
 
 The stall-break reason distinction (once "I25") is asserted directly by
 `scenarios/pressure-exit-via-stall-break.scenario.test.ts` and

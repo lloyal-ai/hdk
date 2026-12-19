@@ -96,6 +96,8 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
       return 0;
     },
 
+    *prune(_agent: Agent): Operation<void> {},
+
     canFit(_estimatedSuffixTokens: number): boolean {
       return true;
     },

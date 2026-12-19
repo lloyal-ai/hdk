@@ -28,8 +28,8 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal,
-  classifyRc, prunable, reclaimable, owedParents, alive, dependents, leases } from './state';
+  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -904,34 +904,49 @@ export class Executor {
     d.pending.items.push(item);
   }
 
-  // ── The spine keeps a branch ─────────────────────────────────
+  // ── What an orchestrator decides for work on a fork ──────────
+
+  /** Whether an agent's fate is decided already, so no orchestrator's decision can be carried out for it: its branch
+   *  is gone or owed a prune, or the pool is recovering it, which ends in a prune once its report is written. */
+  private decided(a: Agent): DecidedFate | null {
+    if (a.branch.disposed || a.pruneRequested) return 'pruned';
+    if (a.extracting) return 'recovering';
+    return null;
+  }
 
   /** Why the fast-forward asked for may not be carried out as things stand, or null. */
   private fastForwardRefusal({ agent: a, into }: FastForwardRequest): FastForwardRefusal | null {
-    if (a.branch.disposed || a.pruneRequested) return 'pruned';
-    if (a.extracting) return 'recovering';
-    if (into === 'branch') return null;
-    if (dependents(a) > 0 || owedParents(this.d.pending.spawns).has(a.branch.handle)) return 'retained';
+    const decided = this.decided(a);
+    if (decided) return decided;
+    const owed = owedParents(this.d.pending.spawns);
+    // A keep takes the fork into the branch, so only what forks from the fork holds it; the spine takes both.
+    if (into === 'branch') return forkHeld(a, owed) ? 'retained' : null;
+    if (retained(a, owed)) return 'retained';
     if (a.forkHead !== this.d.spine.position) return 'spine_moved';
     return null;
   }
 
 
+  /** Carry out what an orchestrator decided for an agent's work: keep it, or prune it. Both are carried out where the
+   *  prune pass runs, at observe, where no decode is in flight. */
+  *decide(req: FateRequest): Operation<void> {
+    if (req.discarded) return;
+    yield* (req.fate === 'keep' ? this.fastForward(req) : this.prune(req));
+  }
+
   /**
    * Carry out a fast-forward an orchestrator asked for: `keep` (a speculative agent's branch takes its fork) or
    * `fastForwardSpine` (the spine takes an agent's branch, and the agent is over).
    *
-   * The other fate of work on a fork, beside the prune pass, and run where that pass runs: at observe, where no
-   * decode is in flight, which the kernel requires of a fast-forward and only this fiber knows. From the check
-   * to its end it is one synchronous step, so a refusal changes nothing and nothing can come between. No cells
-   * move and nothing is decoded: the cells were counted as the agent wrote them.
+   * Run at observe, where no decode is in flight, which the kernel requires of a fast-forward and only this fiber
+   * knows. From the check to its end it is one synchronous step, so a refusal changes nothing and nothing can come
+   * between. No cells move and nothing is decoded: the cells were counted as the agent wrote them.
    *
    * Past the checks here the kernel refuses only a branch that something outside the loop has touched since
    * the fork was made, which is the run's failure, as any throw that is not a named refusal is for a spawn or
    * a spine extension.
    */
-  *fastForward(req: FastForwardRequest): Operation<void> {
-    if (req.discarded) return;
+  private *fastForward(req: FastForwardRequest): Operation<void> {
     const refusal = this.fastForwardRefusal(req);
     if (refusal) {
       this.d.emit.trace({ kind: 'fastForwardRefused', agent: req.agent, reason: refusal });
@@ -971,11 +986,18 @@ export class Executor {
    * The spine takes an agent's branch, and the agent is over. A speculative agent's unkept fork is freed first,
    * as `release` frees it, since the spine takes what the branch holds. An agent still running ends as a return
    * of what its turn had written there, and its fan-out tool is halted; one that had returned is only disposed.
-   * The asker hears how far the spine moved.
+   * The asker hears how far the spine moved. A branch that holds nothing past where it forked (a speculative agent
+   * never kept) has nothing to give: the spine is left as it was, so what forked from it where it stands can still
+   * be kept, and the agent is pruned.
    */
   private *fastForwardSpine(req: FastForwardRequest): Operation<void> {
     const d = this.d;
     const a = req.agent;
+    if (a.uniqueCells === 0) {
+      yield* this.pruneAgent(a);
+      req.resolve(0);
+      return;
+    }
     const positionBefore = d.spine.position;
     const { records, said } = a.held();
     const running = alive(a);
@@ -988,15 +1010,51 @@ export class Executor {
       throw err;
     }
     const positions = d.spine.position - positionBefore;
-    const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
-    a.transition('disposed');
-    d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
-    yield* this.halt(a);
-    if (returned) yield* d.emit.emit(returned);
+    yield* this.endWhereItStands(a, said, running, function* () {
+      a.transition('disposed');
+      d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
+    });
     req.resolve(positions);
   }
 
+  /** An agent whose work its orchestrator kept or pruned ends where it stands. One still running ends as a return of
+   *  `said`, what its branch held before that branch was given its fate; `record` then records the fate, so the
+   *  agent is over from there; and only then is a tool call it was waiting on halted, and its return said. */
+  private *endWhereItStands(a: Agent, said: string, running: boolean, record: () => Operation<void>): Operation<void> {
+    const returned = running ? endInProse(a, captured(said, 'frame', a.fmt.thinkingEndTags)) : null;
+    yield* record();
+    yield* this.halt(a);
+    if (returned) yield* this.d.emit.emit(returned);
+  }
+
+  /**
+   * Prune an agent's work, as its orchestrator decided: the agent is over and nothing it wrote is kept. It ends
+   * where it stands, its branch owed a prune, which is reclaimed at once, a speculative agent's fork first, or once
+   * the work that forks from it has gone. An agent whose fate is decided already needs nothing more: one being
+   * recovered writes its report, and is pruned as its recovery ends.
+   */
+  private *prune(req: PruneRequest): Operation<void> {
+    yield* this.pruneAgent(req.agent);
+    req.resolve();
+  }
+
+  /** The agent ends where it stands, its branches owed a prune, reclaimed at once or once nothing holds them. */
+  private *pruneAgent(a: Agent): Operation<void> {
+    if (this.decided(a)) return;
+    const reclaim = (): Operation<void> => this.reclaim();
+    yield* this.endWhereItStands(a, a.held().said, alive(a), function* () {
+      a.pruneRequested = true;
+      yield* reclaim();
+    });
+  }
+
   // ── Reclamation ──────────────────────────────────────────────
+
+  /** Reclaim every branch owed a prune that can be (`prunePass`), and say how the context stands when anything was
+   *  given back. */
+  *reclaim(): Operation<void> {
+    if (this.prunePass() > 0) yield* this.d.emit.emit({ kind: 'kvTick', pressure: new ContextPressure(this.d.ctx, this.d.pressureOpts) });
+  }
 
   /** Prune every branch that is owed a prune and is a childless leaf, until
    *  nothing reclaimable is left. Returns how many were freed.
@@ -1010,7 +1068,7 @@ export class Executor {
    *  no reclaimable leaf survives an observe. Registration order would reach
    *  the same fixpoint walked in reverse; the loop states the invariant
    *  instead of relying on the order. */
-  prunePass(): number {
+  private prunePass(): number {
     let total = 0;
     // A request that has not forked yet holds nothing native — that is what lets admission weigh
     // it before any lease is taken — so nothing else tells this pass that a branch is still owed
@@ -1039,12 +1097,15 @@ export class Executor {
   }
 }
 
+/** At teardown no spawn waits: what was never admitted has been given back first. */
+const NOTHING_OWED: ReadonlySet<number> = new Set();
+
 /** Teardown: free every agent branch that is still a leaf, children first. */
 export function pruneAll(agents: readonly Agent[], emit: Emitter): void {
   for (let i = agents.length - 1; i >= 0; i--) {
     const a = agents[i];
     a.harvestMetrics();
-    if (!a.branch.disposed && dependents(a) === 0) release(a, emit);
+    if (!a.branch.disposed && !retained(a, NOTHING_OWED)) release(a, emit);
     // Teardown may find an agent mid-flight (a partial close); the pool is
     // ending, so the status is forced rather than transitioned.
     if (a.branch.disposed && a.status !== 'disposed') a.dispose();

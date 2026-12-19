@@ -25,7 +25,7 @@ import { call, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
 import { Tool } from '../../../src/Tool';
 import type { JsonSchema } from '../../../src/types';
-import { callsOnce } from '../../helpers/lifecycle';
+import { callsOnce, HeldTool } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { TraceEvent } from '../../../src/trace-types';
 import { FastForwardRefused } from '../../../src/spawns';
@@ -666,4 +666,58 @@ describe('scenario: the spine keeps an agent\'s branch', () => {
     expect(formatResult('I32', I32_pauseHoldsNative(run))).toBe('I32: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   }, 4000);
+
+  it('an agent whose call is in flight is over, and the spine\'s move recorded, before its call is halted', async () => {
+    const lookup = new HeldTool();
+    let agent: Agent | null = null;
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, STOP], toolCall: { name: 'lookup', arguments: '{}' } }],
+      tools: new Map<string, Tool>([['lookup', lookup]]),
+      policy,
+      orchestrate: function* (pool) {
+        agent = yield* pool.spawn({ content: 'a turn that calls', systemPrompt: SYSTEM });
+        while (agent.status !== 'awaiting_tool') yield* sleep(1);
+        yield* pool.fastForwardSpine(agent);
+        lookup.release();
+        yield* sleep(5);
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(lookup.statusWhenHalted, 'the agent was over when its call was halted').toBe('disposed');
+    expect(kept(run)).toHaveLength(1);
+    expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
+  });
+
+  it('a speculative agent never kept gives the spine nothing: the spine is left as it was, so a sibling forked beside it is still kept', async () => {
+    let cut: Agent | null = null;
+    const moved: number[] = [];
+    const run = await runPool({
+      nCtx: 4096,
+      cellsUsed: 0,
+      scripts: [{ tokens: [1, 2, STOP], speculative: true }, { tokens: [3, STOP] }],
+      policy,
+      orchestrate: function* (pool) {
+        cut = yield* pool.spawn({ content: 'a turn never kept', systemPrompt: SYSTEM, speculative: true });
+        const sibling = yield* pool.spawn({ content: 'a turn beside it', systemPrompt: SYSTEM });
+        yield* pool.waitFor(cut);
+        yield* pool.waitFor(sibling);
+        moved.push(yield* pool.fastForwardSpine(cut));
+        moved.push(yield* pool.fastForwardSpine(sibling));
+      },
+    });
+
+    expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
+    expect(run.result.failure, `the pool failed: ${run.result.failure?.message}`).toBeNull();
+    expect(moved[0], 'nothing reached the spine').toBe(0);
+    expect(moved[1]).toBeGreaterThan(0);
+    expect(cut!.branch.disposed, 'the agent with nothing to give was pruned').toBe(true);
+    // Only the sibling's turn is on the spine's record: a rebuild replays nothing of the other.
+    expect(kept(run).map((k) => k.agentId)).toEqual([run.result.agents[1]!.agentId]);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+    expect(formatResult('I46', I46_nothingAfterTheSpineKeptIt(run))).toBe('I46: ok');
+  });
 });

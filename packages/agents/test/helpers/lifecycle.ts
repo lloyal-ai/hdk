@@ -5,9 +5,11 @@
  * read. Shared by the B0 baseline, the contract scenarios and the pool-level
  * authorization tests, so the three speak one vocabulary.
  */
+import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { ChatFormat, ParseChatOutputOptions, ParseChatOutputResult } from '@lloyal-labs/sdk';
 import { Tool, ToolRetryError } from '../../src/Tool';
+import { CallingAgent } from '../../src/context';
 import type { ToolGuard, ToolLifecycleHooks } from '../../src/Tool';
 import type { AgentPolicy, ProduceAction } from '../../src/AgentPolicy';
 import type { AgentEvent, JsonSchema } from '../../src/types';
@@ -37,6 +39,34 @@ export class OpenTool extends Tool<Record<string, unknown>> {
   *execute(args: Record<string, unknown>): Operation<unknown> {
     this.calls.push(args);
     return this.result;
+  }
+}
+
+/** A call held in flight, off the loop as a search is, until the scenario lets it go. Halted instead, it notes how
+ *  its agent stood at that moment. */
+export class HeldTool extends Tool<Record<string, unknown>> {
+  readonly name: string;
+  readonly description = 'answers once it is let go';
+  readonly parameters: JsonSchema = { type: 'object', properties: {} };
+  readonly fanout = true;
+  /** Its agent's status when the call was halted; null while it runs, or once it has answered. */
+  statusWhenHalted: string | null = null;
+  private readonly released = withResolvers<void>();
+  constructor(name = 'lookup') {
+    super();
+    this.name = name;
+  }
+  release(): void { this.released.resolve(); }
+  *execute(): Operation<unknown> {
+    const agent = yield* CallingAgent.expect();
+    let answered = false;
+    try {
+      yield* this.released.operation;
+      answered = true;
+      return { found: true };
+    } finally {
+      if (!answered) this.statusWhenHalted = agent.status;
+    }
   }
 }
 
