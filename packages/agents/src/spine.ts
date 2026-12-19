@@ -2,7 +2,7 @@
 import type { Operation } from "effection";
 import { prefillBranch, prefillBranchMultimodal } from "./execute";
 import { Branch, mediaContent } from "@lloyal-labs/sdk";
-import type { FormattedChatResult, SessionContext } from "@lloyal-labs/sdk";
+import type { SessionContext } from "@lloyal-labs/sdk";
 import { Ctx, Trace, TraceParent, SpineFmt, Attachments, Ingress } from "./context";
 import type { SharedFormat } from "./context";
 import type { Attachment } from "@lloyal-labs/media";
@@ -11,6 +11,7 @@ import { useTraceScope } from "./trace-scope";
 import { createToolkit } from "./toolkit";
 import type { Tool } from "./Tool";
 import type { SamplingParams } from "./types";
+import { formatConfigOf } from "./Agent";
 import type { FormatConfig } from "./Agent";
 
 /**
@@ -39,10 +40,11 @@ export interface SpineOptions {
    * tool schemas appear ONCE in physical KV regardless of how many agents
    * the pool spawns.
    *
-   * The resulting `FormatConfig` (parser/grammar/format/triggers) is the
-   * {@link SpineFmt} context's value while the body runs, so `setupAgent` can
-   * detect shared mode, skip its own system+tools formatting, and inherit the
-   * dispatch-side fmt from the spine. It reverts when the body ends.
+   * The resulting format (parser/grammar/format/triggers), for an agent that
+   * reasons or does not, is the {@link SpineFmt} context's value while the
+   * body runs, so `setupAgent` can detect shared mode, skip its own
+   * system+tools formatting, and inherit the dispatch-side fmt from the
+   * spine. It reverts when the body ends.
    *
    * Use this for orchestrators where every agent shares the same role —
    * a chain of same-role steps, a same-role fan-out. Mixed-role pools
@@ -66,15 +68,12 @@ export interface SpineOptions {
    */
   tools?: Tool[];
   /**
-   * Whether to enable thinking-mode tokens (e.g. `<think>` blocks) when
-   * formatting the spine's chat-format header. Threaded through to the
-   * chat-format call AND stored on the `SpineFmt` FormatConfig so
-   * `setupAgent`'s shared-mode shortcut copies a parser/grammar/triggers
-   * configuration consistent with the per-agent suffix formatting.
-   *
-   * Should match the `enableThinking` value the caller passes to the agent
-   * pool — divergent values produce inconsistent grammar between the
-   * prefilled spine and per-agent suffixes.
+   * Whether the spine's header is formatted for agents that reason (e.g.
+   * `<think>` blocks): the header decoded. Its agents reason as the pool
+   * says, or as their spawn says; one whose setting differs from the
+   * header's reads its replies with the header formatted for its own
+   * (`SpineFmt`). Pass the pool's setting, so most agents read with the
+   * header decoded.
    *
    * @default true
    */
@@ -298,23 +297,13 @@ export function* withSpine<T>(
           ...(attached ? { attachments: attached } : {}),
         });
       }
-      const configOf = (f: FormattedChatResult, thinking: boolean): FormatConfig => ({
-        format: f.format,
-        generationPrompt: f.generationPrompt,
-        parser: f.parser,
-        grammar: f.grammar,
-        grammarLazy: f.grammarLazy,
-        grammarTriggers: f.grammarTriggers,
-        enableThinking: thinking,
-        thinkingEndTags: f.thinkingEndTags,
-      });
       // The header decoded is the one formatted above. An agent that reasons otherwise reads its replies with the
       // same header formatted for its setting, made once, when the first such agent asks.
-      const formats = new Map<boolean, FormatConfig>([[enableThinking, configOf(formatted, enableThinking)]]);
+      const formats = new Map<boolean, FormatConfig>([[enableThinking, formatConfigOf(formatted, enableThinking)]]);
       spineFmt = (thinking) => {
         const known = formats.get(thinking);
         if (known) return known;
-        const made = configOf(ctx.formatChatSync(messages, { ...fmtOpts, enableThinking: thinking }), thinking);
+        const made = formatConfigOf(ctx.formatChatSync(messages, { ...fmtOpts, enableThinking: thinking }), thinking);
         formats.set(thinking, made);
         return made;
       };

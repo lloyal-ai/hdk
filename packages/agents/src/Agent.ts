@@ -1,5 +1,5 @@
 import type { Branch, SessionContext, ParseChatOutputResult } from '@lloyal-labs/sdk';
-import type { GrammarTrigger, ChatParser } from '@lloyal-labs/sdk';
+import type { GrammarTrigger, ChatParser, FormattedChatResult } from '@lloyal-labs/sdk';
 import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { TraceToken, AgentExitReason, AgentTaskSpec } from './types';
@@ -64,6 +64,19 @@ export interface FormatConfig {
   /** The template's reasoning closes — Qwen `</think>`, Magistral `[/THINK]`; empty when it does not think.
    *  Read when repairing a capture of our own, so no marker literal lives in this package. */
   thinkingEndTags: string[];
+}
+
+/** What an agent keeps of a chat format: the fields its replies are read and constrained with, and whether it
+ *  reasons. The one place a format becomes an agent's. */
+export function formatConfigOf(
+  f: Pick<FormattedChatResult, 'format' | 'generationPrompt' | 'parser' | 'grammar' | 'grammarLazy' | 'grammarTriggers' | 'thinkingEndTags'>,
+  enableThinking: boolean,
+): FormatConfig {
+  return {
+    format: f.format, generationPrompt: f.generationPrompt, parser: f.parser,
+    grammar: f.grammar, grammarLazy: f.grammarLazy, grammarTriggers: f.grammarTriggers,
+    enableThinking, thinkingEndTags: f.thinkingEndTags,
+  };
 }
 
 // ── Tool history ────────────────────────────────────────────

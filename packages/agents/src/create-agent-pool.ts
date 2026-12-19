@@ -175,10 +175,9 @@ export function* agentPool(opts: CreateAgentPoolOpts): Operation<AgentPoolResult
       // below regardless. Use the toolkit's merged set so the terminal's
       // schema rides the spine prefill alongside the capability tools.
       tools: sharedMode ? toolkit.tools : undefined,
-      // Thread enableThinking so the spine header chat-format and the
-      // SpineFmt FormatConfig (parser/grammar/triggers) match what the
-      // per-agent suffixes get further down. Otherwise a caller passing
-      // enableThinking:true gets divergent grammar between spine + suffix.
+      // Thread enableThinking so the spine header is decoded as the pool's
+      // agents reason; an agent whose own setting differs reads its replies
+      // with the same header formatted for its setting (SpineFmt).
       enableThinking,
     },
     function* (innerSpine) {
