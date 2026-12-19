@@ -106,7 +106,7 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
     expect(outcome ?? 'the spawn went ahead', 'the spawn failed with the template\'s refusal').toMatch(/cannot make the header, answering format/);
   });
 
-  it('a template that writes the header differently for reasoning admits no agent that reasons otherwise under it', async () => {
+  it('a template that writes the header differently for reasoning fails a spawn that reasons otherwise under it, as the caller\'s error', async () => {
     const outcome = await withContexts(function* () {
       let failed: string | null = null;
       yield* withSpine({ systemPrompt: 'the shared role', tools: [new MockTool('shared_tool')], enableThinking: true }, function* (spine) {
@@ -126,7 +126,7 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
     }, { headerReasons: true });
     // Its branch holds the header written for reasoning: read with the other header's parser, its replies would be
     // read against a header it does not hold.
-    expect(outcome ?? 'the spawn went ahead', 'refused, by name').toMatch(/writes the shared header differently/);
+    expect(outcome ?? 'the spawn went ahead', 'the caller is told why').toMatch(/writes the shared header differently/);
   });
 
   it('a spawn that says whether to reason is formatted so, whatever the pool\'s setting; one that says nothing takes the pool\'s', async () => {

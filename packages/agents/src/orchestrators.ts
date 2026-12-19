@@ -60,7 +60,7 @@ export interface SpawnSpec {
    * answer at once beside agents that reason: a conversation's turns, say, and the work they hand on. Its reply is
    * read as it was written: under a shared header, with the header's format for an agent that reasons, or does not.
    * A template that writes the shared header itself differently with reasoning admits only the spine's setting:
-   * a spawn with the other is refused.
+   * a spawn with the other cannot be priced, and fails as the caller's error, as any spawn that cannot be priced does.
    */
   enableThinking?: boolean;
 }
