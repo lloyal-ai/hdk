@@ -38,15 +38,18 @@ const nameOf = (msgs: string, opts: unknown): Made => {
 };
 const readWith = (f: { generationPrompt: string; parser: unknown }): string => `${f.generationPrompt} / ${(f.parser as { made?: string }).made}`;
 
-/** Run `body` with the pool's contexts over a mock whose formats name themselves; `refuse` names a format its
- *  template cannot make. */
-async function withContexts<T>(body: () => Operation<T>, refuse?: Made): Promise<T> {
+/** Run `body` with the pool's contexts over a mock whose formats name themselves. `refuse` names a format its
+ *  template cannot make; with `headerReasons`, its template writes the header differently for reasoning, as a
+ *  template that announces a reasoning effort in its system block does. */
+async function withContexts<T>(body: () => Operation<T>, { refuse, headerReasons = false }: { refuse?: Made; headerReasons?: boolean } = {}): Promise<T> {
   const { ctx, store } = createMockSdk({ nCtx: 16384, cellsUsed: 0 });
   const format = ctx.formatChatSync.bind(ctx);
   ctx.formatChatSync = (msgs, opts) => {
     const made = nameOf(msgs, opts);
     if (made === refuse) throw new Error(`the template cannot make the ${made} format`);
-    return { ...format(msgs, opts), generationPrompt: made, parser: { made } as never };
+    const base = format(msgs, opts);
+    const prompt = headerReasons && made === 'header, reasoning' ? `${base.prompt}\nReasoning effort: high` : base.prompt;
+    return { ...base, prompt, generationPrompt: made, parser: { made } as never };
   };
   return run(function* () {
     yield* Ctx.set(ctx as never);
@@ -99,12 +102,37 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
         });
       });
       return failed;
-    }, 'header, answering');
+    }, { refuse: 'header, answering' });
     expect(outcome ?? 'the spawn went ahead', 'the spawn failed with the template\'s refusal').toMatch(/cannot make the header, answering format/);
+  });
+
+  it('a template that writes the header differently for reasoning admits no agent that reasons otherwise under it', async () => {
+    const outcome = await withContexts(function* () {
+      let failed: string | null = null;
+      yield* withSpine({ systemPrompt: 'the shared role', tools: [new MockTool('shared_tool')], enableThinking: true }, function* (spine) {
+        yield* agentPool({
+          parent: spine, tools: [new MockTool('shared_tool')], enableThinking: true,
+          orchestrate: function* (pool) {
+            try {
+              const a = yield* pool.spawn({ content: 'answer at once', systemPrompt: '', enableThinking: false });
+              yield* pool.waitFor(a);
+            } catch (error) {
+              failed = error instanceof Error ? error.message : String(error);
+            }
+          },
+        });
+      });
+      return failed;
+    }, { headerReasons: true });
+    // Its branch holds the header written for reasoning: read with the other header's parser, its replies would be
+    // read against a header it does not hold.
+    expect(outcome ?? 'the spawn went ahead', 'refused, by name').toMatch(/writes the shared header differently/);
   });
 
   it('a spawn that says whether to reason is formatted so, whatever the pool\'s setting; one that says nothing takes the pool\'s', async () => {
     let reasons: boolean[] = [];
+    /** Each turn the formatter was asked for, by its task, and whether it was asked to reason. */
+    const asked: { task: string; reasons: boolean }[] = [];
     const run = await runPool({
       nCtx: 4096,
       cellsUsed: 0,
@@ -118,10 +146,19 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
         yield* pool.waitFor(thoughtful);
         reasons = [quiet.fmt.enableThinking, thoughtful.fmt.enableThinking];
       },
+      instrument: (c) => {
+        const format = c.formatChatSync.bind(c);
+        c.formatChatSync = (msgs, opts) => {
+          const task = (JSON.parse(msgs) as { role: string; content: string }[]).find((m) => m.role === 'user')?.content;
+          if (task) asked.push({ task, reasons: typeof opts === 'object' && opts !== null && opts.enableThinking === true });
+          return format(msgs, opts);
+        };
+      },
     });
 
     expect(run.error).toBeUndefined();
     expect(run.result.failure).toBeNull();
     expect(reasons).toEqual([false, true]);
+    expect(asked, 'each turn formatted as its spawn said').toEqual([{ task: 'answer at once', reasons: false }, { task: 'reason first', reasons: true }]);
   });
 });

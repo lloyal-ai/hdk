@@ -142,7 +142,8 @@ export const CallingAgent = createContext<Agent>('lloyal.callingAgent');
  * The shared header's format, as an agent that reasons, or does not, reads it: the {@link FormatConfig} its
  * replies are parsed with. The header is decoded once, as the spine reasons; an agent whose own setting differs
  * reads with the same header formatted for its setting, since the generation prompt and the parser say whether a
- * reply opens inside a reasoning block.
+ * reply opens inside a reasoning block. It throws for a setting the template writes the header itself
+ * differently for: no agent with that setting can fork from the header the spine holds.
  *
  * @category Agents
  */

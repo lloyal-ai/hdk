@@ -59,6 +59,8 @@ export interface SpawnSpec {
    * Whether this agent reasons before it answers; unset, it does as the pool does. One pool can hold agents that
    * answer at once beside agents that reason: a conversation's turns, say, and the work they hand on. Its reply is
    * read as it was written: under a shared header, with the header's format for an agent that reasons, or does not.
+   * A template that writes the shared header itself differently with reasoning admits only the spine's setting:
+   * a spawn with the other is refused.
    */
   enableThinking?: boolean;
 }

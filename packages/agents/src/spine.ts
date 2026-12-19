@@ -298,12 +298,18 @@ export function* withSpine<T>(
         });
       }
       // The header decoded is the one formatted above. An agent that reasons otherwise reads its replies with the
-      // same header formatted for its setting, made once, when the first such agent asks.
+      // same header formatted for its setting, made once, when the first such agent asks. A template that writes the
+      // header itself differently for that setting admits no such agent: its branch holds the header above, and
+      // a parser made for another would read its replies against a header it does not hold.
       const formats = new Map<boolean, FormatConfig>([[enableThinking, formatConfigOf(formatted, enableThinking)]]);
       spineFmt = (thinking) => {
         const known = formats.get(thinking);
         if (known) return known;
-        const made = formatConfigOf(ctx.formatChatSync(messages, { ...fmtOpts, enableThinking: thinking }), thinking);
+        const other = ctx.formatChatSync(messages, { ...fmtOpts, enableThinking: thinking });
+        if (other.prompt !== formatted.prompt) {
+          throw new Error(`withSpine: this template writes the shared header differently for an agent that ${thinking ? 'reasons' : 'does not reason'}, and this spine's header was written for one that ${enableThinking ? 'does' : 'does not'}; spawn it with the spine's setting`);
+        }
+        const made = formatConfigOf(other, thinking);
         formats.set(thinking, made);
         return made;
       };
