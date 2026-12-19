@@ -131,8 +131,9 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
 
   it('a spawn that says whether to reason is formatted so, whatever the pool\'s setting; one that says nothing takes the pool\'s', async () => {
     let reasons: boolean[] = [];
-    /** Each turn the formatter was asked for, by its task, and whether it was asked to reason. */
-    const asked: { task: string; reasons: boolean }[] = [];
+    /** Each turn the formatter was asked for, by its task, and what it was told of reasoning: left unsaid, a template
+     *  reasons. */
+    const asked: { task: string; enableThinking: unknown }[] = [];
     const run = await runPool({
       nCtx: 4096,
       cellsUsed: 0,
@@ -150,7 +151,7 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
         const format = c.formatChatSync.bind(c);
         c.formatChatSync = (msgs, opts) => {
           const task = (JSON.parse(msgs) as { role: string; content: string }[]).find((m) => m.role === 'user')?.content;
-          if (task) asked.push({ task, reasons: typeof opts === 'object' && opts !== null && opts.enableThinking === true });
+          if (task) asked.push({ task, enableThinking: typeof opts === 'object' && opts !== null ? opts.enableThinking : undefined });
           return format(msgs, opts);
         };
       },
@@ -159,6 +160,6 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
     expect(run.error).toBeUndefined();
     expect(run.result.failure).toBeNull();
     expect(reasons).toEqual([false, true]);
-    expect(asked, 'each turn formatted as its spawn said').toEqual([{ task: 'answer at once', reasons: false }, { task: 'reason first', reasons: true }]);
+    expect(asked, 'each turn formatted as its spawn said, in so many words').toEqual([{ task: 'answer at once', enableThinking: false }, { task: 'reason first', enableThinking: true }]);
   });
 });

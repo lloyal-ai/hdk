@@ -81,8 +81,9 @@ describe('scenario: a heal\'s replacement records the lineage replayed onto it',
   });
 
   it('replays the lineage as its spawn said to reason, not as the pool does', async () => {
-    /** Whether each tool result was formatted to reason: before the failure, and as the heal replays it. */
-    const results: boolean[] = [];
+    /** What each tool result's format was told of reasoning, before the failure and as the heal replays it: left
+     *  unsaid, a template reasons. */
+    const results: unknown[] = [];
     let images = 0;
     const run = await runPool({
       nCtx: MEDIA_TEST_NCTX, cellsUsed: 0,
@@ -100,7 +101,7 @@ describe('scenario: a heal\'s replacement records the lineage replayed onto it',
         const format = c.formatChatSync.bind(c);
         c.formatChatSync = (msgs, opts) => {
           if ((JSON.parse(msgs) as Array<{ role: string }>).at(-1)?.role === 'tool') {
-            results.push(typeof opts === 'object' && opts !== null && opts.enableThinking === true);
+            results.push(typeof opts === 'object' && opts !== null ? opts.enableThinking : undefined);
           }
           return format(msgs, opts);
         };
@@ -110,6 +111,6 @@ describe('scenario: a heal\'s replacement records the lineage replayed onto it',
     expect(run.error, `the pool threw: ${String((run.error as Error)?.message ?? run.error)}`).toBeUndefined();
     expect(run.traceEvents.filter((e) => e.type === 'pool:agentHeal'), 'the original was healed').toHaveLength(1);
     expect(results.length, 'tool results formatted before the failure and in the replay').toBeGreaterThanOrEqual(3);
-    expect(results.every((reasons) => !reasons), `each formatted not to reason: ${JSON.stringify(results)}`).toBe(true);
+    expect(results.every((said) => said === false), `each told not to reason, in so many words: ${JSON.stringify(results)}`).toBe(true);
   });
 });
