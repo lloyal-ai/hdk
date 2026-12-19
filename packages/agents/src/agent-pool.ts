@@ -242,9 +242,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
      * has closed while a spawn was being priced makes no request either.
      */
     function* price(task: AgentTaskSpec, lineage?: Lineage): Operation<PricedSpawn & { replay?: SpawnReplay }> {
-      const replay = lineage ? yield* prepareReplay(lineage.records, { enableThinking }) : null;
+      // Whether it reasons is its spawn's to say, and a heal's replay is written as the original was.
+      const thinking = task.enableThinking ?? enableThinking;
+      const replay = lineage ? yield* prepareReplay(lineage.records, { enableThinking: thinking }) : null;
       if (closed) throw new Error('useAgentPool: the pool has closed');
-      const priced = yield* priceSpawn(task, ctx, enableThinking);
+      const priced = yield* priceSpawn(task, ctx, thinking);
       if (!lineage || !replay) return priced;
       return { ...priced, replay: { ...replay, records: lineage.records, of: lineage.of, rc: lineage.rc, attempt: lineage.attempt, history: lineage.history, forkHead: lineage.forkHead } };
     }
@@ -289,6 +291,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           parent, assignedAbility: spec.assignedAbility, ...(spec.key !== undefined ? { key: spec.key } : {}),
           ...(spec.speculative ? { speculative: true } : {}),
           ...(spec.ending ? { ending: spec.ending } : {}),
+          ...(spec.enableThinking !== undefined ? { enableThinking: spec.enableThinking } : {}),
         };
         // The entry first: a repeated key is refused before anything is priced.
         const entry = spawns.open(spec.key);

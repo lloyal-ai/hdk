@@ -155,6 +155,8 @@ export interface AgentTaskSpec {
   speculative?: boolean;
   /** The text the parent's last turn ends with: see {@link SpawnSpec.ending}. */
   ending?: string;
+  /** Whether it reasons before it answers, unset for the pool's setting: see {@link SpawnSpec.enableThinking}. */
+  enableThinking?: boolean;
 }
 
 /**

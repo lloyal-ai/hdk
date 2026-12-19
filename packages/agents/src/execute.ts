@@ -9,7 +9,7 @@ import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } fro
 import { waitUntilSettled } from './combinators';
 import type { Permits } from './combinators';
 import { Trace, TraceParent, CallingAgent, SpineFmt } from './context';
-import { Agent, parseHistoryArgs, type FormatConfig } from './Agent';
+import { Agent, formatConfigOf, parseHistoryArgs, type FormatConfig } from './Agent';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Completion, AfterAdmitDecision } from './Tool';
@@ -104,9 +104,11 @@ export function spawnSuffix(ctx: SessionContext, prompt: string, ending?: string
  */
 export function* priceSpawn(task: AgentTaskSpec, ctx: SessionContext, enableThinking: boolean): Operation<PricedSpawn> {
   // Shared mode: the spine already carries the [system + tools] header; the
-  // agent inherits parser/grammar/format/triggers and contributes a user turn.
-  let sharedFmt: FormatConfig | null = null;
-  try { sharedFmt = (yield* SpineFmt.get()) ?? null; } catch { /* not in shared mode */ }
+  // agent inherits parser/grammar/format/triggers, as one that reasons as it
+  // does reads them, and contributes a user turn. Outside it there is none. A
+  // header that cannot be formatted for its setting is the spawn's failure: a
+  // format of its own would write the tools the spine already holds again.
+  const sharedFmt: FormatConfig | null = (yield* SpineFmt.get())?.(enableThinking) ?? null;
 
   // An empty system prompt is NO system message: in shared mode the spine carries the header; outside
   // it, a turn on a fork of the trunk (a passthrough answer) reads as the trunk's own next turn would.
@@ -126,14 +128,13 @@ export function* priceSpawn(task: AgentTaskSpec, ctx: SessionContext, enableThin
   const suffixTokens = spawnSuffix(ctx, fmt.prompt, task.ending);
   const src = sharedFmt ?? fmt;
   const fmtConfig: FormatConfig = {
-    format: src.format, generationPrompt: src.generationPrompt,
-    parser: src.parser, grammar: src.grammar, grammarLazy: src.grammarLazy, grammarTriggers: src.grammarTriggers,
+    ...formatConfigOf(src, enableThinking),
     // The reasoning tag describes the MODEL'S TEMPLATE, not the shared header. A spine is
     // formatted from a system turn alone, which a template may refuse (Qwen does) — and the
     // retry that rescues it can report no declaration at all, leaving a format that claims not
     // to think beside a generation prompt that opens a reasoning block. The agent's own suffix
     // is formatted from a conversation the template accepts, so it carries the declaration.
-    enableThinking, thinkingEndTags: src.thinkingEndTags.length > 0 ? src.thinkingEndTags : fmt.thinkingEndTags,
+    thinkingEndTags: src.thinkingEndTags.length > 0 ? src.thinkingEndTags : fmt.thinkingEndTags,
   };
   return { suffixTokens, formattedPrompt: fmt.prompt, fmt: fmtConfig };
 }
