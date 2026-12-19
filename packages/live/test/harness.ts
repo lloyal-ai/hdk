@@ -20,6 +20,24 @@ import type { LiveFact } from '../src/stream';
 
 export type Plan = readonly number[] | 'endless' | Error;
 
+/** Structured lifecycle marks placed on a session's timeline beside wire and stream events. */
+export type HarnessMark =
+  | { readonly mark: 'speech:start'; readonly text: string; readonly voice?: string }
+  | { readonly mark: 'speech:release'; readonly text: string }
+  | { readonly mark: 'channel:close' };
+
+export function isHarnessMark(entry: unknown): entry is HarnessMark {
+  return typeof entry === 'object' && entry !== null && 'mark' in entry;
+}
+
+function formatMark(entry: HarnessMark): string {
+  switch (entry.mark) {
+    case 'speech:start': return `engine starts "${entry.text}"${entry.voice ? ` in ${entry.voice}` : ''}`;
+    case 'speech:release': return `engine lets go of "${entry.text}"`;
+    case 'channel:close': return 'the engine closes the channel';
+  }
+}
+
 /** A trace writer that keeps every event for a scenario's assertions. */
 export class CapturingTrace implements TraceWriter {
   events: TraceEvent[] = [];
@@ -39,10 +57,10 @@ export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {
   return {
     sampleRate: 24_000,
     speak: (text, voice) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
-      timeline.push(`engine starts "${text}"${voice ? ` in ${voice.digest}` : ''}`);
+      timeline.push({ mark: 'speech:start', text, ...(voice ? { voice: voice.digest } : {}) } satisfies HarnessMark);
       yield* ensure(function* () {
         yield* sleep(0);
-        timeline.push(`engine lets go of "${text}"`);
+        timeline.push({ mark: 'speech:release', text } satisfies HarnessMark);
       });
       const plan = script[text] ?? [2];
       let made = 0;
@@ -80,7 +98,7 @@ export function channelToView(timeline: unknown[]) {
       closers.add(listener);
       return () => closers.delete(listener);
     },
-    close() { timeline.push('the engine closes the channel'); gone(); },
+    close() { timeline.push({ mark: 'channel:close' } satisfies HarnessMark); gone(); },
   };
   return {
     channel,
@@ -105,6 +123,7 @@ export interface Session {
 export function shown(timeline: unknown[]): string[] {
   return timeline.map((entry) => {
     if (typeof entry === 'string') return entry;
+    if (isHarnessMark(entry)) return formatMark(entry);
     const event = entry as { type: string; track?: string; startSample?: number; pcm?: Float32Array };
     return event.type === 'audio' ? `audio ${event.track} ${event.startSample}+${event.pcm!.length}` : JSON.stringify(entry);
   });
