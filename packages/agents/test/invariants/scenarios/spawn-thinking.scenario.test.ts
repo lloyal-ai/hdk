@@ -27,16 +27,26 @@ import { MockTool } from '../../helpers/mock-tool';
 import { callsOnce } from '../../helpers/lifecycle';
 import { runPool, STOP } from '../harness';
 
-/** The generation prompt the mock's template gives a format that reasons, and one that does not. */
-const OPENS = { reasoning: 'assistant, reasoning first', answering: 'assistant, answering' } as const;
+/** What the mock's template calls each format it makes: the shared header (a system turn alone) or a turn of its
+ *  own, reasoning or answering. Each format's generation prompt and parser carry its name, so a reply read with
+ *  the wrong one says which it was read with. */
+type Made = `${'header' | 'turn'}, ${'reasoning' | 'answering'}`;
+const nameOf = (msgs: string, opts: unknown): Made => {
+  const header = (JSON.parse(msgs) as { role: string }[]).every((m) => m.role === 'system');
+  const reasons = typeof opts === 'object' && opts !== null && (opts as { enableThinking?: boolean }).enableThinking === true;
+  return `${header ? 'header' : 'turn'}, ${reasons ? 'reasoning' : 'answering'}`;
+};
+const readWith = (f: { generationPrompt: string; parser: unknown }): string => `${f.generationPrompt} / ${(f.parser as { made?: string }).made}`;
 
-/** Run `body` with the pool's contexts over a mock whose formats open a reply as their thinking says. */
-async function withContexts<T>(body: () => Operation<T>): Promise<T> {
+/** Run `body` with the pool's contexts over a mock whose formats name themselves; `refuse` names a format its
+ *  template cannot make. */
+async function withContexts<T>(body: () => Operation<T>, refuse?: Made): Promise<T> {
   const { ctx, store } = createMockSdk({ nCtx: 16384, cellsUsed: 0 });
   const format = ctx.formatChatSync.bind(ctx);
   ctx.formatChatSync = (msgs, opts) => {
-    const reasons = typeof opts === 'object' && opts !== null && opts.enableThinking === true;
-    return { ...format(msgs, opts), generationPrompt: reasons ? OPENS.reasoning : OPENS.answering };
+    const made = nameOf(msgs, opts);
+    if (made === refuse) throw new Error(`the template cannot make the ${made} format`);
+    return { ...format(msgs, opts), generationPrompt: made, parser: { made } as never };
   };
   return run(function* () {
     yield* Ctx.set(ctx as never);
@@ -65,10 +75,32 @@ describe('scenario: whether an agent reasons is its spawn\'s to say', () => {
           },
         });
       });
-      return agents.map((a) => ({ reasons: a.fmt.enableThinking, opens: a.fmt.generationPrompt }));
+      return agents.map((a) => ({ reasons: a.fmt.enableThinking, readWith: readWith(a.fmt) }));
     });
-    expect(seen[0], 'the turn spawned not to reason').toEqual({ reasons: false, opens: OPENS.answering });
-    expect(seen[1], 'the turn that took the pool\'s setting').toEqual({ reasons: true, opens: OPENS.reasoning });
+    // Read with the shared header's format for its own setting: its generation prompt and its parser alike.
+    expect(seen[0], 'the turn spawned not to reason').toEqual({ reasons: false, readWith: 'header, answering / header, answering' });
+    expect(seen[1], 'the turn that took the pool\'s setting').toEqual({ reasons: true, readWith: 'header, reasoning / header, reasoning' });
+  });
+
+  it('a spawn whose header cannot be formatted for its setting fails, never reading with a format of its own', async () => {
+    const outcome = await withContexts(function* () {
+      let failed: string | null = null;
+      yield* withSpine({ systemPrompt: 'the shared role', tools: [new MockTool('shared_tool')], enableThinking: true }, function* (spine) {
+        yield* agentPool({
+          parent: spine, tools: [new MockTool('shared_tool')], enableThinking: true,
+          orchestrate: function* (pool) {
+            try {
+              const a = yield* pool.spawn({ content: 'answer at once', systemPrompt: '', enableThinking: false });
+              yield* pool.waitFor(a);
+            } catch (error) {
+              failed = error instanceof Error ? error.message : String(error);
+            }
+          },
+        });
+      });
+      return failed;
+    }, 'header, answering');
+    expect(outcome ?? 'the spawn went ahead', 'the spawn failed with the template\'s refusal').toMatch(/cannot make the header, answering format/);
   });
 
   it('a spawn that says whether to reason is formatted so, whatever the pool\'s setting; one that says nothing takes the pool\'s', async () => {
