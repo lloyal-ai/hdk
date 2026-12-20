@@ -53,7 +53,7 @@ export class CapturingTrace implements TraceWriter {
 /** A speech service that makes the chunks a text is scripted to, one per turn of the event loop, and records when
  *  it is handed an utterance, in which voice when it is given one, and when it has let go of it. Letting go takes a
  *  turn, as a native call does. */
-export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {}): Speech {
+export function fakeSpeech(timeline: { push(entry: unknown): void }, script: Record<string, Plan> = {}): Speech {
   return {
     sampleRate: 24_000,
     speak: (text, voice) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
@@ -81,7 +81,7 @@ export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {
 }
 
 /** The engine's end of one stream's channel, as the shell hands it over; the test speaks as the view. */
-export function channelToView(timeline: unknown[]) {
+export function channelToView(timeline: { push(entry: unknown): void }) {
   const listeners = new Set<(message: unknown) => void>();
   const closers = new Set<() => void>();
   let closed = false;
@@ -148,16 +148,19 @@ export async function session(
     options?: Omit<LiveCommandsOptions, 'wire'>;
     /** A trace writer to install for the session. */
     trace?: TraceWriter;
+    /** Optional synchronous observer invoked for every entry pushed onto `timeline`. */
+    observe?: (entry: unknown) => void;
   },
   body: (s: Session) => Operation<void>,
 ): Promise<string[]> {
   const timeline: unknown[] = [];
+  const sink = setup.observe ? { push(entry: unknown) { timeline.push(entry); setup.observe!(entry); } } : timeline;
   let lines: string[] = [];
   let listener: ((stream: string, channel: EngineChannel) => void) | undefined;
   const channels: LiveChannels = { onChannel(l) { listener = l; return () => { listener = undefined; }; } };
   await run(function* () {
     yield* Services.set({
-      ...(setup.speech !== false ? { speech: fakeSpeech(timeline, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
+      ...(setup.speech !== false ? { speech: fakeSpeech(sink, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
       ...(setup.transcription ? { transcription: setup.transcription } : {}),
       ...(setup.turns ? { 'transcription-turn-detection': setup.turns } : {}),
       ...(setup.vision ? { vision: setup.vision } : {}),
@@ -167,7 +170,7 @@ export async function session(
     if (setup.attachments) yield* Attachments.set(setup.attachments);
     if (setup.trace) yield* Trace.set(setup.trace);
     const group = yield* useLiveCommands({
-      wire: { *send(event) { timeline.push(event); } },
+      wire: { *send(event) { sink.push(event); } },
       ...setup.options,
     });
     /** Wait until the timeline shows something, or say what it showed when it never did. */
@@ -183,7 +186,7 @@ export async function session(
       group,
       until,
       hand(stream) {
-        const view = channelToView(timeline);
+        const view = channelToView(sink);
         listener?.(stream, view.channel);
         return view;
       },

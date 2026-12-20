@@ -109,7 +109,7 @@ describe('property: live stream invariants L1-L8', () => {
           transcription: listeningTranscriber([]),
           attachments: store,
           vision: SIGHT,
-          heldDigests: [heldRoot.digest],
+          admissibleDigests: [heldRoot.digest],
           *join(stream) {
             joined = stream;
             yield* suspend();

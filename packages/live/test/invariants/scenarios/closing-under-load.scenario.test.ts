@@ -35,4 +35,34 @@ describe('scenario: closing under load', () => {
       expectAllLiveInvariants(run);
     });
   }
+
+  it('holds L1-L8 when view.leave() runs immediately after buffered writes', async () => {
+    const run = await runStream({
+      *drive({ view, until }) {
+        view.say({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 });
+        view.say({ type: 'write', track: 'user', text: 'goodbye' });
+        view.leave();
+        yield* until(has('"live:closed"'));
+      },
+    });
+
+    expect(run.wireEvents.some((e) => e.type === 'live:closed')).toBe(true);
+    expectAllLiveInvariants(run);
+  });
+
+  it('holds L1-L8 when view.leave() runs immediately after a refused speak', async () => {
+    const run = await runStream({
+      speech: false,
+      transcription: undefined,
+      options: { listeners: [{ sampleRate: 16_000, *listen() {} }] },
+      *drive({ view, until }) {
+        view.say({ type: 'speak', requestId: 'r1', text: 'hi' });
+        view.leave();
+        yield* until(has('"live:closed"'));
+      },
+    });
+
+    expect(run.wireEvents.some((e) => e.type === 'live:closed')).toBe(true);
+    expectAllLiveInvariants(run);
+  });
 });
