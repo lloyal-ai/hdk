@@ -5,6 +5,7 @@
  * channel close, and channel close precedes `live:closed`.
  */
 import { describe, expect, it } from 'vitest';
+import { createQueue, each, sleep, spawn } from 'effection';
 import { expectAllLiveInvariants, has, runStream } from '../harness';
 
 describe('scenario: closing under load', () => {
@@ -58,6 +59,36 @@ describe('scenario: closing under load', () => {
       *drive({ view, until }) {
         view.say({ type: 'speak', requestId: 'r1', text: 'hi' });
         view.leave();
+        yield* until(has('"live:closed"'));
+      },
+    });
+
+    expect(run.wireEvents.some((e) => e.type === 'live:closed')).toBe(true);
+    expectAllLiveInvariants(run);
+  });
+
+  it('holds L1-L8 when join hushes as live:close halts an in-flight utterance', async () => {
+    const actions = createQueue<'speak' | 'hush', void>();
+    let joined = false;
+    const run = await runStream({
+      speech: { speaking: [2, 3] },
+      *join(stream) {
+        joined = true;
+        for (const action of yield* each(actions)) {
+          if (action === 'speak') {
+            yield* spawn(function* () { try { yield* stream.speak('speaking'); } catch { /* hushed or closed */ } });
+          } else {
+            yield* spawn(function* () { try { yield* stream.hush('agent'); } catch { /* closed */ } });
+          }
+          yield* each.next();
+        }
+      },
+      *drive({ until, closeWire }) {
+        yield* until(() => joined);
+        actions.add('speak');
+        yield* sleep(0);
+        actions.add('hush');
+        yield* closeWire();
         yield* until(has('"live:closed"'));
       },
     });

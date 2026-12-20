@@ -1,8 +1,8 @@
 /**
  * Pure lifecycle invariant predicates for `@lloyal-labs/live` (L1-L8).
  *
- * Each predicate consumes a single-stream `StreamRun` over one unified causal timeline (`entries`),
- * avoiding cross-timeline heuristics, parsed display strings, or copied production wording.
+ * Each predicate consumes a traced single-stream `StreamRun` over one unified causal timeline
+ * (`entries`), reading recorded trace, wire, stream, and harness marks directly.
  */
 import type { LiveStreamEvent, LiveTrack } from '@lloyal-labs/binding';
 import type { Descriptor } from '@lloyal-labs/media';
@@ -47,33 +47,46 @@ const SAID_TYPES: Record<SaidType, true> = {
 type UtteranceTrace = Extract<StreamRun['traceEvents'][number], { type: 'stream:utterance' }>;
 type HushTrace = Extract<StreamRun['traceEvents'][number], { type: 'stream:hush' }>;
 type ReceivedTrace = Extract<StreamRun['traceEvents'][number], { type: 'stream:received' }>;
+type EndingType = 'spoken' | 'cancelled' | 'error';
+
+/** Shape of `stream:sent.message` as written by `liveMessageForTrace` (`src/trace.ts`). */
+type TracedSentMessage =
+  | Exclude<LiveStreamEvent, { type: 'audio' }>
+  | { type: 'audio'; track: string; startSample: number; samples: number };
+
+/** Single typed accessor for `stream:sent` trace payloads, composed by L1, L4, L5, L6, and L7. */
+function sentMessage(ev: StreamRun['traceEvents'][number]): TracedSentMessage | undefined {
+  if (ev.type !== 'stream:sent') return undefined;
+  const msg = (ev as { message?: unknown }).message;
+  if (typeof msg !== 'object' || msg === null || typeof (msg as { type?: unknown }).type !== 'string') return undefined;
+  return msg as TracedSentMessage;
+}
 
 interface RequestLedger {
   active: boolean;
-  pendingReceivedSpeaks: number;
-  pendingRefusals: number;
-  /** Wire error echoed from `stream:sent` when connected; may be absent if the view already left. */
-  pendingRefusalWireEcho: number;
-  refusedViewRequest: boolean;
-  wireEnding?: 'spoken' | 'cancelled' | 'error';
+  wireEnding?: EndingType;
+  pendingReceivedSpeak: boolean;
+  pendingRefusalSent: boolean;
+  /** Outbound `stream:sent` endings/refusals waiting for their optional wire `stream` echo. */
+  pendingEchoes: ('refusal' | EndingType)[];
 }
 
 /**
- * Chronological request-lifecycle analysis over the unified timeline (`entries`), owned once and
- * composed by both L1 (reporting violations) and L4 (skipping admission/duplicate refusal errors
- * that do not end an active utterance).
+ * Chronological request-lifecycle analysis over the unified timeline (`entries`), reading
+ * `stream:utterance` (`asked`, `refused`, `ended`) and `stream:sent` directly. Owned once and
+ * composed by L1 (reporting violations) and L4 (skipping refusal `error` outbound sends).
  */
 function analyzeRequests(entries: readonly StreamRun['entries'][number][]): {
   violations: Violation[];
-  refusalErrorIndices: ReadonlySet<number>;
+  refusalSentIndices: ReadonlySet<number>;
 } {
   const violations: Violation[] = [];
-  const refusalErrorIndices = new Set<number>();
+  const refusalSentIndices = new Set<number>();
   const ledgers = new Map<string, RequestLedger>();
   const ledgerOf = (requestId: string): RequestLedger => {
     let entry = ledgers.get(requestId);
     if (!entry) {
-      entry = { active: false, pendingReceivedSpeaks: 0, pendingRefusals: 0, pendingRefusalWireEcho: 0, refusedViewRequest: false };
+      entry = { active: false, pendingReceivedSpeak: false, pendingRefusalSent: false, pendingEchoes: [] };
       ledgers.set(requestId, entry);
     }
     return entry;
@@ -88,22 +101,10 @@ function analyzeRequests(entries: readonly StreamRun['entries'][number][]): {
         const msg = rec.message as { type?: string; requestId?: string } | undefined;
         if (rec.valid && msg?.type === 'speak' && typeof msg.requestId === 'string') {
           const entry = ledgerOf(msg.requestId);
-          entry.refusedViewRequest = false;
-          if (entry.active) entry.pendingRefusals += 1;
-          else entry.pendingReceivedSpeaks += 1;
-        }
-      } else if (ev.type === 'stream:sent') {
-        const msg = (ev as { message?: { type?: string; requestId?: string } }).message;
-        if (msg?.type === 'error' && typeof msg.requestId === 'string') {
-          const entry = ledgerOf(msg.requestId);
-          if (entry.pendingRefusals > 0) {
-            entry.pendingRefusals -= 1;
-            entry.pendingRefusalWireEcho += 1;
-          } else if (!entry.active && entry.pendingReceivedSpeaks > 0) {
-            entry.pendingReceivedSpeaks -= 1;
-            entry.refusedViewRequest = true;
-            entry.pendingRefusalWireEcho += 1;
+          if (entry.pendingReceivedSpeak) {
+            violations.push({ invariant: 'L1', detail: `speak ${msg.requestId} arrived before prior speak was asked or refused`, at: i });
           }
+          entry.pendingReceivedSpeak = true;
         }
       } else if (ev.type === 'stream:utterance') {
         const u = ev as UtteranceTrace;
@@ -111,96 +112,95 @@ function analyzeRequests(entries: readonly StreamRun['entries'][number][]): {
         if (u.step === 'asked') {
           if (entry.active) {
             violations.push({ invariant: 'L1', detail: `utterance ${u.requestId} was asked again while still active`, at: i });
-          } else if (entry.refusedViewRequest) {
-            violations.push({ invariant: 'L1', detail: `utterance ${u.requestId} was asked after its speak request was already refused`, at: i });
           } else {
             entry.active = true;
             entry.wireEnding = undefined;
-            if (entry.pendingReceivedSpeaks > 0) entry.pendingReceivedSpeaks -= 1;
+            entry.pendingReceivedSpeak = false;
           }
+        } else if (u.step === 'refused') {
+          if (entry.pendingRefusalSent) {
+            violations.push({ invariant: 'L1', detail: `refused speak ${u.requestId} arrived before prior refusal sent error`, at: i });
+          }
+          entry.pendingReceivedSpeak = false;
+          entry.pendingRefusalSent = true;
         } else if (u.step === 'ended') {
           if (!entry.active) {
             violations.push({ invariant: 'L1', detail: `utterance ${u.requestId} emitted trace ended (${u.ending}) without an active asked instance`, at: i });
           } else {
-            const expected = u.ending === 'failed' ? 'error' : u.ending;
+            const expected: EndingType = u.ending === 'failed' ? 'error' : u.ending;
             if (entry.wireEnding !== expected) {
               violations.push({
                 invariant: 'L1',
-                detail: `utterance ${u.requestId} trace ended as ${u.ending} but wire had ${entry.wireEnding ?? 'none'}`,
+                detail: `utterance ${u.requestId} trace ended as ${u.ending} but outbound ending was ${entry.wireEnding ?? 'none'}`,
                 at: i,
               });
-            }
-            if (entry.pendingRefusals > 0) {
-              violations.push({
-                invariant: 'L1',
-                detail: `utterance ${u.requestId} ended with ${entry.pendingRefusals} unanswered duplicate speak refusal(s)`,
-                at: i,
-              });
-              entry.pendingRefusals = 0;
             }
             entry.active = false;
             entry.wireEnding = undefined;
           }
+        }
+      } else {
+        const msg = sentMessage(ev);
+        if (!msg || (msg.type !== 'spoken' && msg.type !== 'cancelled' && msg.type !== 'error')) continue;
+        const entry = ledgerOf(msg.requestId);
+        if (msg.type === 'error' && entry.pendingRefusalSent) {
+          entry.pendingRefusalSent = false;
+          entry.pendingEchoes.push('refusal');
+          refusalSentIndices.add(i);
+        } else if (!entry.active) {
+          violations.push({ invariant: 'L1', detail: `outbound ${msg.type} for ${msg.requestId} sent without an active utterance or traced refusal`, at: i });
+        } else if (entry.wireEnding !== undefined) {
+          violations.push({ invariant: 'L1', detail: `utterance ${msg.requestId} sent ${msg.type} after ${entry.wireEnding}`, at: i });
+        } else {
+          entry.wireEnding = msg.type;
+          entry.pendingEchoes.push(msg.type);
         }
       }
     } else if (item.kind === 'stream') {
       const ev = item.event;
       if (ev.type !== 'spoken' && ev.type !== 'cancelled' && ev.type !== 'error') continue;
       const entry = ledgerOf(ev.requestId);
-      if (ev.type === 'error') {
-        if (entry.pendingRefusalWireEcho > 0) {
-          entry.pendingRefusalWireEcho -= 1;
-          refusalErrorIndices.add(i);
-        } else if (entry.pendingRefusals > 0) {
-          entry.pendingRefusals -= 1;
-          refusalErrorIndices.add(i);
-        } else if (!entry.active && entry.pendingReceivedSpeaks > 0) {
-          entry.pendingReceivedSpeaks -= 1;
-          entry.refusedViewRequest = true;
-          refusalErrorIndices.add(i);
-        } else if (entry.active) {
-          if (entry.wireEnding !== undefined) {
-            violations.push({ invariant: 'L1', detail: `utterance ${ev.requestId} emitted wire error after ${entry.wireEnding}`, at: i });
-          } else {
-            entry.wireEnding = 'error';
-          }
-        } else {
-          violations.push({ invariant: 'L1', detail: `spurious wire error for ${ev.requestId} with no active utterance or refused speak`, at: i });
-        }
+      const expected = ev.type === 'error' && entry.pendingEchoes[0] === 'refusal' ? 'refusal' : ev.type;
+      const idx = entry.pendingEchoes.indexOf(expected);
+      if (idx !== -1) {
+        entry.pendingEchoes.splice(idx, 1);
       } else {
-        if (!entry.active) {
-          violations.push({ invariant: 'L1', detail: `wire ${ev.type} for ${ev.requestId} arrived without an active utterance`, at: i });
-        } else if (entry.wireEnding !== undefined) {
-          violations.push({ invariant: 'L1', detail: `utterance ${ev.requestId} emitted wire ${ev.type} after ${entry.wireEnding}`, at: i });
-        } else {
-          entry.wireEnding = ev.type;
-        }
+        violations.push({ invariant: 'L1', detail: `wire ${ev.type} for ${ev.requestId} had no preceding stream:sent`, at: i });
       }
     }
   }
 
   for (const [requestId, entry] of ledgers) {
     if (entry.active && entry.wireEnding !== undefined) {
-      violations.push({ invariant: 'L1', detail: `utterance ${requestId} emitted wire ${entry.wireEnding} without a trace ended event` });
+      violations.push({ invariant: 'L1', detail: `utterance ${requestId} sent ${entry.wireEnding} without a trace ended event` });
     }
-    if (entry.pendingRefusals > 0) {
-      violations.push({ invariant: 'L1', detail: `requestId ${requestId} left ${entry.pendingRefusals} unanswered duplicate speak refusal(s)` });
+    if (entry.pendingReceivedSpeak) {
+      violations.push({ invariant: 'L1', detail: `received speak ${requestId} was neither asked nor refused` });
     }
-    if (entry.pendingReceivedSpeaks > 0) {
-      violations.push({ invariant: 'L1', detail: `requestId ${requestId} left ${entry.pendingReceivedSpeaks} received speak(s) neither accepted nor refused` });
+    if (entry.pendingRefusalSent) {
+      violations.push({ invariant: 'L1', detail: `refused speak ${requestId} emitted no stream:sent error` });
     }
   }
 
-  return { violations, refusalErrorIndices };
+  return { violations, refusalSentIndices };
+}
+
+/** Collect all engine-announced track names from `stream:sent` (works even after `view.leave()`). */
+function engineTracksOf(run: StreamRun): Set<string> {
+  const tracks = new Set<string>();
+  for (const ev of run.traceEvents) {
+    const msg = sentMessage(ev);
+    if (msg?.type === 'track') tracks.add(msg.track);
+  }
+  return tracks;
 }
 
 /**
  * L1 Utterance-ends-once:
- * Walks the unified causal timeline (`entries`) once per `requestId`, matching every `stream` ending
- * (`spoken`, `cancelled`, `error`) chronologically to its active utterance instance (`asked` -> `ended`)
- * or immediate admission refusal. Sequential `requestId` reuse after completion is permitted; double
- * endings, single speaks that are both refused and accepted, dropped refusals, unrefused wire errors
- * without trace `ended`, and cross-instance error balancing are caught.
+ * Every received `speak` is either `asked` or `refused`; every `refused` emits a `stream:sent`
+ * `error` (plus optional immediate wire echo); every accepted `asked` emits at most one outbound
+ * ending (`spoken`, `cancelled`, `error`) matching its trace `ended` event. Sequential `requestId`
+ * reuse after `ended` is permitted.
  */
 export function L1_utteranceEndsOnce(run: StreamRun): PredicateResult {
   const { violations } = analyzeRequests(run.entries);
@@ -253,19 +253,15 @@ export function L2_trackAnnouncedBeforeSamples(run: StreamRun): PredicateResult 
  * L3 Unbroken-sample-count-per-participant:
  * - Each app-spoken track advances contiguously from sample 0 (`audio.startSample === cursor`,
  *   then `cursor += audio.pcm.length`).
- * - Every `spoken` event on `track` has `0 <= startSample <= endSample === cursor` and never
- *   overlaps the previous `spoken` range on that track.
- * - For a traced utterance, `spoken.startSample` matches `firstAudioSent.startSample` when audio
- *   was sent, or equals `endSample` (an empty range) when no audio was sent.
- * - For an untraced stream-only run, `spoken.startSample` matches the previous spoken end unless
- *   an untraced cancellation intervened since the previous spoken range.
+ * - Every `spoken` event belongs to an active traced utterance, has `0 <= startSample <= endSample
+ *   === cursor`, never overlaps the previous `spoken` range on that track, and starts at
+ *   `firstAudioSent.startSample` (or reports an empty `[p, p)` range when no audio was sent).
  */
 export function L3_unbrokenSampleCountPerParticipant(run: StreamRun): PredicateResult {
   const violations: Violation[] = [];
   const cursor = new Map<string, number>();
   const lastSpokenEnd = new Map<string, number>();
-  const interruptedSinceSpoken = new Set<string>();
-  const activeTraced = new Map<string, { firstAudio: number | null }>();
+  const activeUtterances = new Map<string, { firstAudio: number | null }>();
 
   for (let i = 0; i < run.entries.length; i++) {
     const item = run.entries[i]!;
@@ -273,26 +269,18 @@ export function L3_unbrokenSampleCountPerParticipant(run: StreamRun): PredicateR
       if (item.event.type !== 'stream:utterance') continue;
       const u = item.event as UtteranceTrace;
       if (u.step === 'asked') {
-        activeTraced.set(u.requestId, { firstAudio: null });
+        activeUtterances.set(u.requestId, { firstAudio: null });
       } else if (u.step === 'firstAudioSent') {
-        const state = activeTraced.get(u.requestId);
+        const state = activeUtterances.get(u.requestId);
         if (state && state.firstAudio === null) state.firstAudio = u.startSample;
       } else if (u.step === 'ended') {
-        if (u.ending !== 'spoken') interruptedSinceSpoken.add(u.participant);
-        activeTraced.delete(u.requestId);
+        activeUtterances.delete(u.requestId);
       }
       continue;
     }
     if (item.kind !== 'stream') continue;
     const ev = item.event;
-    if (ev.type === 'cancelled' || ev.type === 'error') {
-      // For untraced runs, only tracks with un-spoken audio already on the wire can have been interrupted.
-      if (!activeTraced.has(ev.requestId)) {
-        for (const [track, pos] of cursor) {
-          if (pos > (lastSpokenEnd.get(track) ?? 0)) interruptedSinceSpoken.add(track);
-        }
-      }
-    } else if (ev.type === 'audio') {
+    if (ev.type === 'audio') {
       const expected = cursor.get(ev.track) ?? 0;
       if (ev.startSample !== expected) {
         violations.push({ invariant: 'L3', detail: `audio on "${ev.track}" started at ${ev.startSample}, expected ${expected}`, at: i });
@@ -301,7 +289,7 @@ export function L3_unbrokenSampleCountPerParticipant(run: StreamRun): PredicateR
     } else if (ev.type === 'spoken') {
       const current = cursor.get(ev.track) ?? 0;
       const prevEnd = lastSpokenEnd.get(ev.track) ?? 0;
-      const traced = activeTraced.get(ev.requestId);
+      const traced = activeUtterances.get(ev.requestId);
 
       if (ev.startSample < 0 || ev.endSample < ev.startSample) {
         violations.push({ invariant: 'L3', detail: `spoken on "${ev.track}" has invalid range [${ev.startSample}, ${ev.endSample})`, at: i });
@@ -309,29 +297,22 @@ export function L3_unbrokenSampleCountPerParticipant(run: StreamRun): PredicateR
         violations.push({ invariant: 'L3', detail: `spoken on "${ev.track}" ended at ${ev.endSample}, but track cursor is ${current}`, at: i });
       } else if (ev.startSample < prevEnd) {
         violations.push({ invariant: 'L3', detail: `spoken on "${ev.track}" [${ev.startSample}, ${ev.endSample}) overlaps previous end ${prevEnd}`, at: i });
-      } else if (traced !== undefined) {
-        if (traced.firstAudio !== null && ev.startSample !== traced.firstAudio) {
-          violations.push({
-            invariant: 'L3',
-            detail: `spoken on "${ev.track}" started at ${ev.startSample}, but firstAudioSent was at ${traced.firstAudio}`,
-            at: i,
-          });
-        } else if (traced.firstAudio === null && ev.startSample !== ev.endSample) {
-          violations.push({
-            invariant: 'L3',
-            detail: `sampleless spoken on "${ev.track}" reported non-empty range [${ev.startSample}, ${ev.endSample})`,
-            at: i,
-          });
-        }
-      } else if (!interruptedSinceSpoken.has(ev.track) && ev.startSample !== prevEnd) {
+      } else if (traced === undefined) {
+        violations.push({ invariant: 'L3', detail: `spoken on "${ev.track}" for ${ev.requestId} had no active traced utterance`, at: i });
+      } else if (traced.firstAudio !== null && ev.startSample !== traced.firstAudio) {
         violations.push({
           invariant: 'L3',
-          detail: `spoken on "${ev.track}" started at ${ev.startSample}, expected ${prevEnd} with no intervening interruption`,
+          detail: `spoken on "${ev.track}" started at ${ev.startSample}, but firstAudioSent was at ${traced.firstAudio}`,
+          at: i,
+        });
+      } else if (traced.firstAudio === null && ev.startSample !== ev.endSample) {
+        violations.push({
+          invariant: 'L3',
+          detail: `sampleless spoken on "${ev.track}" reported non-empty range [${ev.startSample}, ${ev.endSample})`,
           at: i,
         });
       }
       lastSpokenEnd.set(ev.track, ev.endSample);
-      interruptedSinceSpoken.delete(ev.track);
     }
   }
 
@@ -342,45 +323,35 @@ interface UtteranceSlot {
   readonly requestId: string;
   readonly participant: string;
   readonly text: string;
-  /** True only when `speech:start` unambiguously bound to this sole eligible head. */
-  started: boolean;
-  /** True once this queue head has emitted at least one audio chunk (covers trailing `pauseAfterMs` silence). */
-  hasAudio: boolean;
-  /** True only when `speech:release` unambiguously released this sole eligible head. */
-  released: boolean;
+  mayHaveStarted: boolean;
   finishedOnWire: boolean;
 }
 
 interface HushSnapshot {
   readonly pending: Set<string>;
-  readonly texts: Set<string>;
   hushedSeen: boolean;
 }
 
 /**
  * L4 Nothing-follows-cancelled-or-hushed:
  * Walks the unified causal timeline (`entries`) once:
- * - At every `speech:start`, `spoken`/`cancelled`/`error`, `ended`, and `hushed`, unreleased speech
- *   acquisitions for `text` (`heldByText`) never exceed currently eligible queue heads (`!released &&
- *   !finishedOnWire`), and `speech:release` never underflows without a matching `speech:start`.
+ * - Unreleased speech acquisitions for `text` (`heldByText`) never exceed unfinished queue heads
+ *   with that text at `speech:start`, outbound endings (`spoken`/`cancelled`/`error`), or `ended`,
+ *   and `speech:release` never underflows without a matching `speech:start`.
  * - Each `stream:hush` (`asked`) records its own pending snapshot so overlapping hushes on one
- *   participant do not overwrite each other; every `hushed` requires a ready snapshot (unsolicited
- *   or duplicate `hushed` is rejected).
- * - No `audio` may appear on a track after a terminal `cancelled`/`hushed` or before the next queued
- *   utterance has started speech, and no `firstAudioSent` may follow a cancelled utterance before reuse.
+ *   participant do not overwrite each other; every `hushed` requires a ready snapshot.
+ * - No `audio` is sent without an active queue head, after the head finished on the wire, or before
+ *   speech started for that head; no `firstAudioSent` follows a cancelled utterance.
  */
 export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateResult {
   const violations: Violation[] = [];
-  const { refusalErrorIndices } = analyzeRequests(run.entries);
+  const { refusalSentIndices } = analyzeRequests(run.entries);
 
   const queues = new Map<string, UtteranceSlot[]>();
   const activeById = new Map<string, UtteranceSlot>();
   const cancelledWithoutReuse = new Set<string>();
-  const silentTracks = new Set<string>();
   const hushesByParticipant = new Map<string, HushSnapshot[]>();
   const heldByText = new Map<string, number>();
-  const hasSpeechMarks = run.entries.some((e) => e.kind === 'mark' && (e.mark.mark === 'speech:start' || e.mark.mark === 'speech:release'));
-  const hasTrace = run.traceEvents.length > 0;
 
   const queueOf = (participant: string): UtteranceSlot[] => {
     let q = queues.get(participant);
@@ -391,20 +362,20 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
     return q;
   };
 
-  const eligibleHeads = (text: string): UtteranceSlot[] => {
+  const unfinishedHeads = (text: string): UtteranceSlot[] => {
     const out: UtteranceSlot[] = [];
     for (const q of queues.values()) {
       const head = q[0];
-      if (head && head.text === text && !head.released && !head.finishedOnWire) out.push(head);
+      if (head && head.text === text && !head.finishedOnWire) out.push(head);
     }
     return out;
   };
 
   const checkHeldBound = (text: string, context: string, at: number): void => {
     const held = heldByText.get(text) ?? 0;
-    const eligible = eligibleHeads(text).length;
-    if (held > eligible) {
-      violations.push({ invariant: 'L4', detail: `${context}: "${text}" still has ${held} unreleased speech acquisition(s) for ${eligible} eligible utterance(s)`, at });
+    const heads = unfinishedHeads(text).length;
+    if (held > heads) {
+      violations.push({ invariant: 'L4', detail: `${context}: "${text}" still has ${held} unreleased speech acquisition(s) for ${heads} unfinished queue head(s)`, at });
     }
   };
 
@@ -414,76 +385,20 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
     if (item.kind === 'mark') {
       if (item.mark.mark === 'speech:start') {
         const text = item.mark.text;
-        const eligible = eligibleHeads(text);
+        const heads = unfinishedHeads(text);
         const held = (heldByText.get(text) ?? 0) + 1;
         heldByText.set(text, held);
-        if (held > eligible.length) {
-          violations.push({ invariant: 'L4', detail: `speech "${text}" started without an eligible active utterance`, at: i });
-        } else if (eligible.length === 1) {
-          // Only bind `started` when unambiguous; never guess across concurrent same-text peers.
-          eligible[0]!.started = true;
+        if (held > heads.length) {
+          violations.push({ invariant: 'L4', detail: `speech "${text}" started without an eligible unfinished queue head`, at: i });
         }
+        for (const h of heads) h.mayHaveStarted = true;
       } else if (item.mark.mark === 'speech:release') {
         const text = item.mark.text;
         const prev = heldByText.get(text) ?? 0;
         if (prev === 0) {
           violations.push({ invariant: 'L4', detail: `speech:release for "${text}" occurred without an open speech:start`, at: i });
         } else {
-          const next = prev - 1;
-          heldByText.set(text, next);
-          if (next === 0) {
-            // Only mark a head `released` when it is the sole eligible head for `text`.
-            const eligible = eligibleHeads(text);
-            if (eligible.length === 1) eligible[0]!.released = true;
-          }
-        }
-      }
-      continue;
-    }
-
-    if (item.kind === 'stream') {
-      const ev = item.event;
-      if (ev.type === 'spoken' || ev.type === 'cancelled' || ev.type === 'error') {
-        if (ev.type === 'error' && refusalErrorIndices.has(i)) continue;
-        const slot = activeById.get(ev.requestId);
-        if (slot) {
-          slot.finishedOnWire = true;
-          checkHeldBound(slot.text, `wire ${ev.type} for ${ev.requestId}`, i);
-          if (ev.type === 'cancelled') {
-            const q = queueOf(slot.participant);
-            if (q.every((u) => u.requestId === ev.requestId)) silentTracks.add(slot.participant);
-          }
-        }
-      } else if (ev.type === 'hushed') {
-        const hushes = hushesByParticipant.get(ev.track) ?? [];
-        const ready = hushes.find((h) => !h.hushedSeen && h.pending.size === 0);
-        if (!ready && (hasTrace || hushes.length > 0)) {
-          const remaining = hushes.length > 0
-            ? `before any hush snapshot's utterances ended (pending: ${hushes.map((h) => `[${[...h.pending].join(', ')}]`).join(', ')})`
-            : 'without a matching stream:hush asked';
-          violations.push({ invariant: 'L4', detail: `hushed sent on "${ev.track}" ${remaining}`, at: i });
-        } else if (ready) {
-          ready.hushedSeen = true;
-          for (const text of ready.texts) checkHeldBound(text, `hushed on "${ev.track}"`, i);
-        }
-        if (queueOf(ev.track).length === 0) silentTracks.add(ev.track);
-      } else if (ev.type === 'audio') {
-        const head = queueOf(ev.track)[0];
-        if (silentTracks.has(ev.track)) {
-          violations.push({ invariant: 'L4', detail: `wire audio on "${ev.track}" followed cancelled/hushed with no new utterance asked`, at: i });
-        } else if (hasTrace && !head) {
-          violations.push({ invariant: 'L4', detail: `wire audio on "${ev.track}" arrived with no active utterance`, at: i });
-        } else if (head) {
-          if (head.finishedOnWire) {
-            violations.push({ invariant: 'L4', detail: `wire audio on "${ev.track}" arrived after ${head.requestId} finished on the wire`, at: i });
-          } else if (hasSpeechMarks && !head.started && !head.hasAudio && !head.released && (heldByText.get(head.text) ?? 0) === 0) {
-            violations.push({
-              invariant: 'L4',
-              detail: `wire audio on "${ev.track}" arrived before queued utterance ${head.requestId} ("${head.text}") started speech`,
-              at: i,
-            });
-          }
-          head.hasAudio = true;
+          heldByText.set(text, prev - 1);
         }
       }
       continue;
@@ -491,22 +406,49 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
 
     if (item.kind === 'trace') {
       const ev = item.event;
-      if (ev.type === 'stream:utterance') {
+      const sent = sentMessage(ev);
+      if (sent) {
+        if (sent.type === 'spoken' || sent.type === 'cancelled' || sent.type === 'error') {
+          if (sent.type === 'error' && refusalSentIndices.has(i)) continue;
+          const slot = activeById.get(sent.requestId);
+          if (slot) {
+            slot.finishedOnWire = true;
+            checkHeldBound(slot.text, `outbound ${sent.type} for ${sent.requestId}`, i);
+          }
+        } else if (sent.type === 'hushed') {
+          const hushes = hushesByParticipant.get(sent.track) ?? [];
+          const ready = hushes.find((h) => !h.hushedSeen && h.pending.size === 0);
+          if (!ready) {
+            const remaining = hushes.length > 0
+              ? `before any hush snapshot's utterances ended (pending: ${hushes.map((h) => `[${[...h.pending].join(', ')}]`).join(', ')})`
+              : 'without a matching stream:hush asked';
+            violations.push({ invariant: 'L4', detail: `hushed sent on "${sent.track}" ${remaining}`, at: i });
+          } else {
+            ready.hushedSeen = true;
+          }
+        } else if (sent.type === 'audio') {
+          const head = queueOf(sent.track)[0];
+          if (!head) {
+            violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent with no active utterance`, at: i });
+          } else if (head.finishedOnWire) {
+            violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent after ${head.requestId} finished on the wire`, at: i });
+          } else if (!head.mayHaveStarted) {
+            violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent before queued utterance ${head.requestId} ("${head.text}") started speech`, at: i });
+          }
+        }
+      } else if (ev.type === 'stream:utterance') {
         const u = ev as UtteranceTrace;
         if (u.step === 'asked') {
           const slot: UtteranceSlot = {
             requestId: u.requestId,
             participant: u.participant,
             text: u.text,
-            started: false,
-            hasAudio: false,
-            released: false,
+            mayHaveStarted: false,
             finishedOnWire: false,
           };
           queueOf(u.participant).push(slot);
           activeById.set(u.requestId, slot);
           cancelledWithoutReuse.delete(u.requestId);
-          silentTracks.delete(u.participant);
         } else if (u.step === 'firstAudioSent') {
           if (cancelledWithoutReuse.has(u.requestId)) {
             violations.push({ invariant: 'L4', detail: `firstAudioSent for cancelled utterance ${u.requestId} appeared after cancel ending`, at: i });
@@ -519,7 +461,6 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
           const idx = q.findIndex((s) => s.requestId === u.requestId);
           if (idx !== -1) q.splice(idx, 1);
           if (slot) checkHeldBound(slot.text, `trace ended (${u.ending}) for ${u.requestId}`, i);
-          if (u.ending === 'cancelled' && q.length === 0) silentTracks.add(u.participant);
           for (const hush of hushesByParticipant.get(u.participant) ?? []) {
             hush.pending.delete(u.requestId);
           }
@@ -527,11 +468,9 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
       } else if (ev.type === 'stream:hush') {
         const h = ev as HushTrace;
         if (h.step === 'asked') {
-          const q = queueOf(h.participant);
           const list = hushesByParticipant.get(h.participant) ?? [];
           list.push({
-            pending: new Set(q.map((s) => s.requestId)),
-            texts: new Set(q.map((s) => s.text)),
+            pending: new Set(queueOf(h.participant).map((s) => s.requestId)),
             hushedSeen: false,
           });
           hushesByParticipant.set(h.participant, list);
@@ -553,15 +492,14 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
 
 /**
  * L5 Record-and-view-say-one-thing:
- * Every engine-sent `Said` event (`track`, `end`, `hearing`, `heard`, `spoken`, `hushed`) on `streamEvents`
- * matches the engine-sent `Said` facts on `facts` in exact order and payload.
+ * Every engine-sent `Said` event (`track`, `end`, `hearing`, `heard`, `spoken`, `hushed`) sent via
+ * `stream:sent` is matched in exact order and payload by both `streamEvents` (view wire) and
+ * `facts` (harness record). When a stream closes mid-delivery (`view.leave()` dropping trailing
+ * wire sends, or close halting `join` before popping the final turn's buffered fact), the stopped
+ * side must remain an exact prefix of `stream:sent`; without close, lengths must match exactly.
  */
 export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
-  // Two-pass classification: collect all engine-announced track names first so a rejected view
-  // attempt to claim an app track name never strips the engine's own track from `facts`.
-  const engineTrackNames = new Set<string>(
-    run.streamEvents.filter((ev): ev is LiveTrack => ev.type === 'track').map((ev) => ev.track),
-  );
+  const engineTrackNames = engineTracksOf(run);
   const viewTrackNames = new Set<string>();
   for (const ev of run.traceEvents) {
     if (ev.type !== 'stream:received') continue;
@@ -572,6 +510,11 @@ export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
     }
   }
 
+  const fromEngine: TracedSentMessage[] = [];
+  for (const ev of run.traceEvents) {
+    const msg = sentMessage(ev);
+    if (msg && isIn(SAID_TYPES, msg.type)) fromEngine.push(msg);
+  }
   const fromWire = run.streamEvents.filter((ev) => isIn(SAID_TYPES, ev.type));
   const fromRecord = run.facts.filter((fact) => {
     if (!isIn(SAID_TYPES, fact.type)) return false;
@@ -579,22 +522,26 @@ export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
     return true;
   });
 
-  if (fromWire.length !== fromRecord.length) {
-    return fail(
-      'L5',
-      `streamEvents has ${fromWire.length} Said event(s) (${fromWire.map((e) => e.type).join(', ')}) while facts has ${fromRecord.length} (${fromRecord.map((f) => f.type).join(', ')})`,
-    );
-  }
+  const closed = run.traceEvents.some((ev) => ev.type === 'stream:closed');
 
-  for (let i = 0; i < fromWire.length; i++) {
-    const a = JSON.stringify(fromWire[i]);
-    const b = JSON.stringify(fromRecord[i]);
-    if (a !== b) {
-      return fail('L5', `Said entry #${i} diverged: streamEvents=${a} vs facts=${b}`, i);
+  const checkPrefix = (label: string, actual: readonly unknown[]): PredicateResult | undefined => {
+    if (actual.length > fromEngine.length) {
+      return fail('L5', `${label} has ${actual.length} Said event(s) but stream:sent only emitted ${fromEngine.length}`);
     }
-  }
+    if (!closed && actual.length !== fromEngine.length) {
+      return fail('L5', `${label} has ${actual.length} Said event(s) while stream:sent has ${fromEngine.length}`);
+    }
+    for (let i = 0; i < actual.length; i++) {
+      const a = JSON.stringify(fromEngine[i]);
+      const b = JSON.stringify(actual[i]);
+      if (a !== b) {
+        return fail('L5', `${label} Said entry #${i} diverged: stream:sent=${a} vs ${label}=${b}`, i);
+      }
+    }
+    return undefined;
+  };
 
-  return ok();
+  return checkPrefix('streamEvents', fromWire) ?? checkPrefix('facts', fromRecord) ?? ok();
 }
 
 /**
@@ -604,9 +551,7 @@ export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
  */
 export function L6_viewTrackEndOnceAfterListeners(run: StreamRun): PredicateResult {
   const violations: Violation[] = [];
-  const engineTracks = new Set<string>(
-    run.streamEvents.filter((ev): ev is LiveTrack => ev.type === 'track').map((ev) => ev.track),
-  );
+  const engineTracks = engineTracksOf(run);
 
   const checkSeries = (label: string, events: readonly { type: string; track?: string }[]): void => {
     const ended = new Set<string>();
@@ -629,16 +574,18 @@ export function L6_viewTrackEndOnceAfterListeners(run: StreamRun): PredicateResu
   checkSeries('streamEvents', run.streamEvents as readonly { type: string; track?: string }[]);
   checkSeries('facts', run.facts as readonly { type: string; track?: string }[]);
 
-  // Verify no listener trace work (`stream:reading` or `stream:weighed`) occurs after `end` on the unified timeline.
   const endedOnTimeline = new Set<string>();
   for (let i = 0; i < run.entries.length; i++) {
     const item = run.entries[i]!;
-    if (item.kind === 'stream' && item.event.type === 'end') {
-      endedOnTimeline.add(item.event.track);
-    } else if (item.kind === 'trace' && (item.event.type === 'stream:reading' || item.event.type === 'stream:weighed')) {
-      const track = (item.event as { track: string }).track;
-      if (endedOnTimeline.has(track)) {
-        violations.push({ invariant: 'L6', detail: `listener trace ${item.event.type} on "${track}" appeared after end`, at: i });
+    if (item.kind === 'trace') {
+      const sent = sentMessage(item.event);
+      if (sent?.type === 'end') {
+        endedOnTimeline.add(sent.track);
+      } else if (item.event.type === 'stream:reading' || item.event.type === 'stream:weighed') {
+        const track = (item.event as { track: string }).track;
+        if (endedOnTimeline.has(track)) {
+          violations.push({ invariant: 'L6', detail: `listener trace ${item.event.type} on "${track}" appeared after end`, at: i });
+        }
       }
     }
   }
@@ -652,9 +599,9 @@ export function L6_viewTrackEndOnceAfterListeners(run: StreamRun): PredicateResu
  *   (`admissibleDigests`) in `attachments`, and places inadmissible roots (missing, corrupted, or
  *   requiring an unbound service such as `vision`) in `refused`.
  * - Neither list contains duplicates, the two lists are disjoint, and empty lists are omitted.
- * - For every typed `write` on an open view track, a matching `heard` must arrive before the next
- *   received command or run end, accounting for every unique root sent on `write.attachments` in
- *   `attachments` or `refused` (none silently dropped).
+ * - For every attachment-bearing typed `write` on an open view track, a typed `heard` on that track
+ *   must arrive in order before the next received command or run end, accounting for every unique
+ *   root sent on `write.attachments` in `attachments` or `refused` (none silently dropped).
  */
 export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult {
   const violations: Violation[] = [];
@@ -704,77 +651,68 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
     if (fact.type === 'heard') checkHeard('facts', fact, i);
   });
 
-  // Cross-check typed `write` attachments against their resulting `heard` events so roots cannot be
-  // silently dropped or left unanswered once `fromView()` moves on to the next received command.
+  // `fromView()` handles commands one at a time, so at most one write is pending at any instant.
   const viewTracks = new Map<string, 'open' | 'ended'>();
-  const pendingWrites = new Map<string, { text: string; expectedDigests: string[] }[]>();
+  let pendingWrite: { track: string; expectedDigests: string[] } | null = null;
   const checkedHeardIds = new Set<string>();
-  const engineTracks = new Set<string>(
-    run.streamEvents.filter((ev): ev is LiveTrack => ev.type === 'track').map((ev) => ev.track),
-  );
+  const engineTracks = engineTracksOf(run);
 
   const checkWriteHeard = (heard: Extract<LiveFact, { type: 'heard' }>, at: number): void => {
     if (heard.startSample !== heard.endSample || checkedHeardIds.has(heard.id)) return;
     checkedHeardIds.add(heard.id);
-    const list = pendingWrites.get(heard.track);
-    if (!list || list.length === 0) return;
-    const idx = list.findIndex((w) => w.text === heard.text);
-    if (idx === -1) return;
-    const [write] = list.splice(idx, 1);
+    if (!pendingWrite || pendingWrite.track !== heard.track) return;
+    const write = pendingWrite;
+    pendingWrite = null;
     const accounted = new Set([
       ...(heard.attachments ?? []).map((r) => r.digest),
       ...(heard.refused ?? []).map((r) => r.digest),
     ]);
-    for (const digest of write!.expectedDigests) {
+    for (const digest of write.expectedDigests) {
       if (!accounted.has(digest)) {
         violations.push({ invariant: 'L7', detail: `heard ${heard.id} silently dropped write root ${digest}`, at });
       }
     }
   };
 
-  const flushPendingWrites = (reason: string, at?: number): void => {
-    for (const [track, list] of pendingWrites) {
-      for (const w of list) {
-        if (w.expectedDigests.length > 0) {
-          violations.push({
-            invariant: 'L7',
-            detail: `write on "${track}" with ${w.expectedDigests.length} root(s) had no matching heard ${reason}`,
-            ...(at !== undefined ? { at } : {}),
-          });
-        }
-      }
-      list.length = 0;
+  const flushPendingWrite = (reason: string, at?: number): void => {
+    if (!pendingWrite) return;
+    const { track, expectedDigests } = pendingWrite;
+    pendingWrite = null;
+    if (expectedDigests.length > 0) {
+      violations.push({
+        invariant: 'L7',
+        detail: `write on "${track}" with ${expectedDigests.length} root(s) had no matching heard ${reason}`,
+        ...(at !== undefined ? { at } : {}),
+      });
     }
   };
 
   for (let i = 0; i < run.entries.length; i++) {
     const item = run.entries[i]!;
     if (item.kind === 'trace' && item.event.type === 'stream:received') {
-      // `fromView` handles commands sequentially, so any earlier attachment-bearing write has finished.
-      flushPendingWrites('before next received message', i);
+      flushPendingWrite('before next received message', i);
       const rec = item.event as ReceivedTrace;
       if (!rec.valid || typeof rec.message !== 'object' || rec.message === null) continue;
-      const msg = rec.message as { type?: string; track?: string; text?: string; attachments?: Descriptor[] };
+      const msg = rec.message as { type?: string; track?: string; attachments?: Descriptor[] };
       if (msg.type === 'track' && typeof msg.track === 'string' && !engineTracks.has(msg.track)) {
-        // Production ignores duplicate `track` announcements (`ownerOf(track) === 'view'`), preserving `ended`.
         if (!viewTracks.has(msg.track)) viewTracks.set(msg.track, 'open');
       } else if (msg.type === 'end' && typeof msg.track === 'string') {
         if (viewTracks.get(msg.track) === 'open') viewTracks.set(msg.track, 'ended');
       } else if (msg.type === 'write' && typeof msg.track === 'string' && viewTracks.get(msg.track) === 'open') {
-        const expectedDigests = [...new Set((msg.attachments ?? []).map((r) => r.digest))];
-        const list = pendingWrites.get(msg.track) ?? [];
-        list.push({ text: msg.text ?? '', expectedDigests });
-        pendingWrites.set(msg.track, list);
+        pendingWrite = {
+          track: msg.track,
+          expectedDigests: [...new Set((msg.attachments ?? []).map((r) => r.digest))],
+        };
       }
-    } else if (item.kind === 'trace' && item.event.type === 'stream:sent') {
-      const msg = (item.event as { message?: LiveStreamEvent }).message;
-      if (msg?.type === 'heard') checkWriteHeard(msg, i);
+    } else if (item.kind === 'trace') {
+      const sent = sentMessage(item.event);
+      if (sent?.type === 'heard') checkWriteHeard(sent, i);
     } else if (item.kind === 'stream' && item.event.type === 'heard') {
       checkWriteHeard(item.event, i);
     }
   }
 
-  flushPendingWrites('before the run ended');
+  flushPendingWrite('before the run ended');
 
   return violations.length === 0 ? ok() : { ok: false, violations };
 }
@@ -890,6 +828,11 @@ export function L8_closingOrder(run: StreamRun): PredicateResult {
           if (scope.closedAt !== -1 && i > scope.closedAt) {
             violations.push({ invariant: 'L8', detail: `stream:closed emitted after its live:stream scope closed`, at: i });
           }
+        }
+      } else if (ev.type.startsWith('stream:') && ev.parentTraceId !== null) {
+        const scope = streamScopes.get(ev.parentTraceId);
+        if (scope && scope.closedAt !== -1 && i > scope.closedAt) {
+          violations.push({ invariant: 'L8', detail: `${ev.type} emitted after its live:stream scope closed`, at: i });
         }
       }
     }
