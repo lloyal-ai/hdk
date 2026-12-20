@@ -21,7 +21,6 @@ What is this repository's to say:
 
 - **Stage by path**, exactly what belongs in the commit: the judge reads the index, so a broader `git add` makes it review work you were not committing.
 - **A refusal names one decision.** Make it, then commit again; or split the commit when the decision is really that the change belongs on its own.
-- **Re-audit after a rewrite.** When revising code for a gate refusal or review comment, re-walk the touched state transitions whole rather than patching only the flagged line; second-order bugs hide between the old state and the new guard.
 - **Book a deferral.** Work deliberately left out is an issue named in the commit message; an exception nobody can find later is not an answer.
 
 ## Native context boundary
@@ -37,7 +36,7 @@ What is this repository's to say:
 - Read the relevant implementation, tests, instructions, and current diff before changing code. Keep changes targeted and preserve unrelated user work.
 - All package and application layers must have clear responsibilities. Keep native details out of UI; compose reusable mechanics in their owning packages.
 - Verify the behavior affected by the change. Distinguish source inspection, typechecks, automated tests, real-model runs, and measurements in reports.
-- Check state transitions adversarially against the owning source. Before committing stateful code or invariants, inspect every keyed map, counter, and terminal guard for three failure modes and test them explicitly: reuse after release (an ID, track, or slot re-entered after completion), activity after terminal state (events or work starting after close, cancel, hush, end, or prune), and non-standard exits (scope teardown, abort, or error paths that skip normal announcements).
+- Apply [PRINCIPLES.md](PRINCIPLES.md) to tests and invariants with the same bar as production code: read callees and existing tests whole, verify stateful transitions (reuse, concurrency, post-terminal, teardown) against one source of truth rather than patching heuristics, and re-audit whole after any rewrite.
 - Integration tests, locally and in CI, must use their intended models: SmolLM2 for text, Qwen3.5-4B with its vision projector for image projection and strict multimodal checks, Qwen3-ASR with its audio projector for audio, and the designated embedding model for embeddings. The point is that every test runs on the model scoped to what it tests: a reasoning test never runs on a model that cannot reason, and CI never substitutes a smaller model. Select each model explicitly. This is not a limit on how many models one process loads; a test that composes several models, as a harness does, loads each one it needs. Never use text-only SmolLM for multimodal tests or weaken grounded image assertions with a mechanics-only substitute.
 - For local Node/SDK native runtime tests, set `LLOYAL_LOCAL=1` and verify package resolution reaches the intended local Node checkout. Direct C++ integration runners bypass that loader switch; verify their include paths and linked local engine artifacts instead.
 - Preserve approved public wording and design. Explain factual corrections; avoid em dashes in new public copy and unrequested README rewrites.
