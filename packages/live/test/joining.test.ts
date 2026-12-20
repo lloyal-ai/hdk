@@ -492,4 +492,26 @@ describe('a stream, as the harness holds it', () => {
     });
     expect(failed.find((line) => line.includes('"type":"closed"'))).toContain('"message":"the stage fell over"');
   });
+
+  it('cleans up ensure handlers and spawned children when a finite join returns while keeping the stream open', async () => {
+    let cleaned = false;
+    let streamAddress = '';
+    const lines = await session({ speech: { long: 'endless', after: [2] }, options: { *join(stream) {
+      yield* ensure(() => { cleaned = true; });
+      yield* spawn(function* () { try { yield* stream.speak('long'); } catch { /* halted on join return */ } });
+      yield* sleep(5);
+    } } }, function* (s) {
+      streamAddress = yield* s.open();
+      const view = s.hand(streamAddress);
+      yield* s.until(() => cleaned);
+      yield* s.until(has('"cancelled"'));
+      // Stream stays open after finite join cleans up.
+      view.say({ type: 'speak', requestId: 'after-1', text: 'after' });
+      yield* s.until(has('"spoken"'));
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream: streamAddress });
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(cleaned).toBe(true);
+    expect(lines.some((line) => line.includes('"requestId":"after-1"') && line.includes('"spoken"'))).toBe(true);
+  });
 });

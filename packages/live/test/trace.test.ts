@@ -47,7 +47,7 @@ describe('the stream trace', () => {
     expect(sent).toContainEqual(expect.objectContaining({ type: 'spoken', requestId: 'say-1' }));
     expect(JSON.stringify(sent)).not.toContain('pcm');
 
-    expect(trace.ofType('stream:utterance').map((e) => [e.step, e.step === 'asked' ? e.text : e.step === 'firstAudioSent' ? e.startSample : e.step === 'ended' ? e.ending : e.by]))
+    expect(trace.ofType('stream:utterance').map((e) => [e.step, e.step === 'asked' ? e.text : e.step === 'refused' ? e.reason : e.step === 'firstAudioSent' ? e.startSample : e.step === 'ended' ? e.ending : e.by]))
       .toEqual([['asked', 'hello'], ['firstAudioSent', 0], ['ended', 'spoken']]);
     expect(trace.ofType('stream:closed')[0]).toMatchObject({ retained: [] });
     expect(trace.ofType('stream:closed')[0]?.reason).toBeUndefined();
@@ -114,5 +114,25 @@ describe('the stream trace', () => {
     expect(events).toEqual(expect.arrayContaining(['asked:1', 'done', 'hushed']));
     expect(events.indexOf('asked:1')).toBeLessThan(events.indexOf('hushed'));
     expect(events.indexOf('hushed')).toBeLessThan(events.indexOf('done'));
+  });
+
+  it('records a refused speak with its reason before sending the wire error', async () => {
+    const trace = new CapturingTrace();
+    await session({ speech: { long: 'endless' }, trace }, function* (s) {
+      const stream = yield* s.open();
+      const view = s.hand(stream);
+      view.say({ type: 'speak', requestId: 'say-1', text: 'long' });
+      yield* s.until(has('audio agent 0+'));
+      view.say({ type: 'speak', requestId: 'say-1', text: 'dup' });
+      yield* s.until(has('"error"'));
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
+      yield* s.until(has('"live:closed"'));
+    });
+    const refused = trace.ofType('stream:utterance').filter((e) => e.step === 'refused');
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ requestId: 'say-1', participant: 'agent', step: 'refused' });
+    expect(refused[0]!.reason.length).toBeGreaterThan(0);
+    const refusedIdx = trace.events.indexOf(refused[0]!);
+    expect(trace.events[refusedIdx + 1]).toMatchObject({ type: 'stream:sent', message: { type: 'error', requestId: 'say-1', message: refused[0]!.reason } });
   });
 });

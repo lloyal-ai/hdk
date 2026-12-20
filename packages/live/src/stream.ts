@@ -23,7 +23,7 @@
  * @category Live
  */
 import { randomUUID } from 'node:crypto';
-import { createChannel, createQueue, each, race, spawn, withResolvers } from 'effection';
+import { createChannel, createQueue, each, race, scoped, spawn, suspend, withResolvers } from 'effection';
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
@@ -195,18 +195,18 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
       rest(utterance);
       if (utterance.cancelled) {
         say({ type: 'cancelled', requestId });
-        utterance.end({ cancelled: true });
         trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'cancelled' });
+        utterance.end({ cancelled: true });
       } else {
         const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
         yield* report(spoken);
-        utterance.end({ spoken });
         trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'spoken' });
+        utterance.end({ spoken });
       }
     } catch (error) {
       say({ type: 'error', requestId, message: reason(error) });
-      utterance.end({ failed: error });
       trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'failed' });
+      utterance.end({ failed: error });
     } finally {
       ended(utterance);
     }
@@ -325,7 +325,10 @@ export function* serveStream(
     *speak(command) {
       const { requestId, text, participant = AGENT, pauseAfterMs } = command;
       const refused = refusals.map((refusal) => refusal(command, participant)).find((why) => why !== undefined);
-      if (refused !== undefined) return say({ type: 'error', requestId, message: refused });
+      if (refused !== undefined) {
+        trace.write({ type: 'stream:utterance', requestId, participant, step: 'refused', reason: refused });
+        return say({ type: 'error', requestId, message: refused });
+      }
       ask({ requestId, text, participant, pauseAfterMs });
     },
     *cancel({ requestId }) {
@@ -436,13 +439,14 @@ export function* serveStream(
     },
   };
 
-  if (join) {
-    // The harness's reading of the record starts before the harness does, so it misses nothing.
-    const facts = yield* record;
-    yield* spawn(() => join({ ...stream, facts }));
-  }
+  // Subscribe to the record before anything runs so `join` misses nothing, and place `join` last in
+  // the race so LIFO teardown halts `join` (its speaks and hushes) before `voices` releases speech.
+  // Run `join` inside its own `scoped` block before `suspend()` so a finite `join` cleans up its
+  // `ensure` handlers and spawned children on return while keeping the stream open.
+  const facts = join ? (yield* record) : undefined;
   yield* race([
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
+    ...(join && facts ? [(function* () { yield* scoped(() => join({ ...stream, facts })); yield* suspend(); })()] : []),
   ]);
 }

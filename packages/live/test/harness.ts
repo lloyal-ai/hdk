@@ -5,7 +5,7 @@
  * Everything the view could observe, on the command wire or on a stream's channel, and everything the engine
  * does, lands on one timeline, so a test can say what happened before what.
  */
-import { ensure, resource, run, sleep } from 'effection';
+import { resource, run, sleep } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
@@ -19,6 +19,26 @@ import type { LiveCommandsOptions } from '../src/commands';
 import type { LiveFact } from '../src/stream';
 
 export type Plan = readonly number[] | 'endless' | Error;
+
+/** Structured lifecycle marks placed on a session's timeline beside wire and stream events. */
+export type HarnessMark =
+  | { readonly mark: 'speech:start'; readonly text: string; readonly voice?: string }
+  | { readonly mark: 'speech:release'; readonly text: string }
+  | { readonly mark: 'view:leave' }
+  | { readonly mark: 'channel:close' };
+
+export function isHarnessMark(entry: unknown): entry is HarnessMark {
+  return typeof entry === 'object' && entry !== null && 'mark' in entry;
+}
+
+function formatMark(entry: HarnessMark): string {
+  switch (entry.mark) {
+    case 'speech:start': return `engine starts "${entry.text}"${entry.voice ? ` in ${entry.voice}` : ''}`;
+    case 'speech:release': return `engine lets go of "${entry.text}"`;
+    case 'view:leave': return 'the view leaves';
+    case 'channel:close': return 'the engine closes the channel';
+  }
+}
 
 /** A trace writer that keeps every event for a scenario's assertions. */
 export class CapturingTrace implements TraceWriter {
@@ -35,35 +55,36 @@ export class CapturingTrace implements TraceWriter {
 /** A speech service that makes the chunks a text is scripted to, one per turn of the event loop, and records when
  *  it is handed an utterance, in which voice when it is given one, and when it has let go of it. Letting go takes a
  *  turn, as a native call does. */
-export function fakeSpeech(timeline: unknown[], script: Record<string, Plan> = {}): Speech {
+export function fakeSpeech(timeline: { push(entry: unknown): void }, script: Record<string, Plan> = {}): Speech {
   return {
     sampleRate: 24_000,
     speak: (text, voice) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
-      timeline.push(`engine starts "${text}"${voice ? ` in ${voice.digest}` : ''}`);
-      yield* ensure(function* () {
-        yield* sleep(0);
-        timeline.push(`engine lets go of "${text}"`);
-      });
       const plan = script[text] ?? [2];
       let made = 0;
       let samples = 0;
-      yield* provide({
-        *next() {
-          yield* sleep(0);
-          if (plan instanceof Error) throw plan;
-          if (plan !== 'endless' && made === plan.length) return { done: true, value: { samples } };
-          const size = plan === 'endless' ? 1 : plan[made]!;
-          made += 1;
-          samples += size;
-          return { done: false, value: new Float32Array(size).fill(made) };
-        },
-      });
+      timeline.push({ mark: 'speech:start', text, ...(voice ? { voice: voice.digest } : {}) } satisfies HarnessMark);
+      try {
+        yield* provide({
+          *next() {
+            yield* sleep(0);
+            if (plan instanceof Error) throw plan;
+            if (plan !== 'endless' && made === plan.length) return { done: true, value: { samples } };
+            const size = plan === 'endless' ? 1 : plan[made]!;
+            made += 1;
+            samples += size;
+            return { done: false, value: new Float32Array(size).fill(made) };
+          },
+        });
+      } finally {
+        yield* sleep(0);
+        timeline.push({ mark: 'speech:release', text } satisfies HarnessMark);
+      }
     }),
   };
 }
 
 /** The engine's end of one stream's channel, as the shell hands it over; the test speaks as the view. */
-export function channelToView(timeline: unknown[]) {
+export function channelToView(timeline: { push(entry: unknown): void }) {
   const listeners = new Set<(message: unknown) => void>();
   const closers = new Set<() => void>();
   let closed = false;
@@ -80,12 +101,15 @@ export function channelToView(timeline: unknown[]) {
       closers.add(listener);
       return () => closers.delete(listener);
     },
-    close() { timeline.push('the engine closes the channel'); gone(); },
+    close() { timeline.push({ mark: 'channel:close' } satisfies HarnessMark); gone(); },
   };
   return {
     channel,
     say: (message: unknown): void => { for (const listener of [...listeners]) listener(message); },
-    leave: gone,
+    leave(): void {
+      if (!closed) timeline.push({ mark: 'view:leave' } satisfies HarnessMark);
+      gone();
+    },
     get closed() { return closed; },
   };
 }
@@ -105,6 +129,7 @@ export interface Session {
 export function shown(timeline: unknown[]): string[] {
   return timeline.map((entry) => {
     if (typeof entry === 'string') return entry;
+    if (isHarnessMark(entry)) return formatMark(entry);
     const event = entry as { type: string; track?: string; startSample?: number; pcm?: Float32Array };
     return event.type === 'audio' ? `audio ${event.track} ${event.startSample}+${event.pcm!.length}` : JSON.stringify(entry);
   });
@@ -129,16 +154,19 @@ export async function session(
     options?: Omit<LiveCommandsOptions, 'wire'>;
     /** A trace writer to install for the session. */
     trace?: TraceWriter;
+    /** Optional synchronous observer invoked for every entry pushed onto `timeline`. */
+    observe?: (entry: unknown) => void;
   },
   body: (s: Session) => Operation<void>,
 ): Promise<string[]> {
   const timeline: unknown[] = [];
+  const sink = setup.observe ? { push(entry: unknown) { timeline.push(entry); setup.observe!(entry); } } : timeline;
   let lines: string[] = [];
   let listener: ((stream: string, channel: EngineChannel) => void) | undefined;
   const channels: LiveChannels = { onChannel(l) { listener = l; return () => { listener = undefined; }; } };
   await run(function* () {
     yield* Services.set({
-      ...(setup.speech !== false ? { speech: fakeSpeech(timeline, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
+      ...(setup.speech !== false ? { speech: fakeSpeech(sink, (setup.speech ?? {}) as Record<string, Plan>) } : {}),
       ...(setup.transcription ? { transcription: setup.transcription } : {}),
       ...(setup.turns ? { 'transcription-turn-detection': setup.turns } : {}),
       ...(setup.vision ? { vision: setup.vision } : {}),
@@ -148,7 +176,7 @@ export async function session(
     if (setup.attachments) yield* Attachments.set(setup.attachments);
     if (setup.trace) yield* Trace.set(setup.trace);
     const group = yield* useLiveCommands({
-      wire: { *send(event) { timeline.push(event); } },
+      wire: { *send(event) { sink.push(event); } },
       ...setup.options,
     });
     /** Wait until the timeline shows something, or say what it showed when it never did. */
@@ -164,7 +192,7 @@ export async function session(
       group,
       until,
       hand(stream) {
-        const view = channelToView(timeline);
+        const view = channelToView(sink);
         listener?.(stream, view.channel);
         return view;
       },

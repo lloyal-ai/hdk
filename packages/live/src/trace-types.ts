@@ -23,6 +23,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     /** Each step of something asked to be spoken. */
     'stream:utterance': { requestId: string; participant: string } & (
       | { step: 'asked'; text: string }
+      | { step: 'refused'; reason: string }
       | { step: 'firstAudioSent'; startSample: number }
       | { step: 'cancelAsked'; by: 'view' | 'hush' | 'asker' }
       | { step: 'ended'; ending: 'spoken' | 'cancelled' | 'failed' }
