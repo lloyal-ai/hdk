@@ -1,8 +1,8 @@
 /**
  * Unified desktop media and display-capture permission policy:
- * microphone, camera, and video-only screen sharing reach app-owned windows after per-surface
- * OS consent; display audio, foreign windows, missing user gestures, and destroyed frames are
- * denied cleanly without throwing.
+ * microphone, camera, and video-only screen sharing reach authorized windows and origins
+ * after per-surface OS consent; display audio, foreign windows, foreign origins,
+ * missing user gestures, and destroyed frames are denied cleanly without throwing.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +17,7 @@ const electron = vi.hoisted(() => ({
   asked: [] as string[],
   answer: { microphone: true, camera: true },
   opened: [] as string[],
+  openExternalError: null as Error | null,
   shown: [] as { parent: unknown; type?: string; message: string; detail?: string; buttons: string[]; cancelId?: number }[],
   choice: 0,
   sources: [] as { id: string; name: string }[],
@@ -46,7 +47,12 @@ vi.mock('electron', () => ({
       return Promise.resolve({ response: electron.choice, checkboxChecked: false });
     },
   },
-  shell: { openExternal: (url: string) => { electron.opened.push(url); return Promise.resolve(); } },
+  shell: {
+    openExternal: (url: string) => {
+      electron.opened.push(url);
+      return electron.openExternalError ? Promise.reject(electron.openExternalError) : Promise.resolve();
+    },
+  },
   systemPreferences: {
     getMediaAccessStatus: (kind: 'microphone' | 'camera' | 'screen') => electron.status[kind],
     askForMediaAccess: (kind: 'microphone' | 'camera') => {
@@ -75,6 +81,8 @@ import {
   prepareMicrophone,
   screenConsent,
 } from '../src/media';
+import type { MediaRequestOrigin } from '../src/media';
+import { allowMicrophone } from '../src/microphone';
 import type {
   DesktopCapturerSource,
   DisplayMediaRequestHandlerHandlerRequest,
@@ -107,13 +115,39 @@ function fakeSession() {
   return { session, handlers };
 }
 
-function fakeContents(id: number, destroyed = false): WebContents & { _destroyed: boolean } {
-  const c = { id, _destroyed: destroyed, isDestroyed: () => c._destroyed };
-  return c as unknown as WebContents & { _destroyed: boolean };
+function fakeContents(id: number, destroyed = false, url = 'file:///app/index.html'): WebContents & { _destroyed: boolean; _url: string } {
+  const c = {
+    id,
+    _destroyed: destroyed,
+    _url: url,
+    isDestroyed: () => c._destroyed,
+    getURL: () => c._url,
+  };
+  return c as unknown as WebContents & { _destroyed: boolean; _url: string };
 }
 
-function fakeFrame(owner: WebContents | undefined, detached = false): WebFrameMain & { detached: boolean } {
-  const f = { detached } as WebFrameMain & { detached: boolean };
+type FakeFrame = WebFrameMain & {
+  detached: boolean;
+  _destroyed: boolean;
+  isDestroyed: () => boolean;
+  url: string;
+  origin: string;
+};
+
+function fakeFrame(
+  owner: WebContents | undefined,
+  opts: { detached?: boolean; destroyed?: boolean; throwOnDestroyed?: boolean; url?: string; origin?: string } = {},
+): FakeFrame {
+  const f = {
+    detached: opts.detached ?? false,
+    _destroyed: opts.destroyed ?? false,
+    isDestroyed: () => {
+      if (opts.throwOnDestroyed) throw new Error('RenderFrameHost disposed');
+      return f._destroyed;
+    },
+    url: opts.url ?? 'file:///app/index.html',
+    origin: opts.origin ?? 'file://',
+  } as FakeFrame;
   if (owner !== undefined) electron.frameOwners.set(f, owner);
   return f;
 }
@@ -131,6 +165,7 @@ async function askDisplay(
   request: {
     frame?: WebFrameMain | null;
     getFrame?: () => WebFrameMain | null;
+    securityOrigin?: string;
     videoRequested?: boolean;
     audioRequested?: boolean;
     userGesture?: boolean;
@@ -140,7 +175,7 @@ async function askDisplay(
   const calls: (Streams | null)[] = [];
   const req = {
     get frame() { return request.getFrame ? request.getFrame() : (request.frame ?? null); },
-    securityOrigin: 'file://',
+    securityOrigin: request.securityOrigin ?? 'file://',
     videoRequested: request.videoRequested ?? true,
     audioRequested: request.audioRequested ?? false,
     userGesture: request.userGesture ?? true,
@@ -177,6 +212,7 @@ afterEach(() => {
   electron.asked = [];
   electron.answer = { microphone: true, camera: true };
   electron.opened = [];
+  electron.openExternalError = null;
   electron.shown = [];
   electron.choice = 0;
   electron.sources = [];
@@ -194,19 +230,20 @@ describe('allowMedia permission check and request policy', () => {
     const { session, handlers } = fakeSession();
     const mic = vi.fn(async () => true);
     const cam = vi.fn(async () => true);
+    const screen = vi.fn(async () => true);
 
-    allowMedia(session, (c) => c === ours, { consent: { microphone: mic, camera: cam } });
+    allowMedia(session, (c) => c === ours, { consent: { microphone: mic, camera: cam, screen } });
 
     // Check handler
     expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(true);
     expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
     expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'unknown' } as never)).toBe(false);
     expect(handlers.check!(ours, 'media', 'file://', {} as never)).toBe(false);
-    expect(handlers.check!(ours, 'display-capture', 'file://', {} as never)).toBe(true);
+    expect(handlers.check!(ours, 'display-capture' as never, 'file://', {} as never)).toBe(true);
     expect(handlers.check!(theirs, 'media', 'file://', { mediaType: 'video' } as never)).toBe(false);
-    expect(handlers.check!(theirs, 'display-capture', 'file://', {} as never)).toBe(false);
+    expect(handlers.check!(theirs, 'display-capture' as never, 'file://', {} as never)).toBe(false);
     expect(handlers.check!(null, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
-    expect(handlers.check!(null, 'display-capture', 'file://', {} as never)).toBe(false);
+    expect(handlers.check!(null, 'display-capture' as never, 'file://', {} as never)).toBe(false);
     expect(handlers.check!(ours, 'geolocation', 'file://', {} as never)).toBe(false);
 
     // Request handler
@@ -221,19 +258,62 @@ describe('allowMedia permission check and request policy', () => {
     expect(mic).toHaveBeenCalledTimes(2);
     expect(cam).toHaveBeenCalledTimes(2);
 
-    // Electron passes `PermissionRequest` (no mediaTypes) for `display-capture`.
-    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true, requestingUrl: 'file://' })).toBe(true);
+    // Electron passes `PermissionRequest` (no mediaTypes) for `display-capture`; screen consent is enforced here too.
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true, requestingUrl: 'file:///app/index.html' })).toBe(true);
+    expect(screen).toHaveBeenCalledExactlyOnceWith(ours);
 
     // Refusals: empty/invalid mediaTypes, foreign contents, other permissions
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(false);
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio', 'unknown'] })).toBe(false);
     expect(await askPermission(handlers, ours, 'media', {})).toBe(false);
     expect(await askPermission(handlers, theirs, 'media', { mediaTypes: ['video'] })).toBe(false);
-    expect(await askPermission(handlers, theirs, 'display-capture', { isMainFrame: true, requestingUrl: 'file://' })).toBe(false);
+    expect(await askPermission(handlers, theirs, 'display-capture', { isMainFrame: true, requestingUrl: 'file:///app/index.html' })).toBe(false);
     expect(await askPermission(handlers, ours, 'notifications', {})).toBe(false);
   });
 
-  it('requires every requested mediaType to pass and denies on refusal or error', async () => {
+  it('passes one normalized MediaRequestOrigin per check, request, and display call', async () => {
+    const ours = fakeContents(1);
+    const { session, handlers } = fakeSession();
+    const seen: MediaRequestOrigin[] = [];
+    const allows = vi.fn((c: WebContents | null, req: MediaRequestOrigin) => {
+      seen.push(req);
+      return c === ours && req.origins.every((o) => o === 'http://localhost:5173');
+    });
+    electron.sources = [SCREEN_1];
+    allowMedia(session, allows, { consent: { microphone: async () => true, screen: async () => true } });
+
+    expect(handlers.check!(ours, 'media', 'https://evil.example', {
+      mediaType: 'audio',
+      requestingUrl: 'http://localhost:5173/call',
+      securityOrigin: 'http://localhost:5173',
+    } as never)).toBe(false);
+    expect(allows).toHaveBeenCalledTimes(1);
+    expect(seen[0]).toEqual({
+      url: 'http://localhost:5173/call',
+      origins: ['http://localhost:5173', 'https://evil.example'],
+    });
+
+    expect(await askPermission(handlers, ours, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/call',
+      securityOrigin: 'http://localhost:5173',
+    })).toBe(true);
+    expect(allows).toHaveBeenCalledTimes(2);
+    expect(seen[1]).toEqual({
+      url: 'http://localhost:5173/call',
+      origins: ['http://localhost:5173'],
+    });
+
+    const spoofFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'https://evil.example' });
+    expect((await askDisplay(handlers, { frame: spoofFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
+    expect(allows).toHaveBeenCalledTimes(3);
+    expect(seen[2]).toEqual({
+      url: 'http://localhost:5173/call',
+      origins: ['http://localhost:5173', 'https://evil.example'],
+    });
+  });
+
+  it('requires every requested mediaType and display-capture consent to pass and denies on refusal or error', async () => {
     const ours = fakeContents(1);
     const { session, handlers } = fakeSession();
 
@@ -247,6 +327,33 @@ describe('allowMedia permission check and request policy', () => {
 
     allowMedia(session, () => true, { consent: { camera: async () => { throw new Error('tcc error'); } } });
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['video'] })).toBe(false);
+
+    allowMedia(session, () => true, { consent: { screen: async () => false } });
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+
+    allowMedia(session, () => true, { consent: { screen: async () => { throw new Error('screen tcc error'); } } });
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+  });
+
+  it('revokes an existing display-capture handler when switching a session from allowMedia to allowMicrophone', async () => {
+    const ours = fakeContents(1);
+    const ourFrame = fakeFrame(ours);
+    const { session, handlers } = fakeSession();
+    electron.sources = [SCREEN_1];
+
+    allowMedia(session, (c) => c === ours, { consent: { screen: async () => true } });
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{ video: SCREEN_1 }]);
+
+    // Downgrade the same session to audio-only `allowMicrophone`
+    allowMicrophone(session, (c) => c === ours, async () => true);
+    expect(handlers.displayOpts).toEqual({ useSystemPicker: false });
+    expect(handlers.check!(ours, 'display-capture' as never, 'file://', {} as never)).toBe(false);
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+
+    // Still skips destroyed/detached frames on the revoking display handler
+    expect((await askDisplay(handlers, { frame: fakeFrame(ours, { destroyed: true }) })).calls).toEqual([]);
+    expect((await askDisplay(handlers, { frame: fakeFrame(fakeContents(1, true)) })).calls).toEqual([]);
   });
 });
 
@@ -339,6 +446,17 @@ describe('separate macOS TCC consent for microphone, camera, and screen', () => 
     });
   });
 
+  it('swallows shell.openExternal rejections cleanly without changing refusal result', async () => {
+    const ours = fakeContents(1);
+    await onDarwin(async () => {
+      electron.status.camera = 'denied';
+      electron.choice = 0;
+      electron.openExternalError = new Error('System Settings unavailable');
+      expect(await cameraConsent(ours)).toBe(false);
+      expect(electron.opened).toEqual(['x-apple.systempreferences:com.apple.preference.security?Privacy_Camera']);
+    });
+  });
+
   it('falls back to a parentless dialog when WebContents or BrowserWindow is already destroyed', async () => {
     await onDarwin(async () => {
       electron.status.camera = 'denied';
@@ -357,11 +475,11 @@ describe('separate macOS TCC consent for microphone, camera, and screen', () => 
 });
 
 describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
-  it('enables useSystemPicker on macOS only when no custom pickSource is passed, and disables it off macOS', async () => {
+  it('keeps useSystemPicker disabled on every platform so display-audio refusal and screen consent always run', async () => {
     await onDarwin(async () => {
       const { session, handlers } = fakeSession();
       allowMedia(session, () => true);
-      expect(handlers.displayOpts).toEqual({ useSystemPicker: true });
+      expect(handlers.displayOpts).toEqual({ useSystemPicker: false });
 
       const { session: s2, handlers: h2 } = fakeSession();
       allowMedia(s2, () => true, { pickSource: async () => null });
@@ -385,23 +503,25 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     electron.sources = [SCREEN_1];
     allowMedia(session, (c) => c === ours, { consent: { screen } });
 
-    expect((await askDisplay(handlers, { frame: theirFrame })).calls).toEqual([null]);
-    expect((await askDisplay(handlers, { frame: orphanFrame })).calls).toEqual([null]);
-    expect((await askDisplay(handlers, { frame: ourFrame, userGesture: false })).calls).toEqual([null]);
-    expect((await askDisplay(handlers, { frame: ourFrame, videoRequested: false })).calls).toEqual([null]);
-    expect((await askDisplay(handlers, { frame: ourFrame, videoRequested: true, audioRequested: true })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: theirFrame })).calls).toEqual([{}]);
+    expect((await askDisplay(handlers, { frame: orphanFrame })).calls).toEqual([{}]);
+    expect((await askDisplay(handlers, { frame: ourFrame, userGesture: false })).calls).toEqual([{}]);
+    expect((await askDisplay(handlers, { frame: ourFrame, videoRequested: false })).calls).toEqual([{}]);
+    expect((await askDisplay(handlers, { frame: ourFrame, videoRequested: true, audioRequested: true })).calls).toEqual([{}]);
     expect(screen).not.toHaveBeenCalled();
     expect(electron.getSourcesTypes).toEqual([]);
   });
 
-  it('does not invoke callback when frame is null, detached, destroyed, disappears mid-request, or callback throws', async () => {
+  it('does not invoke callback when frame is null, detached, destroyed, throws on inspection, disappears mid-request, or callback throws', async () => {
     const ours = fakeContents(1);
     const { session, handlers } = fakeSession();
     electron.sources = [SCREEN_1];
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => true } });
 
     expect((await askDisplay(handlers, { frame: null })).calls).toEqual([]);
-    expect((await askDisplay(handlers, { frame: fakeFrame(ours, true) })).calls).toEqual([]);
+    expect((await askDisplay(handlers, { frame: fakeFrame(ours, { detached: true }) })).calls).toEqual([]);
+    expect((await askDisplay(handlers, { frame: fakeFrame(ours, { destroyed: true }) })).calls).toEqual([]);
+    expect((await askDisplay(handlers, { frame: fakeFrame(ours, { throwOnDestroyed: true }) })).calls).toEqual([]);
     expect((await askDisplay(handlers, { frame: fakeFrame(fakeContents(1, true)) })).calls).toEqual([]);
 
     // Dynamic `request.frame` getter returning null after `getSources` starts
@@ -409,8 +529,16 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     electron.onGetSources = () => { currentFrame = null; };
     expect((await askDisplay(handlers, { getFrame: () => currentFrame })).calls).toEqual([]);
 
-    // Frame detaches while awaiting `screen(contents)`
+    // Frame destroyed (`isDestroyed() === true`) while awaiting `screen(contents)`
     electron.onGetSources = null;
+    const destroyedMidRequest = fakeFrame(ours);
+    const { session: sDestroyed, handlers: hDestroyed } = fakeSession();
+    allowMedia(sDestroyed, (c) => c === ours, {
+      consent: { screen: async () => { destroyedMidRequest._destroyed = true; return true; } },
+    });
+    expect((await askDisplay(hDestroyed, { frame: destroyedMidRequest })).calls).toEqual([]);
+
+    // Frame detaches while awaiting `screen(contents)`
     const detachingFrame = fakeFrame(ours);
     const { session: sScreen, handlers: hScreen } = fakeSession();
     allowMedia(sScreen, (c) => c === ours, {
@@ -443,9 +571,9 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     const { session, handlers } = fakeSession();
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => true } });
 
-    // Zero sources -> callback(null) without showing dialog; built-in fallback requests ['screen'] only
+    // Zero sources -> callback({}) without showing dialog; built-in fallback requests ['screen'] only
     electron.sources = [];
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
     expect(electron.getSourcesTypes).toEqual([['screen']]);
     expect(electron.shown).toEqual([]);
 
@@ -466,11 +594,11 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     expect(electron.shown[0]!.buttons).toEqual([SCREEN_1.name, SCREEN_2.name, unnamed.id, 'Cancel']);
     expect(electron.shown[0]!.cancelId).toBe(3);
 
-    // Picker cancellation (Cancel button or dismissed with -1) -> returns null (never falls back to primary)
+    // Picker cancellation (Cancel button or dismissed with -1) -> denies with {} (never falls back to primary)
     electron.choice = 3;
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
     electron.choice = -1;
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
     // Standalone pickDisplaySource with empty array and null contents
     expect(await pickDisplaySource([], null)).toBeNull();
@@ -499,27 +627,27 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
 
     // Custom picker cancels or throws
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => true }, pickSource: async () => null });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
     allowMedia(session, (c) => c === ours, {
       consent: { screen: async () => true },
       pickSource: async () => { throw new Error('picker failed'); },
     });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
     // Screen consent refused or throws after getSources
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => false } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => { throw new Error('tcc threw'); } } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
     // desktopCapturer.getSources throws -> still invokes screenConsent so standing refusal is explained
     const screenOnError = vi.fn(async () => false);
     electron.onGetSources = null;
     electron.sourcesError = new Error('capturer failed');
     allowMedia(session, (c) => c === ours, { consent: { screen: screenOnError } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([null]);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
     expect(screenOnError).toHaveBeenCalledOnce();
   });
 });
