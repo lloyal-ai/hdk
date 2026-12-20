@@ -5,7 +5,7 @@
  * Everything the view could observe, on the command wire or on a stream's channel, and everything the engine
  * does, lands on one timeline, so a test can say what happened before what.
  */
-import { ensure, resource, run, sleep } from 'effection';
+import { resource, run, sleep } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { EngineChannel, LiveCommand } from '@lloyal-labs/binding';
 import type { LiveChannels } from '@lloyal-labs/binding/node';
@@ -59,25 +59,26 @@ export function fakeSpeech(timeline: { push(entry: unknown): void }, script: Rec
   return {
     sampleRate: 24_000,
     speak: (text, voice) => resource<Subscription<Float32Array, { samples: number }>>(function* (provide) {
-      timeline.push({ mark: 'speech:start', text, ...(voice ? { voice: voice.digest } : {}) } satisfies HarnessMark);
-      yield* ensure(function* () {
-        yield* sleep(0);
-        timeline.push({ mark: 'speech:release', text } satisfies HarnessMark);
-      });
       const plan = script[text] ?? [2];
       let made = 0;
       let samples = 0;
-      yield* provide({
-        *next() {
-          yield* sleep(0);
-          if (plan instanceof Error) throw plan;
-          if (plan !== 'endless' && made === plan.length) return { done: true, value: { samples } };
-          const size = plan === 'endless' ? 1 : plan[made]!;
-          made += 1;
-          samples += size;
-          return { done: false, value: new Float32Array(size).fill(made) };
-        },
-      });
+      timeline.push({ mark: 'speech:start', text, ...(voice ? { voice: voice.digest } : {}) } satisfies HarnessMark);
+      try {
+        yield* provide({
+          *next() {
+            yield* sleep(0);
+            if (plan instanceof Error) throw plan;
+            if (plan !== 'endless' && made === plan.length) return { done: true, value: { samples } };
+            const size = plan === 'endless' ? 1 : plan[made]!;
+            made += 1;
+            samples += size;
+            return { done: false, value: new Float32Array(size).fill(made) };
+          },
+        });
+      } finally {
+        yield* sleep(0);
+        timeline.push({ mark: 'speech:release', text } satisfies HarnessMark);
+      }
     }),
   };
 }

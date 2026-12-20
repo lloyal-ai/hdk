@@ -6,7 +6,7 @@
  * wire event, stream event, and trace event onto one causal timeline (`entries`).
  */
 import { expect } from 'vitest';
-import { createQueue, each, spawn, suspend } from 'effection';
+import { createQueue, each, scoped, spawn, suspend } from 'effection';
 import type { Operation } from 'effection';
 import type { LiveCommand, LiveEvent, LiveStreamEvent } from '@lloyal-labs/binding';
 import type { TraceEvent, TraceId, TraceWriter } from '@lloyal-labs/lloyal-agents';
@@ -168,7 +168,7 @@ export async function runStream(spec: StreamRunSpec): Promise<StreamRun> {
               }
               forwarded.close();
             });
-            if (spec.join) yield* spec.join({ ...joined, facts: forwarded });
+            if (spec.join) yield* scoped(() => spec.join!({ ...joined, facts: forwarded }));
             yield* suspend();
           },
         },
