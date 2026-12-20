@@ -108,6 +108,25 @@ describe('L1 utterance-ends-once', () => {
       ),
     });
     expect(L1_utteranceEndsOnce(missingTraceEnded).ok).toBe(false);
+
+    // Reused requestId: spurious error after cancelled instance 1 cannot cancel out missing wire error on failed instance 2.
+    const crossInstanceErrorMismatch = emptyRun({
+      streamEvents: [
+        { type: 'cancelled', requestId: 'r1' },
+        { type: 'error', requestId: 'r1', message: 'spurious after cancel' },
+      ],
+      traceEvents: traceOf(
+        { type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'first' }, valid: true },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'first' },
+        { type: 'stream:sent', message: { type: 'cancelled', requestId: 'r1' } },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'cancelled' },
+        { type: 'stream:sent', message: { type: 'error', requestId: 'r1', message: 'spurious after cancel' } },
+        { type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'second' }, valid: true },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'second' },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'failed' },
+      ),
+    });
+    expect(L1_utteranceEndsOnce(crossInstanceErrorMismatch).ok).toBe(false);
   });
 });
 
@@ -159,6 +178,32 @@ describe('L3 unbroken-sample-count-per-participant', () => {
         { type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(3) },
         { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 2, text: 'hi' },
       ],
+    })).ok).toBe(false);
+
+    // Omitting the utterance's first sample: audio [0, 2) followed by spoken [1, 2).
+    expect(L3_unbrokenSampleCountPerParticipant(emptyRun({
+      streamEvents: [
+        { type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(2) },
+        { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 1, endSample: 2, text: 'hi' },
+      ],
+    })).ok).toBe(false);
+
+    // Traced firstAudioSent mismatch even after an earlier cancelled utterance on the same track.
+    expect(L3_unbrokenSampleCountPerParticipant(emptyRun({
+      streamEvents: [
+        { type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(1) },
+        { type: 'cancelled', requestId: 'c1' },
+        { type: 'audio', track: 'agent', startSample: 1, pcm: new Float32Array(2) },
+        { type: 'spoken', requestId: 'r2', track: 'agent', startSample: 2, endSample: 3, text: 'hi' },
+      ],
+      traceEvents: traceOf(
+        { type: 'stream:utterance', requestId: 'c1', participant: 'agent', step: 'asked', text: 'cut' },
+        { type: 'stream:utterance', requestId: 'c1', participant: 'agent', step: 'firstAudioSent', startSample: 0 },
+        { type: 'stream:utterance', requestId: 'c1', participant: 'agent', step: 'ended', ending: 'cancelled' },
+        { type: 'stream:utterance', requestId: 'r2', participant: 'agent', step: 'asked', text: 'hi' },
+        { type: 'stream:utterance', requestId: 'r2', participant: 'agent', step: 'firstAudioSent', startSample: 1 },
+        { type: 'stream:utterance', requestId: 'r2', participant: 'agent', step: 'ended', ending: 'spoken' },
+      ),
     })).ok).toBe(false);
   });
 });
@@ -215,6 +260,24 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
       ),
     });
     expect(L4_nothingFollowsCancelledOrHushed(priorSameTextOnOtherParticipant).ok).toBe(false);
+
+    // Narrator is speaking "busy" with "hi" only queued behind it, so narrator does not hold "hi".
+    const queuedSameTextOnOtherParticipant = emptyRun({
+      observations: [
+        { mark: 'speech:start', text: 'busy' },
+        { mark: 'speech:start', text: 'hi' },
+        { type: 'cancelled', requestId: 'a1' },
+        { mark: 'speech:release', text: 'hi' },
+        { mark: 'speech:release', text: 'busy' },
+      ],
+      traceEvents: traceOf(
+        { type: 'stream:utterance', requestId: 'n1', participant: 'narrator', step: 'asked', text: 'busy' },
+        { type: 'stream:utterance', requestId: 'n2', participant: 'narrator', step: 'asked', text: 'hi' },
+        { type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'asked', text: 'hi' },
+        { type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'ended', ending: 'cancelled' },
+      ),
+    });
+    expect(L4_nothingFollowsCancelledOrHushed(queuedSameTextOnOtherParticipant).ok).toBe(false);
   });
 
   it('catches wire audio sent after cancelled or hushed sent before pre-hush utterances end', () => {
@@ -364,6 +427,15 @@ describe('L8 closing-order', () => {
     expect(L8_closingOrder(emptyRun({
       observations: [{ mark: 'channel:close' }],
       traceEvents: scopedStreamTrace({ type: 'stream:connected' }),
+    })).ok).toBe(false);
+
+    // Connected session teardown with stream:closed but missing channel:close.
+    expect(L8_closingOrder(emptyRun({
+      observations: [],
+      traceEvents: scopedStreamTrace(
+        { type: 'stream:connected' },
+        { type: 'stream:closed', retained: [] },
+      ),
     })).ok).toBe(false);
   });
 });
