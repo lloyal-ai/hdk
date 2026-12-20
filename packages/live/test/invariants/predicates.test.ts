@@ -268,6 +268,21 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
       trace({ type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'ended', ending: 'spoken' }),
     ]);
     expect(L4_nothingFollowsCancelledOrHushed(sameTextWithPauseSilence).ok).toBe(true);
+
+    // Duplicate speak refusal while original utterance still holds speech does not end the original.
+    const duplicateSpeakWhileHolding = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'hi' }, valid: true }),
+      trace({ type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'hi' }),
+      mark({ mark: 'speech:start', text: 'hi' }),
+      trace({ type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'hi' }, valid: true }),
+      trace({ type: 'stream:sent', message: { type: 'error', requestId: 'r1', message: 'duplicate' } }),
+      stream({ type: 'error', requestId: 'r1', message: 'duplicate' }),
+      stream({ type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(2) }),
+      mark({ mark: 'speech:release', text: 'hi' }),
+      stream({ type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 2, text: 'hi' }),
+      trace({ type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'spoken' }),
+    ]);
+    expect(L4_nothingFollowsCancelledOrHushed(duplicateSpeakWhileHolding).ok).toBe(true);
   });
 
   it('catches unreleased cancel, already-released peer head, queued peer, post-cancel start, and failed pre-hush holding across hushed', () => {
@@ -380,6 +395,19 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
       stream({ type: 'audio', track: 'agent', startSample: 2, pcm: new Float32Array(2) }),
     ]);
     expect(L4_nothingFollowsCancelledOrHushed(idleTrackAudio).ok).toBe(false);
+
+    // Audio arriving between wire cancelled and trace ended while a second utterance is queued.
+    const audioBetweenCancelAndEnded = buildStreamRun([
+      trace({ type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'one' }),
+      trace({ type: 'stream:utterance', requestId: 'r2', participant: 'agent', step: 'asked', text: 'two' }),
+      mark({ mark: 'speech:start', text: 'one' }),
+      stream({ type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(2) }),
+      mark({ mark: 'speech:release', text: 'one' }),
+      stream({ type: 'cancelled', requestId: 'r1' }),
+      stream({ type: 'audio', track: 'agent', startSample: 2, pcm: new Float32Array(2) }),
+      trace({ type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'cancelled' }),
+    ]);
+    expect(L4_nothingFollowsCancelledOrHushed(audioBetweenCancelAndEnded).ok).toBe(false);
   });
 });
 
@@ -452,6 +480,28 @@ describe('L7 heard-admitted-and-refused-roots', () => {
       stream({ type: 'heard', id: 'h3', track: 'user', startSample: 0, endSample: 0, text: 'hi' }),
     ], { admissibleDigests: [ROOT_A.digest] });
     expect(L7_heardAdmittedAndRefusedRoots(droppedWriteRoots).ok).toBe(false);
+
+    // Missing or mismatched heard for an attachment-bearing write before the next received command.
+    const missingHeardBeforeEnd = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'end', track: 'user' }, valid: true }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(missingHeardBeforeEnd).ok).toBe(false);
+
+    const mismatchedHeardBeforeEnd = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
+      stream({ type: 'heard', id: 'h4', track: 'user', startSample: 0, endSample: 0, text: 'different', attachments: [ROOT_A] }),
+      trace({ type: 'stream:received', message: { type: 'end', track: 'user' }, valid: true }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(mismatchedHeardBeforeEnd).ok).toBe(false);
+
+    const unansweredWriteAtEnd = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(unansweredWriteAtEnd).ok).toBe(false);
   });
 });
 
