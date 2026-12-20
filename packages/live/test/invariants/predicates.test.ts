@@ -1,6 +1,7 @@
 /**
  * Unit tests for L1-L8 predicates: every predicate is proven both to accept valid runs
- * and to catch synthetic violations of the contract it enforces.
+ * and to catch synthetic violations of the contract it enforces (including ID reuse,
+ * post-terminal activity, and session teardown without wire announcement).
  */
 import { describe, expect, it } from 'vitest';
 import { asAttachment } from '@lloyal-labs/media';
@@ -41,8 +42,8 @@ const emptyRun = (patch: Partial<StreamRun> = {}): StreamRun => ({
 });
 
 describe('L1 utterance-ends-once', () => {
-  it('accepts a single ending and a structurally refused duplicate speak request', () => {
-    const run = emptyRun({
+  it('accepts a single ending, a structurally refused duplicate speak, and sequential requestId reuse after completion', () => {
+    const withDuplicate = emptyRun({
       streamEvents: [
         { type: 'error', requestId: 'r1', message: 'duplicate' },
         { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 2, text: 'hi' },
@@ -54,10 +55,26 @@ describe('L1 utterance-ends-once', () => {
         { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'spoken' },
       ),
     });
-    expect(L1_utteranceEndsOnce(run).ok).toBe(true);
+    expect(L1_utteranceEndsOnce(withDuplicate).ok).toBe(true);
+
+    const reusedAfterCompletion = emptyRun({
+      streamEvents: [
+        { type: 'spoken', requestId: 'r1', track: 'agent', startSample: 0, endSample: 2, text: 'first' },
+        { type: 'cancelled', requestId: 'r1' },
+      ],
+      traceEvents: traceOf(
+        { type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'first' }, valid: true },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'first' },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'spoken' },
+        { type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'second' }, valid: true },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'second' },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'cancelled' },
+      ),
+    });
+    expect(L1_utteranceEndsOnce(reusedAfterCompletion).ok).toBe(true);
   });
 
-  it('catches an utterance that ends twice on the wire or emits an unrefused error beside spoken', () => {
+  it('catches double wire endings, spurious errors beside spoken, and unrefused wire errors with missing trace ended', () => {
     const doubleEnd = emptyRun({
       streamEvents: [
         { type: 'cancelled', requestId: 'r1' },
@@ -82,6 +99,15 @@ describe('L1 utterance-ends-once', () => {
       ),
     });
     expect(L1_utteranceEndsOnce(spuriousError).ok).toBe(false);
+
+    const missingTraceEnded = emptyRun({
+      streamEvents: [{ type: 'error', requestId: 'r1', message: 'speech failed' }],
+      traceEvents: traceOf(
+        { type: 'stream:received', message: { type: 'speak', requestId: 'r1', text: 'hi' }, valid: true },
+        { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'hi' },
+      ),
+    });
+    expect(L1_utteranceEndsOnce(missingTraceEnded).ok).toBe(false);
   });
 });
 
@@ -158,8 +184,8 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
     expect(L4_nothingFollowsCancelledOrHushed(run).ok).toBe(true);
   });
 
-  it('catches cancelled emitted before speech release', () => {
-    const run = emptyRun({
+  it('catches cancelled emitted before speech release even if another participant previously finished the same text', () => {
+    const simple = emptyRun({
       observations: [
         { mark: 'speech:start', text: 'long' },
         { type: 'cancelled', requestId: 'r1' },
@@ -170,10 +196,28 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
         { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'ended', ending: 'cancelled' },
       ),
     });
-    expect(L4_nothingFollowsCancelledOrHushed(run).ok).toBe(false);
+    expect(L4_nothingFollowsCancelledOrHushed(simple).ok).toBe(false);
+
+    const priorSameTextOnOtherParticipant = emptyRun({
+      observations: [
+        { mark: 'speech:start', text: 'hi' },
+        { mark: 'speech:release', text: 'hi' },
+        { type: 'spoken', requestId: 'n1', track: 'narrator', startSample: 0, endSample: 2, text: 'hi' },
+        { mark: 'speech:start', text: 'hi' },
+        { type: 'cancelled', requestId: 'a1' },
+        { mark: 'speech:release', text: 'hi' },
+      ],
+      traceEvents: traceOf(
+        { type: 'stream:utterance', requestId: 'n1', participant: 'narrator', step: 'asked', text: 'hi' },
+        { type: 'stream:utterance', requestId: 'n1', participant: 'narrator', step: 'ended', ending: 'spoken' },
+        { type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'asked', text: 'hi' },
+        { type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'ended', ending: 'cancelled' },
+      ),
+    });
+    expect(L4_nothingFollowsCancelledOrHushed(priorSameTextOnOtherParticipant).ok).toBe(false);
   });
 
-  it('catches wire audio sent after cancelled or after hushed with no new utterance asked', () => {
+  it('catches wire audio sent after cancelled or hushed sent before pre-hush utterances end', () => {
     const audioAfterCancel = emptyRun({
       traceEvents: traceOf(
         { type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'long' },
@@ -259,8 +303,8 @@ describe('L7 heard-admitted-and-refused-roots', () => {
 });
 
 describe('L8 closing-order', () => {
-  it('accepts speech release, optional closed event, channel close, and live:closed in order inside scope', () => {
-    const run = emptyRun({
+  it('accepts normal close and session teardown (no live:closed) when stream:closed is recorded in scope', () => {
+    const normalClose = emptyRun({
       observations: [
         { mark: 'speech:start', text: 'long' },
         { mark: 'speech:release', text: 'long' },
@@ -273,10 +317,23 @@ describe('L8 closing-order', () => {
         { type: 'stream:closed', reason: 'done', retained: [] },
       ),
     });
-    expect(L8_closingOrder(run).ok).toBe(true);
+    expect(L8_closingOrder(normalClose).ok).toBe(true);
+
+    const sessionTeardown = emptyRun({
+      observations: [
+        { mark: 'speech:start', text: 'long' },
+        { mark: 'speech:release', text: 'long' },
+        { mark: 'channel:close' },
+      ],
+      traceEvents: scopedStreamTrace(
+        { type: 'stream:connected' },
+        { type: 'stream:closed', retained: [] },
+      ),
+    });
+    expect(L8_closingOrder(sessionTeardown).ok).toBe(true);
   });
 
-  it('catches live:closed before channel close or channel close while speech is held', () => {
+  it('catches live:closed before channel close, speech held across close, speech started after close, and teardown missing stream:closed', () => {
     expect(L8_closingOrder(emptyRun({
       observations: [
         { type: 'live:closed', stream: 'live://1', retained: [] },
@@ -292,6 +349,21 @@ describe('L8 closing-order', () => {
         { mark: 'speech:release', text: 'long' },
       ],
       traceEvents: scopedStreamTrace({ type: 'stream:connected' }, { type: 'stream:closed', retained: [] }),
+    })).ok).toBe(false);
+
+    expect(L8_closingOrder(emptyRun({
+      observations: [
+        { mark: 'channel:close' },
+        { mark: 'speech:start', text: 'late' },
+        { mark: 'speech:release', text: 'late' },
+        { type: 'live:closed', stream: 'live://1', retained: [] },
+      ],
+      traceEvents: scopedStreamTrace({ type: 'stream:connected' }, { type: 'stream:closed', retained: [] }),
+    })).ok).toBe(false);
+
+    expect(L8_closingOrder(emptyRun({
+      observations: [{ mark: 'channel:close' }],
+      traceEvents: scopedStreamTrace({ type: 'stream:connected' }),
     })).ok).toBe(false);
   });
 });

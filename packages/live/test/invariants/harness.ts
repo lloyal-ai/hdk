@@ -68,15 +68,31 @@ export interface StreamRun {
   readonly error?: unknown;
 }
 
-const WIRE_TYPES = new Set<LiveEvent['type']>(['live:capabilities', 'live:opened', 'live:closed', 'live:error']);
-const STREAM_TYPES = new Set<LiveStreamEvent['type']>(['track', 'audio', 'spoken', 'cancelled', 'error', 'hushed', 'hearing', 'heard', 'end', 'closed']);
+const WIRE_TYPES: Record<LiveEvent['type'], true> = {
+  'live:capabilities': true,
+  'live:opened': true,
+  'live:closed': true,
+  'live:error': true,
+};
+const STREAM_TYPES: Record<LiveStreamEvent['type'], true> = {
+  track: true,
+  audio: true,
+  spoken: true,
+  cancelled: true,
+  error: true,
+  hushed: true,
+  hearing: true,
+  heard: true,
+  end: true,
+  closed: true,
+};
 
 function isWireEvent(entry: unknown): entry is LiveEvent {
-  return typeof entry === 'object' && entry !== null && WIRE_TYPES.has((entry as { type?: LiveEvent['type'] }).type as LiveEvent['type']);
+  return typeof entry === 'object' && entry !== null && Object.prototype.hasOwnProperty.call(WIRE_TYPES, (entry as { type?: string }).type ?? '');
 }
 
 function isStreamEvent(entry: unknown): entry is LiveStreamEvent {
-  return typeof entry === 'object' && entry !== null && STREAM_TYPES.has((entry as { type?: LiveStreamEvent['type'] }).type as LiveStreamEvent['type']);
+  return typeof entry === 'object' && entry !== null && Object.prototype.hasOwnProperty.call(STREAM_TYPES, (entry as { type?: string }).type ?? '');
 }
 
 function isObservation(entry: unknown): entry is StreamObservation {
