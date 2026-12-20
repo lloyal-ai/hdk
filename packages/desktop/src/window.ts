@@ -7,9 +7,9 @@
  */
 import { BrowserWindow, shell } from 'electron';
 import type { BrowserWindowConstructorOptions, Session, WebContents } from 'electron';
-import { allowMicrophone } from './microphone';
+import { allowMedia } from './media';
 
-/** The windows this host opened, and the sessions already guarding the microphone for them. */
+/** The windows this host opened, and the sessions already guarding media and screen capture for them. */
 const own = new WeakSet<WebContents>();
 const guarded = new WeakSet<Session>();
 
@@ -40,11 +40,11 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
     webPreferences: { preload: opts.preload, contextIsolation: true, sandbox: false, ...(opts.window?.webPreferences ?? {}) },
   });
   win.once('ready-to-show', () => win.show());
-  // Dictation may hold the microphone from this window only; the session's handlers are installed once.
+  // Media and screen capture reach this window only; the session's handlers are installed once.
   own.add(win.webContents);
   if (!guarded.has(win.webContents.session)) {
     guarded.add(win.webContents.session);
-    allowMicrophone(win.webContents.session, (contents) => contents !== null && own.has(contents));
+    allowMedia(win.webContents.session, (contents) => contents !== null && own.has(contents));
   }
   // Links open in the system browser; the renderer never navigates away.
   win.webContents.setWindowOpenHandler(({ url }) => {
