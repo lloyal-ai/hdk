@@ -24,6 +24,7 @@ export type Plan = readonly number[] | 'endless' | Error;
 export type HarnessMark =
   | { readonly mark: 'speech:start'; readonly text: string; readonly voice?: string }
   | { readonly mark: 'speech:release'; readonly text: string }
+  | { readonly mark: 'view:leave' }
   | { readonly mark: 'channel:close' };
 
 export function isHarnessMark(entry: unknown): entry is HarnessMark {
@@ -34,6 +35,7 @@ function formatMark(entry: HarnessMark): string {
   switch (entry.mark) {
     case 'speech:start': return `engine starts "${entry.text}"${entry.voice ? ` in ${entry.voice}` : ''}`;
     case 'speech:release': return `engine lets go of "${entry.text}"`;
+    case 'view:leave': return 'the view leaves';
     case 'channel:close': return 'the engine closes the channel';
   }
 }
@@ -103,7 +105,10 @@ export function channelToView(timeline: { push(entry: unknown): void }) {
   return {
     channel,
     say: (message: unknown): void => { for (const listener of [...listeners]) listener(message); },
-    leave: gone,
+    leave(): void {
+      if (!closed) timeline.push({ mark: 'view:leave' } satisfies HarnessMark);
+      gone();
+    },
     get closed() { return closed; },
   };
 }

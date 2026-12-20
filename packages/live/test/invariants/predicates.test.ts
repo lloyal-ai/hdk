@@ -343,6 +343,17 @@ describe('L4 nothing-follows-cancelled-or-hushed', () => {
     ]);
     expect(L4_nothingFollowsCancelledOrHushed(releasedPeerHeadBeforeEnded).ok).toBe(false);
 
+    // One speech:start for "hi" cannot authorize audio on both agent and narrator before a second acquisition.
+    const singleStartTwoSameTextTracks = buildStreamRun([
+      trace({ type: 'stream:utterance', requestId: 'a1', participant: 'agent', step: 'asked', text: 'hi' }),
+      trace({ type: 'stream:utterance', requestId: 'n1', participant: 'narrator', step: 'asked', text: 'hi' }),
+      mark({ mark: 'speech:start', text: 'hi' }),
+      ...sent({ type: 'audio', track: 'agent', startSample: 0, pcm: new Float32Array(2) }),
+      ...sent({ type: 'audio', track: 'narrator', startSample: 0, pcm: new Float32Array(2) }),
+      mark({ mark: 'speech:release', text: 'hi' }),
+    ]);
+    expect(L4_nothingFollowsCancelledOrHushed(singleStartTwoSameTextTracks).ok).toBe(false);
+
     const unreleasedCancel = buildStreamRun([
       trace({ type: 'stream:utterance', requestId: 'r1', participant: 'agent', step: 'asked', text: 'long' }),
       mark({ mark: 'speech:start', text: 'long' }),
@@ -450,18 +461,27 @@ describe('L5 record-and-view-say-one-thing', () => {
     );
     expect(L5_recordAndViewSayOneThing(run).ok).toBe(true);
 
-    // Post-leave report(heard): wire stream event is dropped on close, while stream:sent and facts both carry heard.
+    // Post-leave report(heard): wire stream event is dropped after view:leave, while stream:sent and facts both carry heard.
     const heard = { type: 'heard' as const, id: 'h1', track: 'user', startSample: 0, endSample: 0, text: 'bye' };
     const afterLeave = buildStreamRun(
-      [trace({ type: 'stream:sent', message: heard }), trace({ type: 'stream:closed', retained: [] })],
+      [mark({ mark: 'view:leave' }), trace({ type: 'stream:sent', message: heard }), trace({ type: 'stream:closed', retained: [] })],
       { facts: [heard] },
     );
     expect(L5_recordAndViewSayOneThing(afterLeave).ok).toBe(true);
   });
 
-  it('catches a Said event sent by the engine that is missing from stream.facts', () => {
+  it('catches a Said event missing from stream.facts or dropped from streamEvents on a normal close without view:leave', () => {
     const run = buildStreamRun([...sent({ type: 'hushed', track: 'agent' })], { facts: [] });
     expect(L5_recordAndViewSayOneThing(run).ok).toBe(false);
+
+    // Without view:leave, a missing wire suffix on normal close is caught.
+    const track = { type: 'track' as const, track: 'agent', participant: 'agent', sampleRate: 24_000 };
+    const hushed = { type: 'hushed' as const, track: 'agent' };
+    const droppedWireOnNormalClose = buildStreamRun(
+      [...sent(track), trace({ type: 'stream:sent', message: hushed }), trace({ type: 'stream:closed', retained: [] })],
+      { facts: [track, hushed] },
+    );
+    expect(L5_recordAndViewSayOneThing(droppedWireOnNormalClose).ok).toBe(false);
   });
 });
 
@@ -545,6 +565,20 @@ describe('L7 heard-admitted-and-refused-roots', () => {
       trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
     ], { admissibleDigests: [ROOT_A.digest] });
     expect(L7_heardAdmittedAndRefusedRoots(unansweredAfterEarlyEnd).ok).toBe(false);
+
+    // A typed heard with mismatched text does not satisfy the pending attachment-bearing write.
+    const mismatchedWriteText = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'expected', attachments: [ROOT_A] }, valid: true }),
+      ...sent({ type: 'heard', id: 'h4', track: 'user', startSample: 0, endSample: 0, text: 'different', attachments: [ROOT_A] }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(mismatchedWriteText).ok).toBe(false);
+
+    // A traced-only heard after view.leave() is still validated for inadmissible roots in attachments.
+    const tracedOnlyInadmissible = buildStreamRun([
+      trace({ type: 'stream:sent', message: { type: 'heard', id: 'h5', track: 'user', startSample: 0, endSample: 0, text: 'bye', attachments: [ROOT_B] } }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(tracedOnlyInadmissible).ok).toBe(false);
   });
 });
 

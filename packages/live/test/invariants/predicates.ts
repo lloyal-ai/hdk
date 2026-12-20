@@ -323,7 +323,7 @@ interface UtteranceSlot {
   readonly requestId: string;
   readonly participant: string;
   readonly text: string;
-  mayHaveStarted: boolean;
+  started: boolean;
   finishedOnWire: boolean;
 }
 
@@ -338,6 +338,9 @@ interface HushSnapshot {
  * - Unreleased speech acquisitions for `text` (`heldByText`) never exceed unfinished queue heads
  *   with that text at `speech:start`, outbound endings (`spoken`/`cancelled`/`error`), or `ended`,
  *   and `speech:release` never underflows without a matching `speech:start`.
+ * - Each `speech:start` grants one start credit (`startsAvailableByText`) claimed on an utterance's
+ *   first audio or its `spoken`/`error` completion, so a single acquisition cannot authorize audio
+ *   or completion for two concurrent same-text participants.
  * - Each `stream:hush` (`asked`) records its own pending snapshot so overlapping hushes on one
  *   participant do not overwrite each other; every `hushed` requires a ready snapshot.
  * - No `audio` is sent without an active queue head, after the head finished on the wire, or before
@@ -352,6 +355,7 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
   const cancelledWithoutReuse = new Set<string>();
   const hushesByParticipant = new Map<string, HushSnapshot[]>();
   const heldByText = new Map<string, number>();
+  const startsAvailableByText = new Map<string, number>();
 
   const queueOf = (participant: string): UtteranceSlot[] => {
     let q = queues.get(participant);
@@ -371,6 +375,9 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
     return out;
   };
 
+  const unstartedUnfinishedHeads = (text: string): UtteranceSlot[] =>
+    unfinishedHeads(text).filter((h) => !h.started);
+
   const checkHeldBound = (text: string, context: string, at: number): void => {
     const held = heldByText.get(text) ?? 0;
     const heads = unfinishedHeads(text).length;
@@ -379,19 +386,30 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
     }
   };
 
+  const claimStart = (slot: UtteranceSlot): boolean => {
+    if (slot.started) return true;
+    const avail = startsAvailableByText.get(slot.text) ?? 0;
+    if (avail === 0) return false;
+    startsAvailableByText.set(slot.text, avail - 1);
+    slot.started = true;
+    return true;
+  };
+
   for (let i = 0; i < run.entries.length; i++) {
     const item = run.entries[i]!;
 
     if (item.kind === 'mark') {
       if (item.mark.mark === 'speech:start') {
         const text = item.mark.text;
-        const heads = unfinishedHeads(text);
         const held = (heldByText.get(text) ?? 0) + 1;
         heldByText.set(text, held);
-        if (held > heads.length) {
-          violations.push({ invariant: 'L4', detail: `speech "${text}" started without an eligible unfinished queue head`, at: i });
+        const avail = (startsAvailableByText.get(text) ?? 0) + 1;
+        startsAvailableByText.set(text, avail);
+        const heads = unfinishedHeads(text).length;
+        const unstarted = unstartedUnfinishedHeads(text).length;
+        if (held > heads || avail > unstarted) {
+          violations.push({ invariant: 'L4', detail: `speech "${text}" started without an eligible unstarted queue head`, at: i });
         }
-        for (const h of heads) h.mayHaveStarted = true;
       } else if (item.mark.mark === 'speech:release') {
         const text = item.mark.text;
         const prev = heldByText.get(text) ?? 0;
@@ -414,6 +432,15 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
           if (slot) {
             slot.finishedOnWire = true;
             checkHeldBound(slot.text, `outbound ${sent.type} for ${sent.requestId}`, i);
+            if (sent.type === 'spoken' || sent.type === 'error') {
+              if (!claimStart(slot)) {
+                violations.push({ invariant: 'L4', detail: `outbound ${sent.type} for ${sent.requestId} ("${slot.text}") completed without a speech:start`, at: i });
+              }
+            } else if (!slot.started) {
+              const avail = startsAvailableByText.get(slot.text) ?? 0;
+              const remaining = unstartedUnfinishedHeads(slot.text).length;
+              if (avail > remaining) startsAvailableByText.set(slot.text, remaining);
+            }
           }
         } else if (sent.type === 'hushed') {
           const hushes = hushesByParticipant.get(sent.track) ?? [];
@@ -432,7 +459,7 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
             violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent with no active utterance`, at: i });
           } else if (head.finishedOnWire) {
             violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent after ${head.requestId} finished on the wire`, at: i });
-          } else if (!head.mayHaveStarted) {
+          } else if (!claimStart(head)) {
             violations.push({ invariant: 'L4', detail: `audio on "${sent.track}" sent before queued utterance ${head.requestId} ("${head.text}") started speech`, at: i });
           }
         }
@@ -443,7 +470,7 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
             requestId: u.requestId,
             participant: u.participant,
             text: u.text,
-            mayHaveStarted: false,
+            started: false,
             finishedOnWire: false,
           };
           queueOf(u.participant).push(slot);
@@ -492,11 +519,12 @@ export function L4_nothingFollowsCancelledOrHushed(run: StreamRun): PredicateRes
 
 /**
  * L5 Record-and-view-say-one-thing:
- * Every engine-sent `Said` event (`track`, `end`, `hearing`, `heard`, `spoken`, `hushed`) sent via
- * `stream:sent` is matched in exact order and payload by both `streamEvents` (view wire) and
- * `facts` (harness record). When a stream closes mid-delivery (`view.leave()` dropping trailing
- * wire sends, or close halting `join` before popping the final turn's buffered fact), the stopped
- * side must remain an exact prefix of `stream:sent`; without close, lengths must match exactly.
+ * - On `streamEvents` (view wire), every engine-sent `Said` event (`track`, `end`, `hearing`,
+ *   `heard`, `spoken`, `hushed`) emitted before `view:leave` must appear in exact length, order,
+ *   and payload (no missing wire suffix on normal close).
+ * - On `facts` (harness record), engine-sent `Said` facts match `stream:sent` in exact order and
+ *   payload (exact length when unclosed, and an exact prefix of `stream:sent` when stream close
+ *   halts `join`'s async `each(stream.facts)` reader mid-turn).
  */
 export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
   const engineTrackNames = engineTracksOf(run);
@@ -511,9 +539,18 @@ export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
   }
 
   const fromEngine: TracedSentMessage[] = [];
-  for (const ev of run.traceEvents) {
-    const msg = sentMessage(ev);
-    if (msg && isIn(SAID_TYPES, msg.type)) fromEngine.push(msg);
+  let expectedWireCount = 0;
+  let viewLeft = false;
+  for (const item of run.entries) {
+    if (item.kind === 'mark' && item.mark.mark === 'view:leave') {
+      viewLeft = true;
+    } else if (item.kind === 'trace') {
+      const msg = sentMessage(item.event);
+      if (msg && isIn(SAID_TYPES, msg.type)) {
+        fromEngine.push(msg);
+        if (!viewLeft) expectedWireCount += 1;
+      }
+    }
   }
   const fromWire = run.streamEvents.filter((ev) => isIn(SAID_TYPES, ev.type));
   const fromRecord = run.facts.filter((fact) => {
@@ -522,26 +559,33 @@ export function L5_recordAndViewSayOneThing(run: StreamRun): PredicateResult {
     return true;
   });
 
+  if (fromWire.length !== expectedWireCount) {
+    return fail('L5', `streamEvents has ${fromWire.length} Said event(s) but stream:sent emitted ${expectedWireCount} before view:leave`);
+  }
+  for (let i = 0; i < fromWire.length; i++) {
+    const a = JSON.stringify(fromEngine[i]);
+    const b = JSON.stringify(fromWire[i]);
+    if (a !== b) {
+      return fail('L5', `streamEvents Said entry #${i} diverged: stream:sent=${a} vs streamEvents=${b}`, i);
+    }
+  }
+
   const closed = run.traceEvents.some((ev) => ev.type === 'stream:closed');
+  if (fromRecord.length > fromEngine.length) {
+    return fail('L5', `facts has ${fromRecord.length} Said event(s) but stream:sent only emitted ${fromEngine.length}`);
+  }
+  if (!closed && fromRecord.length !== fromEngine.length) {
+    return fail('L5', `facts has ${fromRecord.length} Said event(s) while stream:sent has ${fromEngine.length}`);
+  }
+  for (let i = 0; i < fromRecord.length; i++) {
+    const a = JSON.stringify(fromEngine[i]);
+    const b = JSON.stringify(fromRecord[i]);
+    if (a !== b) {
+      return fail('L5', `facts Said entry #${i} diverged: stream:sent=${a} vs facts=${b}`, i);
+    }
+  }
 
-  const checkPrefix = (label: string, actual: readonly unknown[]): PredicateResult | undefined => {
-    if (actual.length > fromEngine.length) {
-      return fail('L5', `${label} has ${actual.length} Said event(s) but stream:sent only emitted ${fromEngine.length}`);
-    }
-    if (!closed && actual.length !== fromEngine.length) {
-      return fail('L5', `${label} has ${actual.length} Said event(s) while stream:sent has ${fromEngine.length}`);
-    }
-    for (let i = 0; i < actual.length; i++) {
-      const a = JSON.stringify(fromEngine[i]);
-      const b = JSON.stringify(actual[i]);
-      if (a !== b) {
-        return fail('L5', `${label} Said entry #${i} diverged: stream:sent=${a} vs ${label}=${b}`, i);
-      }
-    }
-    return undefined;
-  };
-
-  return checkPrefix('streamEvents', fromWire) ?? checkPrefix('facts', fromRecord) ?? ok();
+  return ok();
 }
 
 /**
@@ -653,14 +697,14 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
 
   // `fromView()` handles commands one at a time, so at most one write is pending at any instant.
   const viewTracks = new Map<string, 'open' | 'ended'>();
-  let pendingWrite: { track: string; expectedDigests: string[] } | null = null;
+  let pendingWrite: { track: string; text: string; expectedDigests: string[] } | null = null;
   const checkedHeardIds = new Set<string>();
   const engineTracks = engineTracksOf(run);
 
   const checkWriteHeard = (heard: Extract<LiveFact, { type: 'heard' }>, at: number): void => {
     if (heard.startSample !== heard.endSample || checkedHeardIds.has(heard.id)) return;
     checkedHeardIds.add(heard.id);
-    if (!pendingWrite || pendingWrite.track !== heard.track) return;
+    if (!pendingWrite || pendingWrite.track !== heard.track || pendingWrite.text !== heard.text) return;
     const write = pendingWrite;
     pendingWrite = null;
     const accounted = new Set([
@@ -693,7 +737,7 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
       flushPendingWrite('before next received message', i);
       const rec = item.event as ReceivedTrace;
       if (!rec.valid || typeof rec.message !== 'object' || rec.message === null) continue;
-      const msg = rec.message as { type?: string; track?: string; attachments?: Descriptor[] };
+      const msg = rec.message as { type?: string; track?: string; text?: string; attachments?: Descriptor[] };
       if (msg.type === 'track' && typeof msg.track === 'string' && !engineTracks.has(msg.track)) {
         if (!viewTracks.has(msg.track)) viewTracks.set(msg.track, 'open');
       } else if (msg.type === 'end' && typeof msg.track === 'string') {
@@ -701,12 +745,16 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
       } else if (msg.type === 'write' && typeof msg.track === 'string' && viewTracks.get(msg.track) === 'open') {
         pendingWrite = {
           track: msg.track,
+          text: msg.text ?? '',
           expectedDigests: [...new Set((msg.attachments ?? []).map((r) => r.digest))],
         };
       }
     } else if (item.kind === 'trace') {
       const sent = sentMessage(item.event);
-      if (sent?.type === 'heard') checkWriteHeard(sent, i);
+      if (sent?.type === 'heard') {
+        checkHeard('stream:sent', sent, i);
+        checkWriteHeard(sent, i);
+      }
     } else if (item.kind === 'stream' && item.event.type === 'heard') {
       checkWriteHeard(item.event, i);
     }
