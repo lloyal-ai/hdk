@@ -1,17 +1,17 @@
 /**
  * The window: one `BrowserWindow` over the preload bridge, links kept out of
  * the renderer. The renderer loads the dev server's URL when electron-vite
- * provides one, else the built page. One page-target policy governs both
- * navigation and media permissions for each owned window.
+ * provides one, else the built page. One page-target policy governs navigation,
+ * redirects, and media permissions for each owned window.
  *
  * @category Desktop
  */
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import type { BrowserWindowConstructorOptions, Session, WebContents } from 'electron';
-import { allowMedia } from './media';
-import type { MediaRequestOrigin } from './media';
+import { installMediaPermissions } from './media';
+import type { AllowMediaOpts, MediaRequestOrigin } from './media';
 
 /** The single allowed page target for an app-owned window: either a dev-server origin or an exact packaged file URL. */
 export type AllowedTarget =
@@ -19,8 +19,13 @@ export type AllowedTarget =
   | { readonly kind: 'file'; readonly url: string }
   | { readonly kind: 'none' };
 
-/** The windows this host opened (with each window's allowed page target), and the sessions already guarded. */
-const own = new WeakMap<WebContents, AllowedTarget>();
+interface OwnedWindow {
+  readonly target: AllowedTarget;
+  readonly media: boolean;
+}
+
+/** The windows this host opened (with each window's allowed page target and media opt-in), and the sessions already guarded. */
+const own = new WeakMap<WebContents, OwnedWindow>();
 const guarded = new WeakSet<Session>();
 
 /** Only http(s) links may leave the app. */
@@ -33,8 +38,11 @@ function isExternalUrl(url: string): boolean {
   }
 }
 
-/** Resolve the allowed page target for a window from its configured dev URL or packaged HTML file path. */
-export function allowedTargetFor(source: { readonly url: string } | { readonly file: string }): AllowedTarget {
+/** Resolve the allowed page target for a window from its configured dev URL or packaged HTML file path.
+ *  Relative file paths resolve against `app.getAppPath()` (matching `BrowserWindow.loadFile`). */
+export function allowedTargetFor(
+  source: { readonly url: string } | { readonly file: string; readonly baseDir?: string },
+): AllowedTarget {
   if ('url' in source) {
     try {
       const parsed = new URL(source.url);
@@ -44,7 +52,8 @@ export function allowedTargetFor(source: { readonly url: string } | { readonly f
       return { kind: 'none' };
     }
   }
-  return { kind: 'file', url: pathToFileURL(resolve(source.file)).href };
+  const base = source.baseDir ?? (typeof app?.getAppPath === 'function' ? app.getAppPath() : process.cwd());
+  return { kind: 'file', url: pathToFileURL(resolve(base, source.file)).href };
 }
 
 function originOf(raw: string): string | null {
@@ -78,18 +87,27 @@ function safeContentsUrl(contents: WebContents | null): string | undefined {
   }
 }
 
-/** Verify that a navigation or media request stays on the window's configured dev origin or exact packaged file. */
+function matchesTargetUrl(target: AllowedTarget, url: string): boolean {
+  if (target.kind === 'origin') return originOf(url) === target.origin;
+  if (target.kind === 'file') return fileUrlOf(url) === target.url;
+  return false;
+}
+
+/** Verify that both the window's top-level document and the requesting frame stay on the window's
+ *  configured dev origin or exact packaged file. */
 export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, contents: WebContents | null): boolean {
   if (target.kind === 'none') return false;
 
+  const topUrl = safeContentsUrl(contents);
+  if (!topUrl || !matchesTargetUrl(target, topUrl)) return false;
+
+  if (req.url && !matchesTargetUrl(target, req.url)) return false;
+
   if (target.kind === 'origin') {
-    if (req.url && originOf(req.url) !== target.origin) return false;
     for (const origin of req.origins) {
       if (originOf(origin) !== target.origin) return false;
     }
-    if (req.url || req.origins.length > 0) return true;
-    const fallback = safeContentsUrl(contents);
-    return fallback !== undefined && originOf(fallback) === target.origin;
+    return true;
   }
 
   let opaqueOrigin = false;
@@ -98,14 +116,14 @@ export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, 
       opaqueOrigin = true;
       continue;
     }
-    if (origin !== 'file://' && origin !== 'file:///' && fileUrlOf(origin) !== target.url) {
+    if (origin !== 'file://' && origin !== 'file:///' && !matchesTargetUrl(target, origin)) {
       return false;
     }
   }
-  // An opaque `'null'` origin (for example a sandboxed subframe or `file://` origin) must carry
-  // an explicit matching file URL rather than inheriting the top-level window URL.
-  const url = req.url ?? (opaqueOrigin ? undefined : safeContentsUrl(contents));
-  return url !== undefined && fileUrlOf(url) === target.url;
+  // An opaque `'null'` origin (for example a sandboxed subframe) must carry an explicit matching
+  // file URL rather than inheriting the top-level window URL.
+  if (opaqueOrigin && !req.url) return false;
+  return true;
 }
 
 export interface CreateWindowOpts {
@@ -116,6 +134,11 @@ export interface CreateWindowOpts {
   title: string;
   /** Window options over the defaults (size, colours). */
   window?: Partial<BrowserWindowConstructorOptions>;
+  /** Opt in to camera and video-only screen capture alongside microphone.
+   *  Defaults to audio-only (`false`) because packaged macOS hosts must declare
+   *  `NSCameraUsageDescription` and `NSScreenCaptureUsageDescription` in Info.plist
+   *  before requesting camera or screen capture. */
+  media?: boolean | AllowMediaOpts;
 }
 
 export function createWindow(opts: CreateWindowOpts): BrowserWindow {
@@ -127,23 +150,41 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   win.once('ready-to-show', () => win.show());
   const dev = process.env.ELECTRON_RENDERER_URL;
   const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
-  // Media and screen capture reach this window only for its configured dev origin or exact packaged file;
-  // an HTTP redirect or foreign frame inside the window cannot inherit permissions.
-  own.set(win.webContents, target);
-  if (!guarded.has(win.webContents.session)) {
-    guarded.add(win.webContents.session);
-    allowMedia(win.webContents.session, (contents, request) => {
-      const allowed = contents ? own.get(contents) : undefined;
-      return allowed !== undefined && isAllowedTarget(allowed, request, contents);
-    });
+  // Media permissions reach this window only when both its top-level document and requesting frame
+  // stay on its configured dev origin or exact packaged file; default is audio-only per window unless opted in.
+  own.set(win.webContents, { target, media: Boolean(opts.media) });
+  const ses = win.webContents.session;
+  const mediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
+  if (!guarded.has(ses) || mediaOpts !== undefined) {
+    guarded.add(ses);
+    const hasMedia = (contents: WebContents | null): boolean => Boolean(contents && own.get(contents)?.media);
+    installMediaPermissions(
+      ses,
+      (contents, request) => {
+        const owned = contents ? own.get(contents) : undefined;
+        return owned !== undefined && isAllowedTarget(owned.target, request, contents);
+      },
+      {
+        video: hasMedia,
+        display: hasMedia,
+        consent: mediaOpts?.consent,
+        pickSource: mediaOpts?.pickSource,
+      },
+    );
   }
-  // Links open in the system browser; the renderer never navigates away from its allowed page target.
+  // Links open in the system browser; the renderer never navigates or redirects away from its allowed page target.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (url !== win.webContents.getURL() || !isAllowedTarget(target, { url, origins: [] }, win.webContents)) {
+    if (url !== win.webContents.getURL() || !matchesTargetUrl(target, url)) {
+      e.preventDefault();
+      if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
+    }
+  });
+  win.webContents.on('will-redirect', (e, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame && !matchesTargetUrl(target, url)) {
       e.preventDefault();
       if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
     }

@@ -2,7 +2,7 @@
  * Unified desktop media and display-capture permission policy:
  * microphone, camera, and video-only screen sharing reach authorized windows and origins
  * after per-surface OS consent; display audio, foreign windows, foreign origins,
- * missing user gestures, and destroyed frames are denied cleanly without throwing.
+ * missing user gestures, superseded policies, and destroyed frames are denied cleanly.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,6 +24,7 @@ const electron = vi.hoisted(() => ({
   sourcesError: null as Error | null,
   getSourcesTypes: [] as string[][],
   onGetSources: null as (() => void) | null,
+  onGetStatus: null as ((kind: string) => void) | null,
   frameOwners: new Map<unknown, unknown>(),
   windowForContents: null as ((contents: { id: number; isDestroyed?: () => boolean }) => unknown) | null,
 }));
@@ -54,7 +55,10 @@ vi.mock('electron', () => ({
     },
   },
   systemPreferences: {
-    getMediaAccessStatus: (kind: 'microphone' | 'camera' | 'screen') => electron.status[kind],
+    getMediaAccessStatus: (kind: 'microphone' | 'camera' | 'screen') => {
+      electron.onGetStatus?.(kind);
+      return electron.status[kind];
+    },
     askForMediaAccess: (kind: 'microphone' | 'camera') => {
       electron.asked.push(kind);
       return Promise.resolve(electron.answer[kind]);
@@ -219,6 +223,7 @@ afterEach(() => {
   electron.sourcesError = null;
   electron.getSourcesTypes = [];
   electron.onGetSources = null;
+  electron.onGetStatus = null;
   electron.frameOwners.clear();
   electron.windowForContents = null;
 });
@@ -313,7 +318,7 @@ describe('allowMedia permission check and request policy', () => {
     });
   });
 
-  it('requires every requested mediaType and display-capture consent to pass and denies on refusal or error', async () => {
+  it('requires every requested mediaType and display-capture consent to pass and denies on refusal, rejection, or sync throw', async () => {
     const ours = fakeContents(1);
     const { session, handlers } = fakeSession();
 
@@ -333,19 +338,71 @@ describe('allowMedia permission check and request policy', () => {
 
     allowMedia(session, () => true, { consent: { screen: async () => { throw new Error('screen tcc error'); } } });
     expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+
+    // Synchronous throw from a non-async caller-supplied `consent.screen` still resolves callback(false)
+    allowMedia(session, () => true, {
+      consent: {
+        screen: (() => { throw new Error('sync screen throw'); }) as unknown as () => Promise<boolean>,
+      },
+    });
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
   });
 
-  it('revokes an existing display-capture handler when switching a session from allowMedia to allowMicrophone', async () => {
+  it('revokes display-capture and denies in-flight consent and picker grants when switching from allowMedia to allowMicrophone', async () => {
     const ours = fakeContents(1);
     const ourFrame = fakeFrame(ours);
     const { session, handlers } = fakeSession();
     electron.sources = [SCREEN_1];
 
-    allowMedia(session, (c) => c === ours, { consent: { screen: async () => true } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{ video: SCREEN_1 }]);
+    // 1. In-flight camera consent and display-capture consent both resolve true AFTER downgrade -> denied
+    let resolveCam!: (v: boolean) => void;
+    let resolveScreenReq!: (v: boolean) => void;
+    let resolvePicker!: (s: DesktopCapturerSource | null) => void;
 
-    // Downgrade the same session to audio-only `allowMicrophone`
+    allowMedia(session, (c) => c === ours, {
+      consent: {
+        camera: () => new Promise<boolean>((r) => { resolveCam = r; }),
+        screen: () => new Promise<boolean>((r) => { resolveScreenReq = r; }),
+      },
+      pickSource: () => new Promise<DesktopCapturerSource | null>((r) => { resolvePicker = r; }),
+    });
+
+    const pendingCam = askPermission(handlers, ours, 'media', { mediaTypes: ['video'] });
+    const pendingDisplayPerm = askPermission(handlers, ours, 'display-capture', { isMainFrame: true });
+
+    // Start a display-media request and let it reach `pickSource` before downgrading
+    const displayCalls: (Streams | null)[] = [];
+    const req = {
+      frame: ourFrame,
+      securityOrigin: 'file://',
+      videoRequested: true,
+      audioRequested: false,
+      userGesture: true,
+    } as DisplayMediaRequestHandlerHandlerRequest;
+
+    // Separate session for in-flight picker downgrade test
+    const { session: pickerSession, handlers: pickerHandlers } = fakeSession();
+    allowMedia(pickerSession, (c) => c === ours, {
+      consent: { screen: async () => true },
+      pickSource: () => new Promise<DesktopCapturerSource | null>((r) => { resolvePicker = r; }),
+    });
+    pickerHandlers.display!(req, (streams) => displayCalls.push(streams));
+    await flushMicrotasks();
+
+    // Downgrade both sessions to audio-only `allowMicrophone` while grants are pending
     allowMicrophone(session, (c) => c === ours, async () => true);
+    allowMicrophone(pickerSession, (c) => c === ours, async () => true);
+
+    resolveCam(true);
+    resolveScreenReq(true);
+    resolvePicker(SCREEN_1);
+    await flushMicrotasks();
+
+    expect(await pendingCam).toBe(false);
+    expect(await pendingDisplayPerm).toBe(false);
+    expect(displayCalls).toEqual([{}]);
+
+    // Subsequent requests on the downgraded session stay denied
     expect(handlers.displayOpts).toEqual({ useSystemPicker: false });
     expect(handlers.check!(ours, 'display-capture' as never, 'file://', {} as never)).toBe(false);
     expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
@@ -607,23 +664,36 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     expect(electron.shown.at(-1)?.parent).toBeNull();
   });
 
-  it('calls getSources before screenConsent so macOS registers Screen Recording on first run, and supports pluggable pickSource', async () => {
+  it('runs caller-supplied screen veto before getSources, and keeps built-in macOS getSources-before-screenConsent registration order', async () => {
     const ours = fakeContents(1);
     const ourFrame = fakeFrame(ours);
     electron.sources = [SCREEN_1, SCREEN_2, WINDOW_1];
 
-    // Custom picker receives ['screen', 'window'] sources
+    // 1. Caller-supplied `consent.screen` runs BEFORE `getSources` and prevents enumeration on veto/throw
     const order: string[] = [];
     electron.onGetSources = () => order.push('getSources');
-    const screen = vi.fn(async () => { order.push('screenConsent'); return true; });
+    const screen = vi.fn(async () => { order.push('customScreen'); return true; });
     const pickSource = vi.fn(async (sources: DesktopCapturerSource[]) => { order.push('pickSource'); return sources[2]!; });
 
     const { session, handlers } = fakeSession();
     allowMedia(session, (c) => c === ours, { consent: { screen }, pickSource });
     expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{ video: WINDOW_1 }]);
-    expect(order).toEqual(['getSources', 'screenConsent', 'pickSource']);
+    expect(order).toEqual(['customScreen', 'getSources', 'pickSource']);
     expect(electron.getSourcesTypes).toEqual([['screen', 'window']]);
     expect(pickSource).toHaveBeenCalledWith([SCREEN_1, SCREEN_2, WINDOW_1], ours);
+
+    electron.getSourcesTypes = [];
+    allowMedia(session, (c) => c === ours, { consent: { screen: async () => false } });
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+    expect(electron.getSourcesTypes).toEqual([]);
+
+    allowMedia(session, (c) => c === ours, {
+      consent: {
+        screen: (() => { throw new Error('sync veto throw'); }) as unknown as () => Promise<boolean>,
+      },
+    });
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+    expect(electron.getSourcesTypes).toEqual([]);
 
     // Custom picker cancels or throws
     allowMedia(session, (c) => c === ours, { consent: { screen: async () => true }, pickSource: async () => null });
@@ -635,19 +705,25 @@ describe('setDisplayMediaRequestHandler policy and fallback picker', () => {
     });
     expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
 
-    // Screen consent refused or throws after getSources
-    allowMedia(session, (c) => c === ours, { consent: { screen: async () => false } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+    // 2. Built-in macOS screenConsent runs AFTER `getSources` so fresh installs register in Screen Recording
+    await onDarwin(async () => {
+      const macOrder: string[] = [];
+      electron.sources = [SCREEN_1];
+      electron.status.screen = 'granted';
+      electron.onGetSources = () => macOrder.push('getSources');
+      electron.onGetStatus = (kind) => macOrder.push(`status:${kind}`);
+      const { session: macSession, handlers: macHandlers } = fakeSession();
+      allowMedia(macSession, (c) => c === ours);
+      expect((await askDisplay(macHandlers, { frame: ourFrame })).calls).toEqual([{ video: SCREEN_1 }]);
+      expect(macOrder).toEqual(['getSources', 'status:screen']);
 
-    allowMedia(session, (c) => c === ours, { consent: { screen: async () => { throw new Error('tcc threw'); } } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
-
-    // desktopCapturer.getSources throws -> still invokes screenConsent so standing refusal is explained
-    const screenOnError = vi.fn(async () => false);
-    electron.onGetSources = null;
-    electron.sourcesError = new Error('capturer failed');
-    allowMedia(session, (c) => c === ours, { consent: { screen: screenOnError } });
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
-    expect(screenOnError).toHaveBeenCalledOnce();
+      // When `getSources` throws with built-in screenConsent on macOS, standing refusal is still explained
+      electron.status.screen = 'denied';
+      electron.choice = 1;
+      electron.sourcesError = new Error('capturer failed');
+      electron.shown = [];
+      expect((await askDisplay(macHandlers, { frame: ourFrame })).calls).toEqual([{}]);
+      expect(electron.shown.at(-1)?.message).toBe('Screen Recording is off for this app');
+    });
   });
 });

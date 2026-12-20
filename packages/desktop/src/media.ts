@@ -28,6 +28,9 @@ import type {
 /** The boot's `LLOYAL_DEV` signal, as `config:loaded.dev` carries it: the same gate dev-tools loads behind. */
 let dev = false;
 
+/** Per-session policy generation counter; replacing a session's policy invalidates any in-flight grants. */
+const generations = new WeakMap<Session, number>();
+
 type MediaKind = 'microphone' | 'camera' | 'screen';
 
 interface MediaSurface {
@@ -220,38 +223,63 @@ function isFrameGone(request: DisplayMediaRequestHandlerHandlerRequest, contents
   }
 }
 
+function resolveLiveFrame(
+  request: DisplayMediaRequestHandlerHandlerRequest,
+): { frame: WebFrameMain; contents: WebContents | null } | null {
+  if (isFrameGone(request, null)) return null;
+  const frame = request.frame!;
+  let contents: WebContents | null = null;
+  if (typeof webContents?.fromFrame === 'function') {
+    try { contents = webContents.fromFrame(frame) ?? null; } catch { return null; }
+  }
+  if (isFrameGone(request, contents)) return null;
+  return { frame, contents };
+}
+
 interface PermissionPolicy {
-  readonly video: boolean;
-  readonly display: boolean;
+  readonly video: boolean | ((contents: WebContents | null) => boolean);
+  readonly display: boolean | ((contents: WebContents | null) => boolean);
   readonly consent?: MediaConsent;
   readonly pickSource?: DisplaySourcePicker;
 }
 
-/** Single session permission-wiring primitive composed by both `allowMedia` and `allowMicrophone`. */
+/** Single session permission-wiring primitive composed by `allowMedia`, `allowMicrophone`, and `createWindow`. */
 export function installMediaPermissions(
   ses: Session,
   allows: (contents: WebContents | null, request: MediaRequestOrigin) => boolean,
   policy: PermissionPolicy,
 ): void {
+  const generation = (generations.get(ses) ?? 0) + 1;
+  generations.set(ses, generation);
+  const isCurrent = (): boolean => generations.get(ses) === generation;
+
   const mic = policy.consent?.microphone ?? microphoneConsent;
   const cam = policy.consent?.camera ?? cameraConsent;
-  const screen = policy.consent?.screen ?? screenConsent;
+  const customScreen = policy.consent?.screen;
+  const screen = customScreen ?? screenConsent;
   const customPicker = policy.pickSource;
   const pickSource = customPicker ?? pickDisplaySource;
+
+  const allowsVideo = (contents: WebContents | null): boolean =>
+    typeof policy.video === 'function' ? policy.video(contents) : policy.video;
+  const allowsDisplay = (contents: WebContents | null): boolean =>
+    typeof policy.display === 'function' ? policy.display(contents) : policy.display;
 
   const isAuthorized = (contents: WebContents | null, url: string | undefined, ...origins: (string | undefined)[]): boolean =>
     allows(contents, normalizeRequestOrigin(url, ...origins));
 
   ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    if (!isCurrent()) return false;
     if (!isAuthorized(contents, details?.requestingUrl, details?.securityOrigin, requestingOrigin)) return false;
     if (permission === 'media') {
-      return details?.mediaType === 'audio' || (policy.video && details?.mediaType === 'video');
+      return details?.mediaType === 'audio' || (allowsVideo(contents) && details?.mediaType === 'video');
     }
-    if (policy.display && (permission as string) === 'display-capture') return true;
+    if (allowsDisplay(contents) && (permission as string) === 'display-capture') return true;
     return false;
   });
 
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (!isCurrent()) { callback(false); return; }
     const url = details && 'requestingUrl' in details ? details.requestingUrl : undefined;
     const origin = details && 'securityOrigin' in details ? details.securityOrigin : undefined;
     if (!isAuthorized(contents, url, origin)) { callback(false); return; }
@@ -260,18 +288,21 @@ export function installMediaPermissions(
       const types = new Set(details && 'mediaTypes' in details ? (details.mediaTypes ?? []) : []);
       if (types.size === 0) { callback(false); return; }
       for (const t of types) {
-        if (t !== 'audio' && !(policy.video && t === 'video')) { callback(false); return; }
+        if (t !== 'audio' && !(allowsVideo(contents) && t === 'video')) { callback(false); return; }
       }
       (async () => {
         if (types.has('audio') && !(await mic(contents))) return false;
+        if (!isCurrent()) return false;
         if (types.has('video') && !(await cam(contents))) return false;
-        return true;
+        return isCurrent();
       })().then(callback, () => callback(false));
       return;
     }
 
-    if (policy.display && permission === 'display-capture') {
-      screen(contents).then(callback, () => callback(false));
+    if (allowsDisplay(contents) && permission === 'display-capture') {
+      Promise.resolve()
+        .then(() => screen(contents))
+        .then((granted) => callback(isCurrent() && granted), () => callback(false));
       return;
     }
 
@@ -279,45 +310,29 @@ export function installMediaPermissions(
   });
 
   // Always replace any prior display-media handler on the session; switching from `allowMedia`
-  // back to audio-only `allowMicrophone` explicitly revokes display capture and disables the picker.
-  if (!policy.display) {
-    if (typeof ses.setDisplayMediaRequestHandler === 'function') {
-      ses.setDisplayMediaRequestHandler(
-        (request, callback) => {
-          if (isFrameGone(request, null)) return;
-          let contents: WebContents | null = null;
-          if (typeof webContents?.fromFrame === 'function') {
-            try { contents = webContents.fromFrame(request.frame!) ?? null; } catch { return; }
-          }
-          if (!isFrameGone(request, contents)) {
-            try { callback({}); } catch { /* frame navigated or destroyed */ }
-          }
-        },
-        { useSystemPicker: false },
-      );
-    }
-    return;
-  }
-
-  // Keep `useSystemPicker: false` so every platform runs through this handler, ensuring window and
-  // origin authorization, `userGesture`, explicit refusal of `audioRequested`, and caller-supplied
-  // `consent.screen` apply on every path.
+  // back to audio-only revokes display capture and keeps `useSystemPicker: false` so every
+  // platform enforces authorization, `userGesture`, `audioRequested` refusal, and screen consent.
+  if (typeof ses.setDisplayMediaRequestHandler !== 'function') return;
   ses.setDisplayMediaRequestHandler(
     (request, callback) => {
-      let settled = false;
-      if (isFrameGone(request, null)) return;
-      const frame = request.frame!;
-      let contents: WebContents | null = null;
-      try { contents = webContents.fromFrame(frame) ?? null; } catch { return; }
+      const live = resolveLiveFrame(request);
+      if (!live) return;
+      const { frame, contents } = live;
 
+      let settled = false;
       // Empty `Streams` denies display capture without relying on nullable callback overloads.
       const respond = (streams: Streams): void => {
         if (settled || isFrameGone(request, contents)) return;
         settled = true;
-        try { callback(streams); } catch { /* frame navigated or destroyed between check and callback */ }
+        const finalStreams = isCurrent() ? streams : {};
+        try { callback(finalStreams); } catch { /* frame navigated or destroyed between check and callback */ }
       };
 
-      if (isFrameGone(request, contents)) return;
+      if (!allowsDisplay(contents) || !isCurrent()) {
+        respond({});
+        return;
+      }
+
       let frameUrl: string | undefined;
       let frameOrigin: string | undefined;
       try {
@@ -340,18 +355,29 @@ export function installMediaPermissions(
       // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
       const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
       (async () => {
-        // Call `getSources` before `screen(contents)` so on a fresh macOS install macOS registers
-        // the app in System Settings → Screen Recording before any standing-refusal dialog points there.
         let sources: DesktopCapturerSource[];
-        try {
+        if (customScreen) {
+          // Run caller-supplied screen vetoes before `getSources` to avoid unnecessary capture
+          // thumbnail work or Wayland/PipeWire picker UI when the policy denies screen sharing.
+          if (!(await customScreen(contents))) { respond({}); return; }
+          if (!isCurrent()) { respond({}); return; }
+          if (isFrameGone(request, contents)) return;
           sources = await desktopCapturer.getSources({ types });
-        } catch {
-          if (!isFrameGone(request, contents)) await screen(contents).catch(() => false);
-          respond({});
-          return;
+        } else {
+          // For built-in macOS TCC, call `getSources` before `screenConsent` so a fresh install
+          // registers the app in System Settings → Screen Recording before a refusal dialog points there.
+          try {
+            sources = await desktopCapturer.getSources({ types });
+          } catch {
+            if (isCurrent() && !isFrameGone(request, contents)) await screenConsent(contents).catch(() => false);
+            respond({});
+            return;
+          }
+          if (!isCurrent()) { respond({}); return; }
+          if (isFrameGone(request, contents)) return;
+          if (!(await screenConsent(contents))) { respond({}); return; }
         }
-        if (isFrameGone(request, contents)) return;
-        if (!(await screen(contents))) { respond({}); return; }
+        if (!isCurrent()) { respond({}); return; }
         if (isFrameGone(request, contents)) return;
         if (sources.length === 0) { respond({}); return; }
         const chosen = await pickSource(sources, contents);
