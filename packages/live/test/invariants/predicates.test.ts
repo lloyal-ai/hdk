@@ -464,6 +464,15 @@ describe('L7 heard-admitted-and-refused-roots', () => {
     // Without vision, a store-held image is inadmissible and legitimately refused alone.
     const noVision = { type: 'heard' as const, id: 'h2', track: 'user', startSample: 0, endSample: 0, text: 'look', refused: [ROOT_A] };
     expect(L7_heardAdmittedAndRefusedRoots(buildStreamRun([stream(noVision)], { facts: [noVision], admissibleDigests: [] })).ok).toBe(true);
+
+    // A duplicate `track` after `end` is ignored by production; the track stays ended, so a subsequent write is ignored.
+    const writeAfterEndedReannouncedTrack = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'end', track: 'user' }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'ignored', attachments: [ROOT_A] }, valid: true }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(writeAfterEndedReannouncedTrack).ok).toBe(true);
   });
 
   it('catches an inadmissible root leaked into attachments or duplicated', () => {
@@ -502,6 +511,14 @@ describe('L7 heard-admitted-and-refused-roots', () => {
       trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
     ], { admissibleDigests: [ROOT_A.digest] });
     expect(L7_heardAdmittedAndRefusedRoots(unansweredWriteAtEnd).ok).toBe(false);
+
+    // An `end` before `track` is a no-op; the subsequent `track` still opens the track, so an unanswered write fails.
+    const unansweredAfterEarlyEnd = buildStreamRun([
+      trace({ type: 'stream:received', message: { type: 'end', track: 'user' }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 }, valid: true }),
+      trace({ type: 'stream:received', message: { type: 'write', track: 'user', text: 'hi', attachments: [ROOT_A] }, valid: true }),
+    ], { admissibleDigests: [ROOT_A.digest] });
+    expect(L7_heardAdmittedAndRefusedRoots(unansweredAfterEarlyEnd).ok).toBe(false);
   });
 });
 

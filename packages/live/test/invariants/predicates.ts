@@ -652,8 +652,9 @@ export function L6_viewTrackEndOnceAfterListeners(run: StreamRun): PredicateResu
  *   (`admissibleDigests`) in `attachments`, and places inadmissible roots (missing, corrupted, or
  *   requiring an unbound service such as `vision`) in `refused`.
  * - Neither list contains duplicates, the two lists are disjoint, and empty lists are omitted.
- * - For every typed `write` on an open view track, every unique root sent on `write.attachments`
- *   is accounted for in the corresponding `heard`'s `attachments` or `refused` (none silently dropped).
+ * - For every typed `write` on an open view track, a matching `heard` must arrive before the next
+ *   received command or run end, accounting for every unique root sent on `write.attachments` in
+ *   `attachments` or `refused` (none silently dropped).
  */
 export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult {
   const violations: Violation[] = [];
@@ -705,7 +706,7 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
 
   // Cross-check typed `write` attachments against their resulting `heard` events so roots cannot be
   // silently dropped or left unanswered once `fromView()` moves on to the next received command.
-  const openViewTracks = new Set<string>();
+  const viewTracks = new Map<string, 'open' | 'ended'>();
   const pendingWrites = new Map<string, { text: string; expectedDigests: string[] }[]>();
   const checkedHeardIds = new Set<string>();
   const engineTracks = new Set<string>(
@@ -755,10 +756,11 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
       if (!rec.valid || typeof rec.message !== 'object' || rec.message === null) continue;
       const msg = rec.message as { type?: string; track?: string; text?: string; attachments?: Descriptor[] };
       if (msg.type === 'track' && typeof msg.track === 'string' && !engineTracks.has(msg.track)) {
-        openViewTracks.add(msg.track);
+        // Production ignores duplicate `track` announcements (`ownerOf(track) === 'view'`), preserving `ended`.
+        if (!viewTracks.has(msg.track)) viewTracks.set(msg.track, 'open');
       } else if (msg.type === 'end' && typeof msg.track === 'string') {
-        openViewTracks.delete(msg.track);
-      } else if (msg.type === 'write' && typeof msg.track === 'string' && openViewTracks.has(msg.track)) {
+        if (viewTracks.get(msg.track) === 'open') viewTracks.set(msg.track, 'ended');
+      } else if (msg.type === 'write' && typeof msg.track === 'string' && viewTracks.get(msg.track) === 'open') {
         const expectedDigests = [...new Set((msg.attachments ?? []).map((r) => r.digest))];
         const list = pendingWrites.get(msg.track) ?? [];
         list.push({ text: msg.text ?? '', expectedDigests });
