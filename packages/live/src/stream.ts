@@ -23,7 +23,7 @@
  * @category Live
  */
 import { randomUUID } from 'node:crypto';
-import { createChannel, createQueue, each, race, spawn, suspend, withResolvers } from 'effection';
+import { createChannel, createQueue, each, race, scoped, spawn, suspend, withResolvers } from 'effection';
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
@@ -441,10 +441,12 @@ export function* serveStream(
 
   // Subscribe to the record before anything runs so `join` misses nothing, and place `join` last in
   // the race so LIFO teardown halts `join` (its speaks and hushes) before `voices` releases speech.
+  // Run `join` inside its own `scoped` block before `suspend()` so a finite `join` cleans up its
+  // `ensure` handlers and spawned children on return while keeping the stream open.
   const facts = join ? (yield* record) : undefined;
   yield* race([
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
-    ...(join && facts ? [(function* () { yield* join({ ...stream, facts }); yield* suspend(); })()] : []),
+    ...(join && facts ? [(function* () { yield* scoped(() => join({ ...stream, facts })); yield* suspend(); })()] : []),
   ]);
 }
