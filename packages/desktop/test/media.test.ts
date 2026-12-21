@@ -332,11 +332,21 @@ describe('allowMedia permission check and request policy', () => {
     });
   });
 
-  it('denies cleanly without throwing when allows or policy resolver throws across all three handlers', async () => {
+  it('denies cleanly without throwing when allows returns a Promise/non-boolean or throws, or policy resolver throws', async () => {
     const ours = fakeContents(1);
     const ourFrame = fakeFrame(ours);
     const { session, handlers } = fakeSession();
     electron.sources = [SCREEN_1];
+
+    // Async predicate returning Promise<false> (or Promise<true>) must fail closed, never coerce truthy
+    allowMedia(session, (async () => false) as unknown as () => boolean);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+
+    allowMedia(session, (() => 'yes') as unknown as () => boolean);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
 
     allowMedia(session, () => { throw new Error('allows boom'); });
     expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
@@ -349,6 +359,128 @@ describe('allowMedia permission check and request policy', () => {
     expect(h2.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
     expect(await askPermission(h2, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
     expect((await askDisplay(h2, { frame: ourFrame })).calls).toEqual([{}]);
+  });
+
+  it('rejects destroyed WebContents and subframe/main-frame navigation or removal during pending consent', async () => {
+    // 1. Identity-only `allows` still fails closed when WebContents closes while mic consent is pending
+    const closing = fakeContents(10);
+    let resolveMic!: (v: boolean) => void;
+    const camSpy = vi.fn(async () => true);
+    const { session: sClose, handlers: hClose } = fakeSession();
+    allowMedia(sClose, (c) => c === closing, {
+      consent: {
+        microphone: () => new Promise<boolean>((r) => { resolveMic = r; }),
+        camera: camSpy,
+      },
+    });
+    const pendingClose = askPermission(hClose, closing, 'media', { mediaTypes: ['audio', 'video'], isMainFrame: true });
+    closing._destroyed = true;
+    resolveMic(true);
+    expect(await pendingClose).toBe(false);
+    expect(camSpy).not.toHaveBeenCalled();
+    expect(hClose.check!(closing, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+
+    // 2. Main-frame navigation while mic consent is pending denies before camera consent
+    const navContents = fakeContents(11, false, 'http://localhost:5173/call');
+    let resolveNavMic!: (v: boolean) => void;
+    const navCamSpy = vi.fn(async () => true);
+    const { session: sNav, handlers: hNav } = fakeSession();
+    allowMedia(sNav, (c) => c === navContents, {
+      consent: {
+        microphone: () => new Promise<boolean>((r) => { resolveNavMic = r; }),
+        camera: navCamSpy,
+      },
+    });
+    const pendingNav = askPermission(hNav, navContents, 'media', {
+      mediaTypes: ['audio', 'video'],
+      requestingUrl: 'http://localhost:5173/call',
+      isMainFrame: true,
+    });
+    navContents._url = 'https://evil.example/hijack';
+    resolveNavMic(true);
+    expect(await pendingNav).toBe(false);
+    expect(navCamSpy).not.toHaveBeenCalled();
+
+    // 3. Subframe requests must resolve to one live frame in `mainFrame.framesInSubtree`, and fail on nav/removal
+    const host = fakeContents(12, false, 'http://localhost:5173/call') as WebContents & {
+      _destroyed: boolean;
+      _url: string;
+      mainFrame: FakeFrame & { framesInSubtree: FakeFrame[] };
+    };
+    const mainFrame = Object.assign(fakeFrame(host, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' }), {
+      framesInSubtree: [] as FakeFrame[],
+    });
+    host.mainFrame = mainFrame;
+
+    // 3a. No matching subframe -> fails closed immediately
+    const { session: sSub, handlers: hSub } = fakeSession();
+    allowMedia(sSub, (c) => c === host, { consent: { microphone: async () => true, camera: async () => true, screen: async () => true } });
+    mainFrame.framesInSubtree = [mainFrame];
+    expect(await askPermission(hSub, host, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/embed',
+      securityOrigin: 'http://localhost:5173',
+      isMainFrame: false,
+    })).toBe(false);
+
+    // 3b. Ambiguous duplicate subframes -> fails closed
+    const subA = fakeFrame(host, { url: 'http://localhost:5173/embed', origin: 'http://localhost:5173', parent: mainFrame });
+    const subB = fakeFrame(host, { url: 'http://localhost:5173/embed', origin: 'http://localhost:5173', parent: mainFrame });
+    mainFrame.framesInSubtree = [mainFrame, subA, subB];
+    expect(await askPermission(hSub, host, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/embed',
+      securityOrigin: 'http://localhost:5173',
+      isMainFrame: false,
+    })).toBe(false);
+
+    // 3c. Unique live subframe that stays unchanged -> granted
+    mainFrame.framesInSubtree = [mainFrame, subA];
+    expect(await askPermission(hSub, host, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/embed',
+      securityOrigin: 'http://localhost:5173',
+      isMainFrame: false,
+    })).toBe(true);
+
+    // 3d. Subframe navigates while mic consent is pending -> camera never runs, denied
+    let resolveSubMic!: (v: boolean) => void;
+    const subCamSpy = vi.fn(async () => true);
+    const { session: sSubNav, handlers: hSubNav } = fakeSession();
+    allowMedia(sSubNav, (c) => c === host, {
+      consent: {
+        microphone: () => new Promise<boolean>((r) => { resolveSubMic = r; }),
+        camera: subCamSpy,
+      },
+    });
+    const pendingSubNav = askPermission(hSubNav, host, 'media', {
+      mediaTypes: ['audio', 'video'],
+      requestingUrl: 'http://localhost:5173/embed',
+      securityOrigin: 'http://localhost:5173',
+      isMainFrame: false,
+    });
+    subA.url = 'https://evil.example/subframe-nav';
+    resolveSubMic(true);
+    expect(await pendingSubNav).toBe(false);
+    expect(subCamSpy).not.toHaveBeenCalled();
+
+    // 3e. Subframe removed from tree while display-capture consent is pending -> denied
+    const subC = fakeFrame(host, { url: 'http://localhost:5173/embed', origin: 'http://localhost:5173', parent: mainFrame });
+    mainFrame.framesInSubtree = [mainFrame, subC];
+    let resolveSubScreen!: (v: boolean) => void;
+    const { session: sSubRem, handlers: hSubRem } = fakeSession();
+    allowMedia(sSubRem, (c) => c === host, {
+      consent: { screen: () => new Promise<boolean>((r) => { resolveSubScreen = r; }) },
+    });
+    const pendingSubScreen = askPermission(hSubRem, host, 'display-capture', {
+      requestingUrl: 'http://localhost:5173/embed',
+      isMainFrame: false,
+    });
+    await flushMicrotasks();
+    mainFrame.framesInSubtree = [mainFrame];
+    subC.detached = true;
+    resolveSubScreen(true);
+    expect(await pendingSubScreen).toBe(false);
   });
 
   it('requires every requested mediaType and display-capture consent to pass and denies on refusal, rejection, or sync throw', async () => {

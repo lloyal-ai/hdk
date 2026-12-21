@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   appPath: '/opt/packaged-app',
   sharedSession: null as unknown,
+  destroyedCount: 0,
   installCounts: new Map<unknown, number>(),
   sessions: new Map<unknown, { check?: Function; request?: Function; display?: Function; displayOpts?: unknown }>(),
   navHandlers: new Map<unknown, (e: { preventDefault: () => void }, url: string) => void>(),
@@ -53,6 +54,7 @@ vi.mock('electron', () => {
     }
     once() { return this; }
     show() { return undefined; }
+    destroy() { state.destroyedCount++; }
     loadURL(url: string) { this.webContents._url = url; return Promise.resolve(); }
     loadFile(page: string) { this.webContents._url = pathToFileURL(resolve(state.appPath, page)).href; return Promise.resolve(); }
     static fromWebContents() { return null; }
@@ -80,7 +82,9 @@ vi.mock('electron', () => {
 });
 
 import { allowedTargetFor, createWindow, isAllowedTarget } from '../src/window';
-import type { DesktopCapturerSource, WebContents } from 'electron';
+import { allowMedia } from '../src/media';
+import { allowMicrophone } from '../src/microphone';
+import type { DesktopCapturerSource, Session, WebContents } from 'electron';
 
 const savedDevUrl = process.env.ELECTRON_RENDERER_URL;
 
@@ -89,6 +93,7 @@ afterEach(() => {
   else process.env.ELECTRON_RENDERER_URL = savedDevUrl;
   state.appPath = '/opt/packaged-app';
   state.sharedSession = null;
+  state.destroyedCount = 0;
   state.installCounts.clear();
   state.sessions.clear();
   state.navHandlers.clear();
@@ -382,6 +387,28 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     let prevented = false;
     onNavigate({ preventDefault: () => { prevented = true; } }, 'https://evil.example/redirect');
     expect(prevented).toBe(true);
+  });
+
+  it('rejects mixing createWindow with direct allowMedia/allowMicrophone on the same session in either order', () => {
+    delete process.env.ELECTRON_RENDERER_URL;
+    const win = createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Managed' });
+    const ses = win.webContents.session;
+
+    expect(() => allowMicrophone(ses, () => true)).toThrow(/managed by createWindow/);
+    expect(() => allowMedia(ses, () => true)).toThrow(/managed by createWindow/);
+
+    // Direct session first, then createWindow on that same session -> destroys window and throws
+    const directSession = {
+      setPermissionCheckHandler: () => undefined,
+      setPermissionRequestHandler: () => undefined,
+      setDisplayMediaRequestHandler: () => undefined,
+    } as unknown as Session;
+    allowMicrophone(directSession, () => true);
+    state.sharedSession = directSession;
+    expect(() => createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Conflict', media: true })).toThrow(
+      /managed directly by allowMedia\/allowMicrophone/,
+    );
+    expect(state.destroyedCount).toBe(1);
   });
 
   it('binds a packaged window with a relative page path to app.getAppPath() and denies other file:// or https:// pages', () => {

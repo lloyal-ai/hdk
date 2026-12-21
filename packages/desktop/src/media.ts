@@ -28,8 +28,10 @@ import type {
 /** The boot's `LLOYAL_DEV` signal, as `config:loaded.dev` carries it: the same gate dev-tools loads behind. */
 let dev = false;
 
-/** Per-session policy generation counter; replacing a session's policy invalidates any in-flight grants. */
-const generations = new WeakMap<Session, number>();
+export type SessionPolicyOwner = 'direct' | 'window';
+
+/** Single source of truth for per-session dispatcher ownership and policy generation. */
+const sessions = new WeakMap<Session, { generation: number; owner: SessionPolicyOwner }>();
 
 type MediaKind = 'microphone' | 'camera' | 'screen';
 
@@ -74,8 +76,36 @@ function developmentNote(): string {
   return `Started from a terminal, this app is listed there as ${terminal}. Allow ${terminal}, let macOS quit and reopen it, which stops this app, then run ${again} again.`;
 }
 
+function isContentsGone(contents: WebContents | null): boolean {
+  if (!contents) return false;
+  try {
+    return typeof contents.isDestroyed === 'function' && contents.isDestroyed();
+  } catch {
+    return true;
+  }
+}
+
+function isWebFrameDead(frame: WebFrameMain | null | undefined): boolean {
+  if (!frame) return true;
+  try {
+    const f = frame as WebFrameMain & { isDestroyed?: () => boolean };
+    return f.detached || (typeof f.isDestroyed === 'function' && f.isDestroyed());
+  } catch {
+    return true;
+  }
+}
+
+export function safeContentsUrl(contents: WebContents | null): string | undefined {
+  if (!contents || isContentsGone(contents)) return undefined;
+  try {
+    return typeof contents.getURL === 'function' ? contents.getURL() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function ownerWindow(contents: WebContents | null): BrowserWindow | null {
-  if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) return null;
+  if (!contents || isContentsGone(contents)) return null;
   const owner = BrowserWindow.fromWebContents(contents);
   if (!owner || (typeof owner.isDestroyed === 'function' && owner.isDestroyed())) return null;
   return owner;
@@ -216,16 +246,11 @@ function normalizeRequestOrigin(
 
 function isFrameGone(request: DisplayMediaRequestHandlerHandlerRequest, contents: WebContents | null): boolean {
   try {
-    const frame = request.frame as (WebFrameMain & { isDestroyed?: () => boolean }) | null;
-    if (!frame || frame.detached || (typeof frame.isDestroyed === 'function' && frame.isDestroyed())) return true;
+    if (isWebFrameDead(request.frame)) return true;
   } catch {
     return true;
   }
-  try {
-    return contents !== null && typeof contents.isDestroyed === 'function' && contents.isDestroyed();
-  } catch {
-    return true;
-  }
+  return isContentsGone(contents);
 }
 
 function resolveLiveFrame(
@@ -255,27 +280,126 @@ function readLiveFrameOrigin(
   }
 }
 
+/** Bind a permission request to its initiating document so navigation or removal during async consent
+ *  invalidates pending steps and grants. Subframes must uniquely resolve to a live `WebFrameMain` in
+ *  `contents.mainFrame.framesInSubtree`, or they fail closed. */
+function bindRequestDocument(
+  contents: WebContents,
+  initialReq: MediaRequestOrigin,
+): (() => MediaRequestOrigin | null) | null {
+  if (isContentsGone(contents)) return null;
+
+  let mainFrame: WebFrameMain | undefined;
+  try {
+    mainFrame = (contents as { mainFrame?: WebFrameMain }).mainFrame;
+  } catch {
+    return null;
+  }
+
+  if (initialReq.isMainFrame === false) {
+    if (!mainFrame || isWebFrameDead(mainFrame)) return null;
+    let tree: WebFrameMain[];
+    try {
+      tree = mainFrame.framesInSubtree;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(tree)) return null;
+    const matches = tree.filter((frame) => {
+      if (frame === mainFrame || isWebFrameDead(frame)) return false;
+      try {
+        if (frame.parent === null) return false;
+        if (initialReq.url && frame.url !== initialReq.url) return false;
+        if (initialReq.origins.length > 0 && (!frame.origin || !initialReq.origins.includes(frame.origin))) return false;
+        return Boolean(initialReq.url || initialReq.origins.length > 0);
+      } catch {
+        return false;
+      }
+    });
+    if (matches.length !== 1) return null;
+    const subframe = matches[0]!;
+    let initialSubUrl: string;
+    let initialSubOrigin: string;
+    try {
+      initialSubUrl = subframe.url;
+      initialSubOrigin = subframe.origin;
+    } catch {
+      return null;
+    }
+    const initialTopUrl = safeContentsUrl(contents);
+    return () => {
+      if (isContentsGone(contents) || isWebFrameDead(mainFrame) || isWebFrameDead(subframe)) return null;
+      try {
+        if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
+        if (!Array.isArray(mainFrame.framesInSubtree) || !mainFrame.framesInSubtree.includes(subframe)) return null;
+        if (subframe.url !== initialSubUrl || subframe.origin !== initialSubOrigin) return null;
+        return normalizeRequestOrigin(subframe.url || undefined, false, subframe.origin || undefined, ...initialReq.origins);
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  const initialTopUrl = safeContentsUrl(contents);
+  let initialMainUrl: string | undefined;
+  let initialMainOrigin: string | undefined;
+  if (mainFrame) {
+    if (isWebFrameDead(mainFrame)) return null;
+    try {
+      initialMainUrl = mainFrame.url;
+      initialMainOrigin = mainFrame.origin;
+    } catch {
+      return null;
+    }
+  }
+  return () => {
+    if (isContentsGone(contents)) return null;
+    if (mainFrame) {
+      if (isWebFrameDead(mainFrame)) return null;
+      try {
+        if (mainFrame.url !== initialMainUrl || mainFrame.origin !== initialMainOrigin) return null;
+      } catch {
+        return null;
+      }
+    }
+    if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
+    return initialReq;
+  };
+}
+
 /** Per-contents media capability and hook entry resolved at each grant boundary. */
-export interface MediaPolicyEntry {
+export interface MediaPolicyEntry extends AllowMediaOpts {
   readonly video: boolean;
   readonly display: boolean;
-  readonly consent?: MediaConsent;
-  readonly pickSource?: DisplaySourcePicker;
 }
 
 export type PermissionPolicySource =
   | MediaPolicyEntry
   | ((contents: WebContents | null) => MediaPolicyEntry | undefined);
 
-/** Single session permission-wiring primitive composed by `allowMedia`, `allowMicrophone`, and `createWindow`. */
+/** Single session permission-wiring primitive composed by `allowMedia`, `allowMicrophone`, and `createWindow`.
+ *  Rejects mixing direct (`allowMedia`/`allowMicrophone`) and window-managed (`createWindow`) dispatchers
+ *  on the same session so per-window options can never be silently overwritten or ignored. */
 export function installMediaPermissions(
   ses: Session,
   allows: (contents: WebContents | null, request: MediaRequestOrigin) => boolean,
   policySource: PermissionPolicySource,
+  owner: SessionPolicyOwner = 'direct',
 ): void {
-  const generation = (generations.get(ses) ?? 0) + 1;
-  generations.set(ses, generation);
-  const isCurrent = (): boolean => generations.get(ses) === generation;
+  const existing = sessions.get(ses);
+  if (existing && existing.owner !== owner) {
+    throw new Error(
+      owner === 'window'
+        ? 'Session media permissions are already managed directly by allowMedia/allowMicrophone; pass CreateWindowOpts.media or use a separate session partition.'
+        : 'Session media permissions are managed by createWindow; pass CreateWindowOpts.media or use a separate session partition.',
+    );
+  }
+  // Window-managed sessions install one shared dispatcher once; per-window options resolve via `policySource`.
+  if (existing && owner === 'window') return;
+
+  const generation = (existing?.generation ?? 0) + 1;
+  sessions.set(ses, { generation, owner });
+  const isCurrent = (): boolean => sessions.get(ses)?.generation === generation;
 
   const resolvePolicy = (contents: WebContents | null): MediaPolicyEntry | undefined => {
     try {
@@ -285,16 +409,17 @@ export function installMediaPermissions(
     }
   };
 
+  // Require literal `true` so an accidentally async JS predicate returning a Promise fails closed.
   const safeAllows = (contents: WebContents | null, req: MediaRequestOrigin): boolean => {
     try {
-      return Boolean(allows(contents, req));
+      return allows(contents, req) === true;
     } catch {
       return false;
     }
   };
 
   const authorize = (contents: WebContents | null, req: MediaRequestOrigin): MediaPolicyEntry | undefined => {
-    if (!isCurrent()) return undefined;
+    if (!isCurrent() || isContentsGone(contents)) return undefined;
     const entry = resolvePolicy(contents);
     if (!entry || !safeAllows(contents, req)) return undefined;
     return entry;
@@ -310,9 +435,9 @@ export function installMediaPermissions(
     const entry = authorize(contents, req);
     if (!entry) return false;
     if (permission === 'media') {
-      return details?.mediaType === 'audio' || (entry.video && details?.mediaType === 'video');
+      return details?.mediaType === 'audio' || (entry.video === true && details?.mediaType === 'video');
     }
-    if (entry.display && (permission as string) === 'display-capture') return true;
+    if (entry.display === true && (permission as string) === 'display-capture') return true;
     return false;
   });
 
@@ -322,40 +447,53 @@ export function installMediaPermissions(
       details && 'isMainFrame' in details && typeof details.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
       details && 'securityOrigin' in details ? details.securityOrigin : undefined,
     );
-    const initial = authorize(contents, req);
+    const readDocument = bindRequestDocument(contents, req);
+    if (!readDocument) { callback(false); return; }
+
+    const resolveAuthorized = (): MediaPolicyEntry | undefined => {
+      const liveReq = readDocument();
+      if (!liveReq) return undefined;
+      return authorize(contents, liveReq);
+    };
+
+    const initial = resolveAuthorized();
     if (!initial) { callback(false); return; }
 
     if (permission === 'media') {
       const types = new Set(details && 'mediaTypes' in details ? (details.mediaTypes ?? []) : []);
       if (types.size === 0) { callback(false); return; }
       for (const t of types) {
-        if (t !== 'audio' && !(initial.video && t === 'video')) { callback(false); return; }
+        if (t !== 'audio' && !(initial.video === true && t === 'video')) { callback(false); return; }
       }
       const canGrantMedia = (): MediaPolicyEntry | undefined => {
-        const entry = authorize(contents, req);
+        const entry = resolveAuthorized();
         if (!entry) return undefined;
-        if (types.has('video') && !entry.video) return undefined;
+        if (types.has('video') && entry.video !== true) return undefined;
         return entry;
       };
       (async () => {
-        const forMic = canGrantMedia();
-        if (!forMic) return false;
-        if (types.has('audio') && !(await (forMic.consent?.microphone ?? microphoneConsent)(contents))) return false;
-        const forCam = canGrantMedia();
-        if (!forCam) return false;
-        if (types.has('video') && !(await (forCam.consent?.camera ?? cameraConsent)(contents))) return false;
+        if (types.has('audio')) {
+          const forMic = canGrantMedia();
+          if (!forMic) return false;
+          if ((await (forMic.consent?.microphone ?? microphoneConsent)(contents)) !== true) return false;
+        }
+        if (types.has('video')) {
+          const forCam = canGrantMedia();
+          if (!forCam) return false;
+          if ((await (forCam.consent?.camera ?? cameraConsent)(contents)) !== true) return false;
+        }
         return true;
       })().then(
-        (granted) => callback(granted && canGrantMedia() !== undefined),
+        (granted) => callback(granted === true && canGrantMedia() !== undefined),
         () => callback(false),
       );
       return;
     }
 
-    if (initial.display && permission === 'display-capture') {
+    if (initial.display === true && permission === 'display-capture') {
       const canGrantDisplay = (): MediaPolicyEntry | undefined => {
-        const entry = authorize(contents, req);
-        return entry?.display ? entry : undefined;
+        const entry = resolveAuthorized();
+        return entry?.display === true ? entry : undefined;
       };
       Promise.resolve()
         .then(() => {
@@ -364,7 +502,7 @@ export function installMediaPermissions(
           return (entry.consent?.screen ?? screenConsent)(contents);
         })
         .then(
-          (granted) => callback(granted && canGrantDisplay() !== undefined),
+          (granted) => callback(granted === true && canGrantDisplay() !== undefined),
           () => callback(false),
         );
       return;
@@ -382,17 +520,29 @@ export function installMediaPermissions(
       if (!live) return;
       const { frame, contents } = live;
 
+      const initialReqOrigin = readLiveFrameOrigin(request, frame);
+      const initialTopUrl = safeContentsUrl(contents);
+
       const canGrantDisplay = (): MediaPolicyEntry | undefined => {
-        if (!isCurrent() || isFrameGone(request, contents)) return undefined;
+        if (!initialReqOrigin || !isCurrent() || isFrameGone(request, contents)) return undefined;
         try {
           if (!request.userGesture || !request.videoRequested || request.audioRequested) return undefined;
         } catch {
           return undefined;
         }
+        if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return undefined;
         const reqOrigin = readLiveFrameOrigin(request, frame);
-        if (!reqOrigin) return undefined;
+        if (
+          !reqOrigin ||
+          reqOrigin.url !== initialReqOrigin.url ||
+          reqOrigin.isMainFrame !== initialReqOrigin.isMainFrame ||
+          reqOrigin.origins.length !== initialReqOrigin.origins.length ||
+          reqOrigin.origins.some((o, i) => o !== initialReqOrigin.origins[i])
+        ) {
+          return undefined;
+        }
         const entry = authorize(contents, reqOrigin);
-        return entry?.display ? entry : undefined;
+        return entry?.display === true ? entry : undefined;
       };
 
       let settled = false;
@@ -423,7 +573,7 @@ export function installMediaPermissions(
         // - Caller-supplied `consent.screen` vetoes run BEFORE `getSources` (avoiding capture work / Wayland picker).
         // - Built-in macOS `screenConsent` runs AFTER `getSources` so fresh installs register in Screen Recording.
         if (customScreen) {
-          if (!(await customScreen(contents))) { respond({}); return; }
+          if ((await customScreen(contents)) !== true) { respond({}); return; }
           if (!canGrantDisplay()) { respond({}); return; }
         }
 
@@ -438,7 +588,7 @@ export function installMediaPermissions(
         if (!canGrantDisplay()) { respond({}); return; }
 
         if (!customScreen) {
-          if (!(await screenConsent(contents))) { respond({}); return; }
+          if ((await screenConsent(contents)) !== true) { respond({}); return; }
           if (!canGrantDisplay()) { respond({}); return; }
         }
 
@@ -461,7 +611,6 @@ export function allowMedia(
   installMediaPermissions(ses, allows, {
     video: true,
     display: true,
-    consent: opts.consent,
-    pickSource: opts.pickSource,
+    ...opts,
   });
 }

@@ -9,9 +9,9 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, shell } from 'electron';
-import type { BrowserWindowConstructorOptions, Session, WebContents } from 'electron';
-import { installMediaPermissions } from './media';
-import type { AllowMediaOpts, DisplaySourcePicker, MediaConsent, MediaRequestOrigin } from './media';
+import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
+import { installMediaPermissions, safeContentsUrl } from './media';
+import type { AllowMediaOpts, MediaRequestOrigin } from './media';
 
 /** The single allowed page target for an app-owned window: either a dev-server origin or an exact packaged file URL. */
 export type AllowedTarget =
@@ -22,14 +22,11 @@ export type AllowedTarget =
 interface OwnedWindow {
   readonly target: AllowedTarget;
   readonly media: boolean;
-  readonly consent?: MediaConsent;
-  readonly pickSource?: DisplaySourcePicker;
+  readonly opts?: AllowMediaOpts;
 }
 
-/** The windows this host opened (with each window's allowed page target and per-window media hooks),
- *  and the sessions whose single shared dispatcher has already been installed. */
+/** The windows this host opened, each with its allowed page target and per-window media options. */
 const own = new WeakMap<WebContents, OwnedWindow>();
-const guarded = new WeakSet<Session>();
 
 /** Only http(s) links may leave the app. */
 function isExternalUrl(url: string): boolean {
@@ -77,16 +74,6 @@ function fileUrlOf(raw: string): string | null {
     return parsed.href;
   } catch {
     return null;
-  }
-}
-
-function safeContentsUrl(contents: WebContents | null): string | undefined {
-  if (!contents) return undefined;
-  try {
-    if (typeof contents.isDestroyed === 'function' && contents.isDestroyed()) return undefined;
-    return typeof contents.getURL === 'function' ? contents.getURL() : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -154,21 +141,19 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
     ...opts.window,
     webPreferences: { preload: opts.preload, contextIsolation: true, sandbox: false, ...(opts.window?.webPreferences ?? {}) },
   });
+  const ses = win.webContents.session;
   win.once('ready-to-show', () => win.show());
   const dev = process.env.ELECTRON_RENDERER_URL;
   const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
   const mediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
-  // Media permissions and hooks are stored per window; the session dispatcher is installed once
-  // so opening sibling windows never overwrites hooks or cancels sibling in-flight grants.
+  // Media permissions and hooks are stored per window; the single session dispatcher is owned
+  // centrally by `media.ts` so opening sibling windows never overwrites hooks or cancels grants.
   own.set(win.webContents, {
     target,
     media: Boolean(opts.media),
-    consent: mediaOpts?.consent,
-    pickSource: mediaOpts?.pickSource,
+    opts: mediaOpts,
   });
-  const ses = win.webContents.session;
-  if (!guarded.has(ses)) {
-    guarded.add(ses);
+  try {
     installMediaPermissions(
       ses,
       (contents, request) => {
@@ -181,11 +166,15 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
         return {
           video: owned.media,
           display: owned.media,
-          consent: owned.consent,
-          pickSource: owned.pickSource,
+          ...owned.opts,
         };
       },
+      'window',
     );
+  } catch (err) {
+    own.delete(win.webContents);
+    if (typeof win.destroy === 'function') win.destroy();
+    throw err;
   }
   // Links open in the system browser; the renderer never navigates or redirects away from its allowed page target.
   win.webContents.setWindowOpenHandler(({ url }) => {
