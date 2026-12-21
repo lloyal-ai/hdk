@@ -1,7 +1,7 @@
 /**
- * Compatibility facade for audio-only microphone permission handling. Shared
- * TCC consent lives in `consent.ts`; the unified session policy lives in
- * `media.ts`.
+ * Audio-only microphone compatibility surface: owns the dev-launch microphone
+ * prompt and its config-event parsing, and delegates session policy to
+ * `media.ts` and OS consent to `consent.ts`.
  *
  * @category Desktop
  */
