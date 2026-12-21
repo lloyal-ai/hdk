@@ -356,6 +356,16 @@ describe('grant boundaries and document lifetime', () => {
     expect(await pending).toBe(false);
   });
 
+  it('denies a grant when authorization synchronously invalidates the document', async () => {
+    const { session, handlers } = fakeSession();
+    const reloading = emitterContents(12);
+    allowMedia(session, (c) => {
+      if (c === reloading) reloading.emit('did-navigate', {}, 'http://localhost:5173/');
+      return c === reloading;
+    }, { consent: { microphone: async () => true } });
+    expect(await askPermission(handlers, reloading, 'media', { mediaTypes: ['audio'] })).toBe(false);
+  });
+
   it('settles display capture as denied when a consent getter throws', async () => {
     const { session, handlers } = fakeSession();
     const frame = fakeFrame(ours);

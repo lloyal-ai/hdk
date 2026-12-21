@@ -286,7 +286,11 @@ export function installMediaPolicy(
       mediaTypes?: string[];
     };
     const req = normalizeRequest(d?.requestingUrl, d?.isMainFrame, d?.securityOrigin);
-    const canGrant = (): MediaPolicy | undefined => bound.live() ? authorize(contents, req) : undefined;
+    const canGrant = (): MediaPolicy | undefined => {
+      if (!bound.live()) return undefined;
+      const entry = authorize(contents, req);
+      return entry && bound.live() ? entry : undefined;
+    };
     const initial = canGrant();
     if (!initial) { settle(false); return; }
 
@@ -392,7 +396,9 @@ export function installMediaPolicy(
           if (!Array.isArray(sources) || sources.length === 0) { settle({}); return; }
           const chosen = await pickSource(sources, contents);
           req = current();
-          if (!chosen || !req || !authorize(contents, req)) { settle({}); return; }
+          if (!chosen || !req) { settle({}); return; }
+          const entry = authorize(contents, req);
+          if (!entry || entry.display !== true || !bound?.live()) { settle({}); return; }
           settle({ video: chosen });
         })().catch(() => settle({}));
       }
