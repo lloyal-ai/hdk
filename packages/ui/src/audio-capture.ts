@@ -1,12 +1,20 @@
 import { audioAdmission } from '@lloyal-labs/media';
 import type { AudioAdmission } from '@lloyal-labs/media';
+import { createQueue, ensure, resource, sleep, spawn, withResolvers } from 'effection';
+import type { Operation } from 'effection';
 import { openMicrophone } from './microphone.js';
 import type { Microphone } from './microphone.js';
 
 export interface AudioCapture {
-  /** Resolves after Stop or the recording limit; rejects on cancellation or device loss. */
-  result: Promise<Uint8Array>;
+  /** Resolves after Stop or the recording limit; raises on cancellation or device loss. */
+  result: Operation<Uint8Array>;
   stop(): void;
+}
+
+export interface CaptureAudioOpts {
+  workletUrl: string;
+  limits?: Partial<AudioAdmission>;
+  onLevel(level: number, elapsed: number): void;
 }
 
 export function encodePcmWav(chunks: readonly Int16Array[], sampleRate: number, maxBytes: number): Uint8Array {
@@ -25,41 +33,40 @@ export function encodePcmWav(chunks: readonly Int16Array[], sampleRate: number, 
   return bytes;
 }
 
-/** Capture once, into one recording. The microphone, the timer and the worklet are let go when it finishes, fails
- *  or is cancelled by the caller's signal. */
-export async function startAudioCapture(opts: {
-  workletUrl: string;
-  signal: AbortSignal;
-  limits?: Partial<AudioAdmission>;
-  onLevel(level: number, elapsed: number): void;
-}): Promise<AudioCapture> {
-  const limits = audioAdmission(opts.limits);
-  let microphone: Microphone | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let finished = false;
-  let resolve!: (bytes: Uint8Array) => void;
-  let reject!: (reason: unknown) => void;
-  const result = new Promise<Uint8Array>((yes, no) => { resolve = yes; reject = no; });
-  // Setup may fail before the caller receives result; the setup rejection still reaches that caller.
-  void result.catch(() => {});
-  const chunks: Int16Array[] = [];
-  let received = 0;
-  let maxFrames = 0;
-  const cleanup = (): void => {
-    clearTimeout(timer);
-    opts.signal.removeEventListener('abort', abort);
-    microphone?.close();
-  };
-  const fail = (error: unknown): void => { if (finished) return; finished = true; cleanup(); chunks.length = 0; reject(error); };
-  const abort = (): void => fail(opts.signal.reason ?? new DOMException('Recording cancelled', 'AbortError'));
-  opts.signal.addEventListener('abort', abort, { once: true });
-  try {
-    microphone = await openMicrophone({
+/** Capture once, into one recording. The microphone, timer and processor are owned by the caller's scope. */
+export function captureAudio(opts: CaptureAudioOpts): Operation<AudioCapture> {
+  return resource(function* (provide) {
+    const limits = audioAdmission(opts.limits);
+    const result = withResolvers<Uint8Array>();
+    let microphone: Microphone | undefined;
+    let finished = false;
+    let stopping = false;
+    const chunks: Int16Array[] = [];
+    let received = 0;
+    let maxFrames = 0;
+    const fail = (error: unknown): void => {
+      if (finished) return;
+      finished = true;
+      chunks.length = 0;
+      result.reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    const finish = (bytes: Uint8Array): void => {
+      if (finished) return;
+      finished = true;
+      chunks.length = 0;
+      result.resolve(bytes);
+    };
+    yield* ensure(() => {
+      if (finished) return;
+      finished = true;
+      chunks.length = 0;
+      result.reject(new DOMException('Recording cancelled', 'AbortError'));
+    });
+
+    microphone = yield* openMicrophone({
       workletUrl: opts.workletUrl,
-      signal: opts.signal,
       sampleRate: Math.min(48000, limits.maxSampleRate),
       processor: 'lloyal-pcm-capture',
-      // The audio thread is told the ceiling, so it holds even if the page is busy.
       processorOptions(sampleRate) {
         if (sampleRate > limits.maxSampleRate) throw new Error('The microphone sample rate exceeds the configured limit.');
         maxFrames = Math.floor(Math.min(limits.maxDurationSeconds * sampleRate, (limits.maxBytes - 44) / 2));
@@ -69,7 +76,7 @@ export async function startAudioCapture(opts: {
       onLost: fail,
     });
     const { port, sampleRate } = microphone;
-    port.onmessage = ({ data }: MessageEvent<{ samples?: Int16Array; level?: number; elapsed?: number; done?: boolean }>) => {
+    const onMessage = ({ data }: MessageEvent<{ samples?: Int16Array; level?: number; elapsed?: number; done?: boolean }>): void => {
       if (finished) return;
       if (data.samples) {
         received += data.samples.length;
@@ -79,19 +86,33 @@ export async function startAudioCapture(opts: {
       }
       if (data.done) {
         try {
-          const bytes = encodePcmWav(chunks, sampleRate, limits.maxBytes);
-          finished = true; cleanup(); chunks.length = 0; resolve(bytes);
-        } catch (error) { fail(error); }
+          finish(encodePcmWav(chunks, sampleRate, limits.maxBytes));
+        } catch (error) {
+          fail(error);
+        }
       }
     };
+    port.onmessage = onMessage;
+    yield* ensure(() => { port.onmessage = null; });
+
+    const stops = createQueue<void, never>();
     const stop = (): void => {
-      if (finished) return;
-      microphone!.mute();
+      if (finished || stopping) return;
+      stopping = true;
+      microphone?.mute();
       port.postMessage({ stop: true });
-      clearTimeout(timer);
-      timer = setTimeout(() => fail(new Error('The microphone did not finish recording.')), 1000);
+      stops.add(undefined);
     };
-    timer = setTimeout(stop, limits.maxDurationSeconds * 1000);
-    return { result, stop };
-  } catch (error) { fail(error); throw error; }
+    yield* spawn(function* () {
+      yield* sleep(limits.maxDurationSeconds * 1000);
+      if (!finished) stop();
+    });
+    yield* spawn(function* () {
+      const next = yield* stops.next();
+      if (next.done) return;
+      yield* sleep(1000);
+      if (!finished) fail(new Error('The microphone did not finish recording.'));
+    });
+    yield* provide({ result: result.operation, stop });
+  });
 }

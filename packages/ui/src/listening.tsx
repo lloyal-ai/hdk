@@ -18,6 +18,7 @@
  *
  * @category UI
  */
+import { suspend } from 'effection';
 import type { LiveHeard, LiveViewPhase, LiveWrite } from '@lloyal-labs/binding';
 import { liveStream, useLiveFeature } from './live-stream.js';
 import type { LiveBridge, LiveFeature, LiveStreamHandle } from './live-stream.js';
@@ -26,6 +27,7 @@ import type { LiveCapture } from './live-capture.js';
 import { liveSound } from './live-sound.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { sentenceOf } from './sentence.js';
+import { beginScope } from './scope.js';
 
 export type ListeningPhase = LiveViewPhase;
 
@@ -133,7 +135,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
    *  track, the harness's voice heard on an audio device of its own, and what is said captioned. Whatever it is
    *  told is about itself, so nothing it does needs to ask which call is in hand. */
   function calling(workletUrl: string, sampleRate: number): Call {
-    const capture = new AbortController();
+    const scope = beginScope();
     // How far the harness's voice has sounded here is what tells the harness what was heard.
     const sound = liveSound(live, { played: (track, sample) => live.send({ type: 'played', track, sample }) });
     /** Live while its microphone is open, finishing while the harness says the last of it, then gone. */
@@ -167,7 +169,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     function hangUp(to: HungUp, error?: string, microphone: 'released' | 'refused' | 'lost' = 'released', observe = true): void {
       if (phase !== 'live') return;
       phase = 'finishing';
-      capture.abort();
+      void scope.halt().catch(() => undefined);
       sound.close();
       state.set({ captions: state.get().captions, level: 0, muted: false, phase: to, ...(error !== undefined ? { error } : {}) });
       if (observe) {
@@ -194,26 +196,30 @@ function listenerOver(live: LiveStreamHandle): Listener {
     /** The microphone, once it is open: muting is done where the sound is recorded, so nothing heard while muted is
      *  ever handed on, and each piece it hands on is sent as it is. */
     let recording: LiveCapture | undefined;
-    if (phase === 'live') liveCapture({
-      workletUrl,
-      signal: capture.signal,
-      sampleRate,
-      onSound: whileLive((samples, level) => {
-        live.sound({ ...USER, sampleRate }, samples);
-        state.set({ ...state.get(), level });
-      }),
-      onLost: whileLive((error) => hangUp('error', error.message, 'lost')),
-    }).then(
-      whileLive((opened: LiveCapture) => {
+    if (phase === 'live') {
+      scope.run(function* () {
+        const opened = yield* liveCapture({
+          workletUrl,
+          sampleRate,
+          onSound: whileLive((samples, level) => {
+            live.sound({ ...USER, sampleRate }, samples);
+            state.set({ ...state.get(), level });
+          }),
+          onLost: whileLive((error) => hangUp('error', error.message, 'lost')),
+        });
         recording = opened;
+        if (!scope.active) return;
         // Muted while it was opening: it is told now.
         if (state.get().muted) opened.mute(true);
         state.set({ ...state.get(), phase: 'listening' });
         live.report({ kind: 'microphone', state: 'open' });
         live.report({ kind: 'phase', phase: 'listening' });
-      }),
-      whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'), 'refused')),
-    );
+        yield* suspend();
+      }).then(
+        undefined,
+        whileLive((error: unknown) => hangUp('error', sentenceOf(error, 'The microphone could not be opened.'), 'refused')),
+      );
+    }
     const mute = whileLive((muted: boolean, by: string) => {
       state.set({ ...state.get(), muted });
       recording?.mute(muted);

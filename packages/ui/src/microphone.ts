@@ -1,13 +1,15 @@
 /**
  * A microphone feeding one worklet processor.
  *
- * Opening one asks for the device, builds the audio graph around a processor from a worklet module, and starts it.
- * Everything opened for it has one lifetime: it is let go, once, when the microphone is closed, when the caller's
- * signal aborts, when the device or the processor goes away under it, or when opening does not finish. What the
- * processor posts, and what is made of that, is the caller's.
+ * Opening one is an Effection resource: the device, audio graph, worklet module,
+ * processor and context are all owned by the caller's scope and released in
+ * reverse order when that scope exits, whether opening finished, failed or was
+ * halted. A device grant that arrives after the scope halted is stopped at once.
  *
  * @category UI
  */
+import { createQueue, ensure, resource, spawn, until } from 'effection';
+import type { Operation } from 'effection';
 import { sentenceOf } from './sentence.js';
 
 /** A microphone that is open: sound is reaching its processor. */
@@ -18,8 +20,6 @@ export interface Microphone {
   readonly port: MessagePort;
   /** Take no more sound from the device. The processor stays, to post what it still holds. */
   mute(): void;
-  /** Let go of the device, the graph, the processor and the audio context. */
-  close(): void;
 }
 
 /** The browser's refusal, as one sentence a person can act on; its own wording names only the mechanism. */
@@ -31,98 +31,106 @@ export function explainDenial(error: unknown): string {
   return sentenceOf(error, 'Recording failed.');
 }
 
-/** Open the microphone into a processor. Rejects, with nothing left open, when it is refused, when the caller's
- *  signal aborts before it is open, or when the device goes away first. */
-export async function openMicrophone(opts: {
+export interface OpenMicrophoneOpts {
   /** The worklet module the processor is registered in. */
   workletUrl: string;
-  /** The microphone's whole life: aborting it gives up an opening that has not finished, and lets go of a
-   *  microphone that has opened, the moment it was handed over included. */
-  signal: AbortSignal;
   /** The rate to capture at. A browser may choose another; `sampleRate` on what is opened says which. */
   sampleRate: number;
   /** The processor's registered name. */
   processor: string;
   /** The processor's options, made from the rate the browser chose. Throwing refuses that rate. */
   processorOptions?(sampleRate: number): unknown;
-  /** The device or the processor went away under an open microphone, which has been closed. */
+  /** The device or the processor went away under an open microphone, which is being released. */
   onLost(error: Error): void;
-}): Promise<Microphone> {
-  opts.signal.throwIfAborted();
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access requires a secure page and a supported browser.');
-  /** How each thing opened for it is let go, in the order it was opened. */
-  const opened: (() => void)[] = [];
-  let open = false;
-  let closed = false;
-  const close = (): void => {
-    if (closed) return;
-    closed = true;
-    for (const release of opened.splice(0).reverse()) release();
-  };
-  /** Keep what was just opened until the microphone is closed; what is opened once it is closed is let go at once. */
-  const hold = <T>(thing: T, release: (thing: T) => void): T => {
-    if (closed) release(thing);
-    else opened.push(() => release(thing));
-    return thing;
-  };
+}
 
-  /** Why opening was given up, once it was: the caller cancelled, or the device or the processor went away first. */
-  let givenUp: { why: unknown } | undefined;
-  let refuse!: (why: unknown) => void;
-  /** Refused when opening is given up. Every wait on the browser races it, so a cancel or a loss is heard at once,
-   *  and what was opened is let go then, not when the wait ends, which it may never do. */
-  const unwanted = new Promise<never>((_resolve, reject) => { refuse = reject; });
-  unwanted.catch(() => {});
-  const giveUp = (why: unknown): void => {
-    if (closed) return;
-    givenUp = { why };
-    close();
-    refuse(why);
-  };
-  /** Wait on the browser while opening is wanted, and go on only if it still is. */
-  const step = async <T>(work: Promise<T>): Promise<T> => {
-    const done = await Promise.race([unwanted, work]);
-    if (givenUp) throw givenUp.why;
-    return done;
-  };
-  const gone = (error: Error): void => {
-    if (!open) return giveUp(error);
-    if (closed) return;
-    close();
-    opts.onLost(error);
-  };
-  const ended = (): void => gone(new Error('The microphone disconnected.'));
-  const cancelled = (): void => (open ? close() : giveUp(opts.signal.reason));
-  // Heard for as long as anything is held, so a cancel is never lost between the opening and its caller.
-  opts.signal.addEventListener('abort', cancelled, { once: true });
-  hold(cancelled, (listener) => opts.signal.removeEventListener('abort', listener));
-  try {
-    // Held as it is granted, so a device granted after opening was given up is let go as it arrives.
-    const stream = await step(navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false }).then(
-      (granted) => hold(granted, (device) => device.getTracks().forEach((track) => track.stop())),
-      (error: unknown) => { throw new Error(explainDenial(error)); },
-    ));
-    // The device going away under it is heard for as long as it is held.
-    stream.getTracks().forEach((track) => track.addEventListener('ended', ended, { once: true }));
-    hold(stream, (device) => device.getTracks().forEach((track) => track.removeEventListener('ended', ended)));
-    const context = hold(new AudioContext({ sampleRate: opts.sampleRate }), (audio) => { if (audio.state !== 'closed') void audio.close().catch(() => {}); });
-    const processorOptions = opts.processorOptions?.(context.sampleRate);
-    await step(context.audioWorklet.addModule(opts.workletUrl));
-    const node = hold(new AudioWorkletNode(context, opts.processor, { channelCount: 1, channelCountMode: 'explicit', processorOptions }), (processor) => {
-      processor.disconnect();
-      processor.port.onmessage = null;
-      processor.port.close();
+/** Open the microphone into a processor as a resource of the caller's scope. */
+export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> {
+  return resource(function* (provide) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access requires a secure page and a supported browser.');
+
+    /** A grant that arrives after the scope halted is stopped at once. */
+    let live = true;
+    let opened = false;
+    let lost: Error | undefined;
+    let grantedStream: MediaStream | undefined;
+    let tracksStopped = false;
+    const stopTracks = (): void => {
+      if (tracksStopped || !grantedStream) return;
+      tracksStopped = true;
+      grantedStream.getTracks().forEach((track) => track.stop());
+    };
+    yield* ensure(() => { live = false; });
+    // Registered first so LIFO cleanup runs it last: onLost observes released resources.
+    yield* ensure(() => {
+      if (opened && lost) {
+        try { opts.onLost(lost); } catch { /* loss already ended the scope */ }
+      }
     });
-    node.onprocessorerror = () => gone(new Error('The microphone processor stopped unexpectedly.'));
-    const source = hold(context.createMediaStreamSource(stream), (wire) => wire.disconnect());
-    const muted = hold(context.createGain(), (wire) => wire.disconnect());
+    yield* ensure(stopTracks);
+
+    const pending = navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      video: false,
+    }).then(
+      (granted) => granted,
+      (error: unknown) => { throw new Error(explainDenial(error)); },
+    );
+    pending.catch(() => {});
+    const granted = pending.then((stream) => {
+      grantedStream = stream;
+      if (!live) stopTracks();
+      return stream;
+    });
+    granted.catch(() => {});
+    const stream = yield* until(granted);
+
+    const failures = createQueue<Error, never>();
+    const tracks = stream.getTracks();
+    const onEnded = () => failures.add(new Error('The microphone disconnected.'));
+    tracks.forEach((track) => track.addEventListener('ended', onEnded, { once: true }));
+    yield* ensure(() => { tracks.forEach((track) => track.removeEventListener('ended', onEnded)); });
+    yield* spawn(function* () {
+      const next = yield* failures.next();
+      if (next.done) return;
+      lost = next.value;
+      throw next.value;
+    });
+
+    const context = new AudioContext({ sampleRate: opts.sampleRate });
+    yield* ensure(function* () {
+      if (context.state !== 'closed') yield* until(context.close().catch(() => undefined));
+    });
+    // Registered after the context so LIFO stops the hardware before awaiting close.
+    yield* ensure(stopTracks);
+    const processorOptions = opts.processorOptions?.(context.sampleRate);
+    yield* until(context.audioWorklet.addModule(opts.workletUrl));
+
+    const node = new AudioWorkletNode(context, opts.processor, { channelCount: 1, channelCountMode: 'explicit', processorOptions });
+    node.onprocessorerror = () => failures.add(new Error('The microphone processor stopped unexpectedly.'));
+    yield* ensure(() => {
+      node.onprocessorerror = null;
+      node.disconnect();
+      node.port.onmessage = null;
+      node.port.close();
+    });
+    const source = context.createMediaStreamSource(stream);
+    const muted = context.createGain();
     muted.gain.value = 0;
-    source.connect(node); node.connect(muted); muted.connect(context.destination);
-    await step(context.resume());
-    open = true;
-    return { sampleRate: context.sampleRate, port: node.port, mute: () => stream.getTracks().forEach((track) => track.stop()), close };
-  } catch (error) {
-    close();
-    throw error;
-  }
+    yield* ensure(() => {
+      source.disconnect();
+      muted.disconnect();
+    });
+    source.connect(node);
+    node.connect(muted);
+    muted.connect(context.destination);
+    yield* until(context.resume());
+
+    opened = true;
+    yield* provide({
+      sampleRate: context.sampleRate,
+      port: node.port,
+      mute: stopTracks,
+    });
+  });
 }
