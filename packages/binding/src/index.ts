@@ -20,7 +20,7 @@ export type { AppliedBias, BiasMechanism, Transcription, TranscriptBias, VoiceCa
 export type { UntranscribedWindow, VideoAudioRef, VideoCapabilities, VideoCommand, VideoEvent, VideoFrameRef } from './video';
 export { isLiveAddress, isLiveStreamCommand, liveAddress, liveSocketPath, readLiveSocketPath } from './live';
 export { isLiveViewReport } from './view';
-export type { LiveAudio, LiveCapabilities, LiveCommand, LiveEvent, LiveHeard, LiveHearing, LivePlayed, LiveRetainedTrack, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveWrite } from './live';
+export type { LiveAudio, LiveCapabilities, LiveCommand, LiveEvent, LiveFrames, LiveHeard, LiveHearing, LivePlayed, LiveRetainedTrack, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveWrite } from './live';
 export type { LiveViewEvent, LiveViewPhase, LiveViewReport } from './view';
 export type { EngineChannel } from './channel';
 export { channelOver } from './carrier';

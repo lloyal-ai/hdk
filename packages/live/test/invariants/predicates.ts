@@ -239,7 +239,7 @@ export function L2_trackAnnouncedBeforeSamples(run: StreamRun): PredicateResult 
       }
       announcedOnFacts.add(fact.track);
     } else if (
-      (fact.type === 'hearing' || fact.type === 'heard' || fact.type === 'end' || fact.type === 'spoken' || fact.type === 'hushed' || fact.type === 'played') &&
+      (fact.type === 'hearing' || fact.type === 'heard' || fact.type === 'end' || fact.type === 'spoken' || fact.type === 'hushed' || fact.type === 'played' || fact.type === 'frames') &&
       !announcedOnFacts.has(fact.track)
     ) {
       violations.push({ invariant: 'L2', detail: `fact ${fact.type} on "${fact.track}" preceded its track fact`, at: i });
@@ -609,7 +609,7 @@ export function L6_viewTrackEndOnceAfterListeners(run: StreamRun): PredicateResu
           violations.push({ invariant: 'L6', detail: `${label}: track "${ev.track}" emitted end more than once`, at: i });
         }
         ended.add(ev.track);
-      } else if ((ev.type === 'hearing' || ev.type === 'heard') && ev.track !== undefined && ended.has(ev.track)) {
+      } else if ((ev.type === 'hearing' || ev.type === 'heard' || ev.type === 'frames') && ev.track !== undefined && ended.has(ev.track)) {
         violations.push({ invariant: 'L6', detail: `${label}: ${ev.type} on "${ev.track}" appeared after end`, at: i });
       }
     }
@@ -693,6 +693,13 @@ export function L7_heardAdmittedAndRefusedRoots(run: StreamRun): PredicateResult
   });
   run.facts.forEach((fact, i) => {
     if (fact.type === 'heard') checkHeard('facts', fact, i);
+    if (fact.type === 'frames') {
+      for (const root of [...fact.roots, fact.detail]) {
+        if (!run.admissibleDigests.has(root.digest)) {
+          violations.push({ invariant: 'L7', detail: `frames ${fact.track} admitted inadmissible root ${root.digest}`, at: i });
+        }
+      }
+    }
   });
 
   // `fromView()` handles commands one at a time, so at most one write is pending at any instant.
