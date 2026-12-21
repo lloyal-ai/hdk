@@ -595,12 +595,21 @@ describe('allowMedia permission check and request policy', () => {
     await flushMicrotasks();
     expect(reloadDispCalls).toEqual([{}]);
 
-    // 5. Same-document SPA navigation (`isSameDocument: true`) does NOT falsely cancel pending consent
+    // 5. Same-document SPA path/fragment change (`did-navigate-in-page`) updates the bound URL
+    //    and reauthorizes against it for both media consent and display capture
     const spaContents = fakeContents(14, false, 'http://localhost:5173/call');
     let resolveSpaMic!: (v: boolean) => void;
+    const seenSpaUrls: (string | undefined)[] = [];
     const { session: sSpa, handlers: hSpa } = fakeSession();
-    allowMedia(sSpa, (c) => c === spaContents, {
-      consent: { microphone: () => new Promise<boolean>((r) => { resolveSpaMic = r; }) },
+    allowMedia(sSpa, (c, req) => {
+      seenSpaUrls.push(req.url);
+      return c === spaContents && (req.url?.startsWith('http://localhost:5173/call') ?? false);
+    }, {
+      consent: {
+        microphone: () => new Promise<boolean>((r) => { resolveSpaMic = r; }),
+        screen: async () => true,
+      },
+      pickSource: () => new Promise<DesktopCapturerSource | null>((r) => { resolveReloadPicker = r; }),
     });
     const pendingSpa = askPermission(hSpa, spaContents, 'media', {
       mediaTypes: ['audio'],
@@ -608,9 +617,62 @@ describe('allowMedia permission check and request policy', () => {
       isMainFrame: true,
     });
     spaContents._events.emit('did-start-navigation', { isSameDocument: true, isMainFrame: true });
+    spaContents._url = 'http://localhost:5173/call/room2#mic';
+    spaContents._events.emit('did-navigate-in-page', {}, 'http://localhost:5173/call/room2#mic', true);
     resolveSpaMic(true);
     expect(await pendingSpa).toBe(true);
-    expect(spaContents._events.listenerCount('did-start-navigation')).toBe(0);
+    expect(seenSpaUrls.at(-1)).toBe('http://localhost:5173/call/room2#mic');
+    expect(spaContents._events.listenerCount('did-navigate-in-page')).toBe(0);
+
+    // Same-document route change during open display picker also succeeds after reauthorization
+    const spaFrame = fakeFrame(spaContents, { url: 'http://localhost:5173/call/room2#mic', origin: 'http://localhost:5173' });
+    const spaDispCalls: (Streams | null)[] = [];
+    hSpa.display!(
+      { frame: spaFrame, securityOrigin: 'http://localhost:5173', videoRequested: true, audioRequested: false, userGesture: true } as DisplayMediaRequestHandlerHandlerRequest,
+      (s) => spaDispCalls.push(s),
+    );
+    await flushMicrotasks();
+    spaContents._events.emit('did-start-navigation', { isSameDocument: true, isMainFrame: true });
+    spaContents._url = 'http://localhost:5173/call/room2#share';
+    spaFrame.url = 'http://localhost:5173/call/room2#share';
+    spaContents._events.emit('did-navigate-in-page', {}, 'http://localhost:5173/call/room2#share', true);
+    resolveReloadPicker(SCREEN_1);
+    await flushMicrotasks();
+    expect(spaDispCalls).toEqual([{ video: SCREEN_1 }]);
+    expect(spaContents._events.listenerCount('did-navigate-in-page')).toBe(0);
+
+    // 6. Throwing `consent.screen` getter on a dynamic policySource still answers `{}` and disposes listeners
+    const getterContents = fakeContents(15, false, 'http://localhost:5173/call');
+    const getterFrame = fakeFrame(getterContents, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' });
+    const { session: sGetter, handlers: hGetter } = fakeSession();
+    const hostileConsent = Object.defineProperty({}, 'screen', {
+      enumerable: true,
+      get() { throw new Error('lazy screen getter boom'); },
+    });
+    installMediaPermissions(sGetter, (c) => c === getterContents, () => ({ video: true, display: true, consent: hostileConsent }));
+    expect((await askDisplay(hGetter, { frame: getterFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
+    expect(getterContents._events.listenerCount('did-navigate')).toBe(0);
+
+    // 7. Direct `allowMedia` snapshots and preserves class prototype receivers (`this`) on consent & pickSource
+    class DirectConsent {
+      private allowMic = true;
+      private allowScreen = true;
+      async microphone(): Promise<boolean> { return this.allowMic; }
+      async screen(): Promise<boolean> { return this.allowScreen; }
+    }
+    class DirectMediaOpts {
+      consent = new DirectConsent();
+      private index = 0;
+      async pickSource(sources: DesktopCapturerSource[]): Promise<DesktopCapturerSource | null> {
+        return sources[this.index] ?? null;
+      }
+    }
+    const { session: sProto, handlers: hProto } = fakeSession();
+    const protoContents = fakeContents(16, false, 'http://localhost:5173/call');
+    const protoFrame = fakeFrame(protoContents, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' });
+    allowMedia(sProto, (c) => c === protoContents, new DirectMediaOpts());
+    expect(await askPermission(hProto, protoContents, 'media', { mediaTypes: ['audio'], isMainFrame: true })).toBe(true);
+    expect((await askDisplay(hProto, { frame: protoFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{ video: SCREEN_1 }]);
   });
 
   it('requires every requested mediaType and display-capture consent to pass and denies on refusal, rejection, or sync throw', async () => {

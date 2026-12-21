@@ -10,7 +10,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, shell } from 'electron';
 import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
-import { installMediaPermissions, safeContentsUrl } from './media';
+import { installMediaPermissions, safeContentsUrl, snapshotMediaOpts } from './media';
 import type { AllowMediaOpts, MediaRequestOrigin } from './media';
 import { canonicalOrigin } from './origin';
 
@@ -111,11 +111,12 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   // redirect the app to an arbitrary origin with the preload bridge attached.
   const dev = app?.isPackaged === true ? undefined : process.env.ELECTRON_RENDERER_URL;
   const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
-  // Validate `ELECTRON_RENDERER_URL` before creating the BrowserWindow so an invalid or non-HTTP(S)
-  // URL can never load programmatically with the app preload attached.
+  // Validate `ELECTRON_RENDERER_URL` and snapshot media hooks before creating the BrowserWindow so
+  // invalid URLs or throwing getters never allocate or leak a window with the preload attached.
   if (target.kind === 'none') {
     throw new Error(`Invalid ELECTRON_RENDERER_URL: expected an http(s) URL, got ${JSON.stringify(dev)}`);
   }
+  const { enabled: mediaEnabled, opts: mediaOpts } = snapshotMediaOpts(opts.media);
 
   const win = new BrowserWindow({
     width: 1100, height: 760, minWidth: 800, minHeight: 520, show: false, title: opts.title,
@@ -124,18 +125,11 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   });
   const ses = win.webContents.session;
   win.once('ready-to-show', () => win.show());
-  const rawMediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
-  const mediaOpts: AllowMediaOpts | undefined = rawMediaOpts
-    ? {
-        consent: rawMediaOpts.consent ? { ...rawMediaOpts.consent } : undefined,
-        pickSource: rawMediaOpts.pickSource,
-      }
-    : undefined;
   // Media permissions and hooks are stored per window; the single session dispatcher is owned
   // centrally by `media.ts` so opening sibling windows never overwrites hooks or cancels grants.
   own.set(win.webContents, {
     target,
-    media: Boolean(opts.media),
+    media: mediaEnabled,
     opts: mediaOpts,
   });
   try {

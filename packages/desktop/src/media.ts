@@ -240,6 +240,26 @@ export interface AllowMediaOpts {
   pickSource?: DisplaySourcePicker;
 }
 
+function bindHook<T>(owner: object, fn: T | undefined): T | undefined {
+  return typeof fn === 'function' ? (fn.bind(owner) as T) : undefined;
+}
+
+/** Snapshot and bind named media hooks once so class prototype methods keep their receiver,
+ *  stateful getters are read at most once, and throwing getters fail cleanly. */
+export function snapshotMediaOpts(media: boolean | AllowMediaOpts | undefined): { enabled: boolean; opts?: AllowMediaOpts } {
+  if (!media) return { enabled: false };
+  if (typeof media !== 'object') return { enabled: true };
+  const rawConsent = media.consent;
+  const consent: MediaConsent | undefined = rawConsent
+    ? {
+        microphone: bindHook(rawConsent, rawConsent.microphone),
+        camera: bindHook(rawConsent, rawConsent.camera),
+        screen: bindHook(rawConsent, rawConsent.screen),
+      }
+    : undefined;
+  return { enabled: true, opts: { consent, pickSource: bindHook(media, media.pickSource) } };
+}
+
 /** Default fallback picker when multiple displays exist:
  *  zero sources returns `null`; one source is returned directly; multiple sources show a native
  *  choice dialog without ever silently picking a primary screen; cancelling returns `null`. */
@@ -359,11 +379,13 @@ function bindDocument(source: {
 
   let invalidated = false;
   let disposed = false;
+  let inPageUrl: string | undefined;
   const canListen = contents !== null && typeof contents.on === 'function' && typeof contents.off === 'function';
   const dispose = (): void => {
     if (disposed || !canListen) return;
     disposed = true;
     try { contents.off('did-navigate', invalidate); } catch { /* ignore */ }
+    try { contents.off('did-navigate-in-page', onNavigateInPage as never); } catch { /* ignore */ }
     try { contents.off('did-start-navigation', onStartNavigation as never); } catch { /* ignore */ }
     try { contents.off('render-process-gone', invalidate); } catch { /* ignore */ }
     try { contents.off('destroyed', invalidate); } catch { /* ignore */ }
@@ -382,10 +404,23 @@ function bindDocument(source: {
     const main = typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame !== false;
     if (!sameDocument && main) invalidate();
   };
+  const onNavigateInPage = (
+    details: { url?: unknown; isMainFrame?: unknown } | null,
+    url?: unknown,
+    isMainFrame?: unknown,
+  ): void => {
+    if (invalidated) return;
+    const main = typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame === true;
+    if (!main) return;
+    const nextUrl = typeof details?.url === 'string' ? details.url : (typeof url === 'string' ? url : undefined);
+    const trimmed = nextUrl?.trim();
+    if (trimmed) inPageUrl = trimmed;
+  };
 
   if (canListen) {
     try {
       contents.on('did-navigate', invalidate);
+      contents.on('did-navigate-in-page', onNavigateInPage as never);
       contents.on('did-start-navigation', onStartNavigation as never);
       contents.on('render-process-gone', invalidate);
       contents.on('destroyed', invalidate);
@@ -399,16 +434,21 @@ function bindDocument(source: {
     if (invalidated || isContentsGone(contents)) return null;
     if (frame && isWebFrameDead(frame)) return null;
     if (checkLive && !checkLive()) return null;
-    if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
+    const expectedTopUrl = inPageUrl ?? initialTopUrl;
+    if (initialTopUrl !== undefined && safeContentsUrl(contents) !== expectedTopUrl) return null;
     if (frame) {
+      const expectedFrameUrl = inPageUrl ?? initialFrameUrl;
       try {
-        if (frame.url !== initialFrameUrl || frame.origin !== initialFrameOrigin) return null;
+        if (frame.url !== expectedFrameUrl || frame.origin !== initialFrameOrigin) return null;
       } catch {
         return null;
       }
     }
-    const liveOrigin = readOrigin();
-    if (!liveOrigin || liveOrigin.isMainFrame === false || !sameRequestOrigin(liveOrigin, initialOrigin)) return null;
+    const rawOrigin = readOrigin();
+    if (!rawOrigin || rawOrigin.isMainFrame === false) return null;
+    const liveOrigin = inPageUrl !== undefined ? { ...rawOrigin, url: inPageUrl } : rawOrigin;
+    const expectedOrigin = inPageUrl !== undefined ? { ...initialOrigin, url: inPageUrl } : initialOrigin;
+    if (!sameRequestOrigin(liveOrigin, expectedOrigin)) return null;
     return liveOrigin;
   };
 
@@ -653,14 +693,14 @@ export function installMediaPermissions(
           return;
         }
 
-        const customScreen = initial.consent?.screen;
-        const customPicker = initial.pickSource;
-        const pickSource = customPicker ?? pickDisplaySource;
-        // Built-in dialog fallback lists displays (`['screen']`) so dozens of background windows never
-        // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
-        const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
-
         (async () => {
+          const customScreen = initial.consent?.screen;
+          const customPicker = initial.pickSource;
+          const pickSource = customPicker ?? pickDisplaySource;
+          // Built-in dialog fallback lists displays (`['screen']`) so dozens of background windows never
+          // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
+          const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
+
           // Ordering invariant:
           // - Caller-supplied `consent.screen` vetoes run BEFORE `getSources` (avoiding capture work / Wayland picker).
           // - Built-in macOS `screenConsent` runs AFTER `getSources` so fresh installs register in Screen Recording.
@@ -734,9 +774,10 @@ export function allowMedia(
   allows: (contents: WebContents | null, request: MediaRequestOrigin) => boolean,
   opts: AllowMediaOpts = {},
 ): void {
+  const { opts: snap } = snapshotMediaOpts(opts);
   installMediaPermissions(ses, allows, {
     video: true,
     display: true,
-    ...opts,
+    ...snap,
   });
 }

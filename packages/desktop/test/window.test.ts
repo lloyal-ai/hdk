@@ -485,6 +485,40 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     }
   });
 
+  it('preserves prototype methods on consent instances and fails before BrowserWindow creation if a media getter throws', async () => {
+    delete process.env.ELECTRON_RENDERER_URL;
+    const pageUrl = pathToFileURL('/opt/packaged-app/renderer/index.html').href;
+
+    class PolicyConsent {
+      private allowScreen = false;
+      async screen(): Promise<boolean> { return this.allowScreen; }
+    }
+    const consent = new PolicyConsent();
+    const win = createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Class Consent', media: { consent } });
+    const handlers = state.sessions.get(win.webContents.session)!;
+    const frame = { detached: false, isDestroyed: () => false, url: pageUrl, origin: 'file://', parent: null };
+    state.frameOwners.set(frame, win.webContents);
+    const displayCalls: unknown[] = [];
+    handlers.display!(
+      { frame, securityOrigin: 'file://', videoRequested: true, audioRequested: false, userGesture: true },
+      (s: unknown) => displayCalls.push(s),
+    );
+    await flushMicrotasks();
+    // Prototype `screen()` veto was preserved (not dropped by object spread)
+    expect(displayCalls).toEqual([{}]);
+
+    // Throwing getter on `opts.media` throws BEFORE allocating a BrowserWindow
+    const createdBefore = state.createdCount;
+    const hostileMedia = Object.defineProperty({}, 'consent', {
+      enumerable: true,
+      get() { throw new Error('media getter boom'); },
+    });
+    expect(() =>
+      createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Bad Media', media: hostileMedia }),
+    ).toThrow(/media getter boom/);
+    expect(state.createdCount).toBe(createdBefore);
+  });
+
   it('rejects invalid or non-HTTP(S) ELECTRON_RENDERER_URL before creating a BrowserWindow', () => {
     for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'not a url', '   ']) {
       process.env.ELECTRON_RENDERER_URL = bad;
