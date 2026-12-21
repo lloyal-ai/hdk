@@ -104,6 +104,7 @@ describe('window page-target policy', () => {
     expect(handlers.check!(contents, 'media', 'http://localhost:5173', { ...details, mediaType: 'audio', isMainFrame: false })).toBe(false);
     expect(handlers.check!(contents, 'media', 'https://evil.test', { ...details, mediaType: 'audio', requestingUrl: 'https://evil.test/' })).toBe(false);
     expect(handlers.check!(contents, 'media', 'http://localhost:5173', { ...details, mediaType: 'audio', securityOrigin: '' })).toBe(false);
+    expect(handlers.check!(contents, 'media', 'http://localhost:5173', { ...details, mediaType: 'audio', securityOrigin: null as never })).toBe(true);
     expect(handlers.displayOpts).toEqual({ useSystemPicker: false });
 
     const enabled = createWindow({ preload: '/app/preload.mjs', page: 'index.html', title: 'Test', media: true });

@@ -73,7 +73,7 @@ function normalizeRequest(
 ): MediaRequest {
   const origins: string[] = [];
   for (const raw of rawOrigins) {
-    if (raw === undefined) continue;
+    if (raw == null) continue;
     const trimmed = raw.trim();
     // An explicit blank origin is Chromium's opaque-origin serialization; never drop it.
     const value = trimmed === '' ? 'null' : (networkOrigin(trimmed) ?? trimmed);
