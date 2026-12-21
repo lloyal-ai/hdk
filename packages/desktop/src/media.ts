@@ -240,24 +240,33 @@ export interface AllowMediaOpts {
   pickSource?: DisplaySourcePicker;
 }
 
-function bindHook<T>(owner: object, fn: T | undefined): T | undefined {
-  return typeof fn === 'function' ? (fn.bind(owner) as T) : undefined;
+function bindHook<T>(owner: object, name: string, fn: T | undefined): T | undefined {
+  if (fn === undefined) return undefined;
+  if (typeof fn !== 'function') throw new TypeError(`Invalid media option "${name}": expected a function`);
+  return fn.bind(owner) as T;
 }
 
-/** Snapshot and bind named media hooks once so class prototype methods keep their receiver,
- *  stateful getters are read at most once, and throwing getters fail cleanly. */
+/** Validate, snapshot, and bind named media hooks once at registration so malformed hooks fail
+ *  fast with `TypeError`, class prototype methods keep their receiver, and throwing getters fail
+ *  cleanly before resources (such as a BrowserWindow) are allocated. */
 export function snapshotMediaOpts(media: boolean | AllowMediaOpts | undefined): { enabled: boolean; opts?: AllowMediaOpts } {
-  if (!media) return { enabled: false };
-  if (typeof media !== 'object') return { enabled: true };
+  if (media === undefined || media === false) return { enabled: false };
+  if (media === true) return { enabled: true };
+  if (media === null || typeof media !== 'object') {
+    throw new TypeError('Invalid media option: expected a boolean or AllowMediaOpts object');
+  }
   const rawConsent = media.consent;
+  if (rawConsent !== undefined && (rawConsent === null || typeof rawConsent !== 'object')) {
+    throw new TypeError('Invalid media option "consent": expected an object');
+  }
   const consent: MediaConsent | undefined = rawConsent
     ? {
-        microphone: bindHook(rawConsent, rawConsent.microphone),
-        camera: bindHook(rawConsent, rawConsent.camera),
-        screen: bindHook(rawConsent, rawConsent.screen),
+        microphone: bindHook(rawConsent, 'consent.microphone', rawConsent.microphone),
+        camera: bindHook(rawConsent, 'consent.camera', rawConsent.camera),
+        screen: bindHook(rawConsent, 'consent.screen', rawConsent.screen),
       }
     : undefined;
-  return { enabled: true, opts: { consent, pickSource: bindHook(media, media.pickSource) } };
+  return { enabled: true, opts: { consent, pickSource: bindHook(media, 'pickSource', media.pickSource) } };
 }
 
 /** Default fallback picker when multiple displays exist:
@@ -347,10 +356,10 @@ interface BoundDocument {
   readonly dispose: () => void;
 }
 
-/** Single main-frame document-binding primitive shared by permission-request and display-media handlers:
- *  rejects all subframes (`isMainFrame === false`), tracks cross-document navigations (including same-URL
- *  reloads) via `WebContents` navigation events, and fails closed if the contents closes, the frame detaches,
- *  or the document changes before a pending grant settles. */
+/** Single document-binding primitive shared by permission-request and display-media handlers:
+ *  tracks cross-document navigations (including same-URL reloads) for invalidation, follows
+ *  confirmed main-frame `did-navigate-in-page` URL updates for reauthorization, and fails closed
+ *  if the contents closes, the frame detaches, or the document changes before a grant settles. */
 function bindDocument(source: {
   readonly contents: WebContents | null;
   readonly frame?: WebFrameMain;
@@ -364,7 +373,7 @@ function bindDocument(source: {
 
   const initialTopUrl = safeContentsUrl(contents);
   const initialOrigin = readOrigin();
-  if (!initialOrigin || initialOrigin.isMainFrame === false) return null;
+  if (!initialOrigin) return null;
 
   let initialFrameUrl: string | undefined;
   let initialFrameOrigin: string | undefined;
@@ -445,7 +454,7 @@ function bindDocument(source: {
       }
     }
     const rawOrigin = readOrigin();
-    if (!rawOrigin || rawOrigin.isMainFrame === false) return null;
+    if (!rawOrigin) return null;
     const liveOrigin = inPageUrl !== undefined ? { ...rawOrigin, url: inPageUrl } : rawOrigin;
     const expectedOrigin = inPageUrl !== undefined ? { ...initialOrigin, url: inPageUrl } : initialOrigin;
     if (!sameRequestOrigin(liveOrigin, expectedOrigin)) return null;
@@ -510,10 +519,11 @@ export function installMediaPermissions(
     }
   };
 
-  // Deny explicit subframes (`isMainFrame === false`) and recheck generation and contents liveness
-  // both before AND after host callbacks so synchronous re-entrant mutations cannot approve a grant.
+  // Require confirmed main-frame metadata (`isMainFrame === true`) in this single gate, and
+  // recheck generation and contents liveness both before AND after host callbacks so synchronous
+  // re-entrant mutations cannot approve a grant.
   const authorize = (contents: WebContents | null, req: MediaRequestOrigin): MediaPolicyEntry | undefined => {
-    if (req.isMainFrame === false || !isCurrent() || isContentsGone(contents)) return undefined;
+    if (req.isMainFrame !== true || !isCurrent() || isContentsGone(contents)) return undefined;
     const entry = resolvePolicy(contents);
     if (!entry || !isCurrent() || isContentsGone(contents)) return undefined;
     if (!safeAllows(contents, req)) return undefined;
@@ -552,7 +562,6 @@ export function installMediaPermissions(
       details && 'isMainFrame' in details && typeof details.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
       details && 'securityOrigin' in details ? details.securityOrigin : undefined,
     );
-    if (req.isMainFrame === false) { answer(false); return; }
 
     let mainFrame: WebFrameMain | undefined;
     try {
@@ -774,6 +783,9 @@ export function allowMedia(
   allows: (contents: WebContents | null, request: MediaRequestOrigin) => boolean,
   opts: AllowMediaOpts = {},
 ): void {
+  if (opts === null || typeof opts !== 'object') {
+    throw new TypeError('Invalid media options: expected an AllowMediaOpts object');
+  }
   const { opts: snap } = snapshotMediaOpts(opts);
   installMediaPermissions(ses, allows, {
     video: true,

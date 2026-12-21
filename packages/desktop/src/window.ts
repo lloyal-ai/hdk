@@ -69,10 +69,10 @@ function matchesTargetUrl(target: AllowedTarget, url: string): boolean {
   return false;
 }
 
-/** Verify that a confirmed main-frame request and the window's top-level document stay on the
- *  window's configured dev origin or exact packaged file. All subframes fail closed. */
+/** Verify that the window's top-level document and request URL/origins stay on the window's
+ *  configured dev origin or exact packaged file (main-frame enforcement lives in `media.ts`). */
 export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, contents: WebContents | null): boolean {
-  if (target.kind === 'none' || req.isMainFrame !== true) return false;
+  if (target.kind === 'none') return false;
 
   const topUrl = safeContentsUrl(contents);
   if (!topUrl || !matchesTargetUrl(target, topUrl)) return false;

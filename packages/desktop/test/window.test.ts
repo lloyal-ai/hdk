@@ -133,12 +133,9 @@ describe('allowedTargetFor and isAllowedTarget', () => {
       getURL: () => devUrl,
     } as unknown as WebContents;
 
-    // Confirmed main frame passes; all subframes (`isMainFrame !== true`) fail closed
+    // Matching URL/origin target passes (main-frame enforcement is owned by `media.ts`'s shared gate)
     expect(isAllowedTarget(devTarget, { url: 'http://localhost:5173/settings', origins: ['http://localhost:5173'], isMainFrame: true }, devContents)).toBe(true);
-    expect(isAllowedTarget(devTarget, { url: 'http://localhost:5173/embed', origins: ['http://localhost:5173'], isMainFrame: false }, devContents)).toBe(false);
     expect(isAllowedTarget(devTarget, { origins: [], isMainFrame: true }, devContents)).toBe(true);
-    expect(isAllowedTarget(devTarget, { origins: [], isMainFrame: false }, devContents)).toBe(false);
-    expect(isAllowedTarget(devTarget, { origins: [] }, devContents)).toBe(false);
 
     // Foreign URL or origin fails closed
     expect(isAllowedTarget(devTarget, { url: 'https://evil.example/steal', origins: ['http://localhost:5173'], isMainFrame: true }, devContents)).toBe(false);
@@ -166,22 +163,13 @@ describe('allowedTargetFor and isAllowedTarget', () => {
       getURL: () => fileTopUrl,
     } as unknown as WebContents;
 
-    // Packaged main frame: verified top-level `contents.getURL()` is authoritative even with bare `file://` or opaque `'null'` origin
+    // Packaged `file://` target: verified top-level `contents.getURL()` is authoritative even with bare `file://` or opaque `'null'` origin
     expect(isAllowedTarget(relTarget, { url: `${relFileUrl}?tab=1#call`, origins: ['file://'], isMainFrame: true }, fileContents)).toBe(true);
     expect(isAllowedTarget(relTarget, { origins: ['null'], isMainFrame: true }, fileContents)).toBe(true);
     expect(isAllowedTarget(relTarget, { origins: ['file://'], isMainFrame: true }, fileContents)).toBe(true);
     expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['null'], isMainFrame: true }, fileContents)).toBe(true);
 
-    // Subframe or unknown `isMainFrame` always fails closed (even with explicit matching file URL)
-    expect(isAllowedTarget(relTarget, { origins: ['file://'], isMainFrame: false }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { origins: ['file://'] }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { origins: ['null'], isMainFrame: false }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { origins: ['null'] }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['null'], isMainFrame: false }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { origins: [] }, fileContents)).toBe(false);
-    expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['file://'], isMainFrame: false }, fileContents)).toBe(false);
-
-    // Foreign file or origin always fails closed even on main frame
+    // Foreign file or origin always fails closed
     expect(isAllowedTarget(relTarget, { url: 'file:///tmp/other.html', origins: ['file://'], isMainFrame: true }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { origins: ['file:///tmp/other.html'], isMainFrame: true }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['https://evil.example'], isMainFrame: true }, fileContents)).toBe(false);
@@ -203,8 +191,9 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     // Packaged main frame with bare `file://` or opaque `'null'` origin is granted audio
     expect(handlers.check!(win.webContents, 'media', 'file://', { mediaType: 'audio', requestingUrl: pageUrl, isMainFrame: true })).toBe(true);
     expect(handlers.check!(win.webContents, 'media', 'null', { mediaType: 'audio', isMainFrame: true })).toBe(true);
-    // Subframe with bare `file://` and no `requestingUrl` is denied
+    // Subframe (`isMainFrame: false`) and unconfirmed (`isMainFrame` omitted) requests are denied by the shared gate
     expect(handlers.check!(win.webContents, 'media', 'file://', { mediaType: 'audio', isMainFrame: false })).toBe(false);
+    expect(handlers.check!(win.webContents, 'media', 'file://', { mediaType: 'audio', requestingUrl: pageUrl })).toBe(false);
     // Video and display capture stay denied by default
     expect(handlers.check!(win.webContents, 'media', 'file://', { mediaType: 'video', requestingUrl: pageUrl, isMainFrame: true })).toBe(false);
     expect(handlers.check!(win.webContents, 'display-capture', 'file://', { requestingUrl: pageUrl, isMainFrame: true })).toBe(false);
@@ -507,7 +496,7 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     // Prototype `screen()` veto was preserved (not dropped by object spread)
     expect(displayCalls).toEqual([{}]);
 
-    // Throwing getter on `opts.media` throws BEFORE allocating a BrowserWindow
+    // Throwing getter or malformed non-function hook on `opts.media` throws BEFORE allocating a BrowserWindow
     const createdBefore = state.createdCount;
     const hostileMedia = Object.defineProperty({}, 'consent', {
       enumerable: true,
@@ -516,6 +505,22 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     expect(() =>
       createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Bad Media', media: hostileMedia }),
     ).toThrow(/media getter boom/);
+    expect(() =>
+      createWindow({
+        preload: '/app/preload.mjs',
+        page: 'renderer/index.html',
+        title: 'Bad Hook',
+        media: { consent: { screen: false as unknown as () => Promise<boolean> } },
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      createWindow({
+        preload: '/app/preload.mjs',
+        page: 'renderer/index.html',
+        title: 'Bad Media Type',
+        media: 'yes' as unknown as boolean,
+      }),
+    ).toThrow(TypeError);
     expect(state.createdCount).toBe(createdBefore);
   });
 

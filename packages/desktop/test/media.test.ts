@@ -179,7 +179,9 @@ function fakeFrame(
 }
 
 const askPermission = (handlers: { request?: Request }, contents: WebContents, permission: string, details: object = {}) =>
-  new Promise<boolean>((resolve) => handlers.request!(contents, permission as never, resolve, details as never));
+  new Promise<boolean>((resolve) =>
+    handlers.request!(contents, permission as never, resolve, { isMainFrame: true, ...details } as never),
+  );
 
 /** Flush queued microtasks so async display handlers settle deterministically without timers. */
 async function flushMicrotasks(turns = 8): Promise<void> {
@@ -262,16 +264,16 @@ describe('allowMedia permission check and request policy', () => {
     allowMedia(session, (c) => c === ours, { consent: { microphone: mic, camera: cam, screen } });
 
     // Check handler
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(true);
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'unknown' } as never)).toBe(false);
-    expect(handlers.check!(ours, 'media', 'file://', {} as never)).toBe(false);
-    expect(handlers.check!(ours, 'display-capture' as never, 'file://', {} as never)).toBe(true);
-    expect(handlers.check!(theirs, 'media', 'file://', { mediaType: 'video' } as never)).toBe(false);
-    expect(handlers.check!(theirs, 'display-capture' as never, 'file://', {} as never)).toBe(false);
-    expect(handlers.check!(null, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
-    expect(handlers.check!(null, 'display-capture' as never, 'file://', {} as never)).toBe(false);
-    expect(handlers.check!(ours, 'geolocation', 'file://', {} as never)).toBe(false);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio', isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'video', isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'unknown', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(ours, 'media', 'file://', { isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(ours, 'display-capture' as never, 'file://', { isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(theirs, 'media', 'file://', { mediaType: 'video', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(theirs, 'display-capture' as never, 'file://', { isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(null, 'media', 'file://', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(null, 'display-capture' as never, 'file://', { isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(ours, 'geolocation', 'file://', { isMainFrame: true } as never)).toBe(false);
 
     // Request handler
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(true);
@@ -346,12 +348,17 @@ describe('allowMedia permission check and request policy', () => {
       isMainFrame: true,
     });
 
-    // Subframes (`isMainFrame: false` or non-null `frame.parent`) are denied before calling `allows`
+    // Subframes (`isMainFrame: false`, non-null `frame.parent`) AND unconfirmed requests (missing `isMainFrame` / missing `frame.parent`)
+    // are denied in the single shared gate before calling `allows`
     const countBeforeSubframes = allows.mock.calls.length;
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', {
       mediaType: 'audio',
       requestingUrl: 'http://localhost:5173/embed',
       isMainFrame: false,
+    } as never)).toBe(false);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', {
+      mediaType: 'audio',
+      requestingUrl: 'http://localhost:5173/call',
     } as never)).toBe(false);
     expect(await askPermission(handlers, ours, 'media', {
       mediaTypes: ['audio'],
@@ -359,9 +366,23 @@ describe('allowMedia permission check and request policy', () => {
       securityOrigin: 'http://localhost:5173',
       isMainFrame: false,
     })).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/call',
+      securityOrigin: 'http://localhost:5173',
+      isMainFrame: undefined,
+    })).toBe(false);
     const parentFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' });
     const subFrame = fakeFrame(ours, { url: 'http://localhost:5173/embed', origin: 'http://localhost:5173', parent: parentFrame });
     expect((await askDisplay(handlers, { frame: subFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
+    const unknownParentFrame = {
+      detached: false,
+      isDestroyed: () => false,
+      url: 'http://localhost:5173/call',
+      origin: 'http://localhost:5173',
+    } as unknown as WebFrameMain;
+    electron.frameOwners.set(unknownParentFrame, ours);
+    expect((await askDisplay(handlers, { frame: unknownParentFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
     expect(allows).toHaveBeenCalledTimes(countBeforeSubframes);
   });
 
@@ -481,7 +502,7 @@ describe('allowMedia permission check and request policy', () => {
     expect(flakyHandlers.display).toBe(hostDisplay);
     failDisplay = false;
     installMediaPermissions(flakySession, (c) => c === ours, { video: true, display: true }, 'window');
-    expect(flakyHandlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
+    expect(flakyHandlers.check!(ours, 'media', 'file://', { mediaType: 'video', isMainFrame: true } as never)).toBe(true);
     expect(flakyHandlers.display).not.toBe(hostDisplay);
 
     // Failed re-install on an active direct session rolls back to the previously active handlers
@@ -499,16 +520,27 @@ describe('allowMedia permission check and request policy', () => {
     failReplace = true;
     expect(() => allowMicrophone(rollbackSession, () => false)).toThrow(/replace failed/);
     failReplace = false;
-    expect(rollbackHandlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
+    expect(rollbackHandlers.check!(ours, 'media', 'file://', { mediaType: 'video', isMainFrame: true } as never)).toBe(true);
 
-    // `allowMicrophone` denies cross-origin / sandboxed subframes (`isMainFrame: false`) even on owned windows
+    // `allowMicrophone` denies both explicit subframes (`isMainFrame: false`) and unconfirmed (`isMainFrame: undefined`) requests
     const { session: sMic, handlers: hMic } = fakeSession();
     allowMicrophone(sMic, (c) => c === ours, async () => true);
     expect(hMic.check!(ours, 'media', 'https://evil.example', { mediaType: 'audio', isMainFrame: false } as never)).toBe(false);
+    expect(hMic.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
     expect(await askPermission(hMic, ours, 'media', { mediaTypes: ['audio'], requestingUrl: 'https://evil.example', isMainFrame: false })).toBe(false);
+    expect(await askPermission(hMic, ours, 'media', { mediaTypes: ['audio'], isMainFrame: undefined })).toBe(false);
+
+    // Malformed (non-function / non-object) hooks are rejected at registration instead of silently defaulting
+    const { session: sMalformed } = fakeSession();
+    expect(() => allowMedia(sMalformed, () => true, false as never)).toThrow(TypeError);
+    expect(() => allowMedia(sMalformed, () => true, null as never)).toThrow(TypeError);
+    expect(() => allowMedia(sMalformed, () => true, { consent: { screen: false as unknown as () => Promise<boolean> } })).toThrow(TypeError);
+    expect(() => allowMedia(sMalformed, () => true, { consent: 'bad' as unknown as Record<string, never> })).toThrow(TypeError);
+    expect(() => allowMedia(sMalformed, () => true, { pickSource: 123 as unknown as () => Promise<null> })).toThrow(TypeError);
+    expect(() => allowMicrophone(sMalformed, () => true, false as unknown as () => Promise<boolean>)).toThrow(TypeError);
   });
 
-  it('rejects destroyed WebContents and same-URL reloads or navigations during pending media and display consent', async () => {
+  it('handles contents teardown, reloads, SPA in-page reauthorization, lazy getter throws, and prototype hook receivers', async () => {
     // 1. Identity-only `allows` still fails closed when WebContents closes while mic consent is pending
     const closing = fakeContents(10);
     let resolveMic!: (v: boolean) => void;

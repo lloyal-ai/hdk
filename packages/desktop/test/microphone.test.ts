@@ -49,7 +49,9 @@ const ours = { id: 1 } as unknown as WebContents;
 const theirs = { id: 2 } as unknown as WebContents;
 
 const ask = (handlers: { request?: Request }, contents: WebContents, permission: string, details: object = {}) =>
-  new Promise<boolean>((resolve) => handlers.request!(contents, permission as never, resolve, details as never));
+  new Promise<boolean>((resolve) =>
+    handlers.request!(contents, permission as never, resolve, { isMainFrame: true, ...details } as never),
+  );
 
 const onPlatform = async (value: string, body: () => Promise<void>): Promise<void> => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -75,12 +77,12 @@ describe('the microphone from a desktop window', () => {
     expect(await ask(handlers, theirs, 'media', { mediaTypes: ['audio'] })).toBe(false);
     expect(await ask(handlers, ours, 'geolocation')).toBe(false);
     expect(consent).toHaveBeenCalledOnce();
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(true);
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(false);
-    expect(handlers.check!(ours, 'media', 'file://', {} as never)).toBe(false);
-    expect(handlers.check!(theirs, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
-    expect(handlers.check!(null, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
-    expect(handlers.check!(ours, 'notifications', 'file://', {} as never)).toBe(false);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio', isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'video', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(ours, 'media', 'file://', { isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(theirs, 'media', 'file://', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(null, 'media', 'file://', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
+    expect(handlers.check!(ours, 'notifications', 'file://', { isMainFrame: true } as never)).toBe(false);
   });
 
   it('answers a refused consent, or a consent that throws, with no', async () => {
