@@ -352,6 +352,23 @@ describe('grant boundaries and document lifetime', () => {
     expect(await askDisplay(handlers, { frame })).toEqual([{}]);
   });
 
+  it('observes a rejected async ownership predicate without granting', async () => {
+    const { session, handlers } = fakeSession();
+    const unhandled: unknown[] = [];
+    const listener = (err: unknown) => { unhandled.push(err); };
+    process.on('unhandledRejection', listener);
+    try {
+      allowMedia(session, (() => Promise.reject(new Error('async owns'))) as unknown as (c: WebContents | null) => boolean, {
+        consent: { microphone: async () => true },
+      });
+      expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
+  });
+
   it('leaves session installable after a failed handler registration', async () => {
     let fail = true;
     const handlers: { check?: Check; request?: Request; display?: Display } = {};

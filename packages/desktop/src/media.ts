@@ -58,6 +58,14 @@ interface SessionState {
 
 const sessions = new WeakMap<Session, SessionState>();
 
+function observeIfThenable(value: unknown): void {
+  if (!value || (typeof value !== 'object' && typeof value !== 'function')) return;
+  try {
+    if (typeof (value as { then?: unknown }).then !== 'function') return;
+    Promise.resolve(value as PromiseLike<unknown>).catch(() => undefined);
+  } catch { /* non-standard thenable */ }
+}
+
 function normalizeRequest(
   url: string | undefined,
   isMainFrame: boolean | undefined,
@@ -219,7 +227,10 @@ export function installMediaPolicy(
   const resolvePolicy = (contents: WebContents | null): MediaPolicy | undefined => {
     try {
       const resolved = typeof policySource === 'function' ? policySource(contents) : policySource;
-      if (resolved && typeof (resolved as { then?: unknown }).then === 'function') return undefined;
+      if (resolved && typeof (resolved as { then?: unknown }).then === 'function') {
+        observeIfThenable(resolved);
+        return undefined;
+      }
       return resolved;
     } catch {
       return undefined;
@@ -231,9 +242,12 @@ export function installMediaPolicy(
     const entry = resolvePolicy(contents);
     if (!entry) return undefined;
     if (entry.requireMainFrame !== false && req.isMainFrame !== true) return undefined;
-    let allowed = false;
-    try { allowed = allows(contents, req) === true; } catch { allowed = false; }
-    if (!allowed) return undefined;
+    let allowed: unknown = false;
+    try { allowed = allows(contents, req); } catch { allowed = false; }
+    if (allowed !== true) {
+      observeIfThenable(allowed);
+      return undefined;
+    }
     if (!isCurrent() || contentsGone(contents)) return undefined;
     return entry;
   };
