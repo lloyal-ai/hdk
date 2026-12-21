@@ -17,5 +17,7 @@ export type { HarnessPlacement } from './placement';
 export { readBounded, TooLarge, TooSlow } from './read-bounded';
 export { createWindow } from './window';
 export type { CreateWindowOpts } from './window';
+export { allowMedia, cameraConsent, pickDisplaySource, screenConsent } from './media';
+export type { AllowMediaOpts, DisplaySourcePicker, MediaConsent } from './media';
 export { allowMicrophone, microphoneConsent, prepareMicrophone } from './microphone';
 export { CHANNELS } from './preload-channels';
