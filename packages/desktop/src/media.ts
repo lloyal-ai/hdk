@@ -154,6 +154,8 @@ export function installMediaPolicy(
   if (previous && previous.owner !== owner) {
     throw new Error(`Cannot mix ${owner} media permissions with an existing ${previous.owner} policy on one session`);
   }
+  // Sibling windows share one window-owned dispatcher; only direct policies are replaced.
+  if (previous?.owner === 'window' && owner === 'window') return;
   const generation = (previous?.generation ?? 0) + 1;
   const state: SessionState = { generation, owner };
   sessions.set(ses, state);
@@ -233,13 +235,9 @@ export function installMediaPolicy(
     }
 
     if (permission === 'display-capture' && initial.display) {
-      Promise.resolve()
-        .then(() => {
-          const entry = authorize(contents, req);
-          if (!entry) return false;
-          return (entry.consent?.screen ?? screenConsent)(contents);
-        })
-        .then((granted) => settle(granted === true && authorize(contents, req) !== undefined), () => settle(false));
+      // The display-media handler owns screen consent and the picker; this permission only
+      // authorizes the owned main frame to reach it.
+      settle(authorize(contents, req) !== undefined);
       return;
     }
 

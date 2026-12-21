@@ -154,7 +154,7 @@ describe('allowMedia permission policy', () => {
     expect(mic).toHaveBeenCalledTimes(2);
     expect(cam).toHaveBeenCalledTimes(2);
     expect(await askPermission(handlers, ours, 'display-capture')).toBe(true);
-    expect(screen).toHaveBeenCalledTimes(1);
+    expect(screen).not.toHaveBeenCalled();
 
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'], isMainFrame: false })).toBe(false);
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(false);

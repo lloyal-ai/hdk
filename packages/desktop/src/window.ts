@@ -29,7 +29,6 @@ interface OwnedWindow {
 }
 
 const own = new WeakMap<WebContents, OwnedWindow>();
-const installed = new WeakSet<Session>();
 
 /** Only http(s) links may leave the app. */
 function isExternalUrl(url: string): boolean {
@@ -122,28 +121,25 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   win.once('ready-to-show', () => win.show());
   own.set(win.webContents, { target, media: mediaEnabled, consent, pickSource });
   try {
-    if (!installed.has(ses)) {
-      installMediaPolicy(
-        ses,
-        (contents, request) => {
-          const owned = contents ? own.get(contents) : undefined;
-          return owned !== undefined && isAllowedTarget(owned.target, request, contents);
-        },
-        (contents) => {
-          const owned = contents ? own.get(contents) : undefined;
-          if (!owned) return undefined;
-          return {
-            video: owned.media,
-            display: owned.media,
-            consent: owned.consent,
-            pickSource: owned.pickSource,
-            requireMainFrame: true,
-          };
-        },
-        'window',
-      );
-      installed.add(ses);
-    }
+    installMediaPolicy(
+      ses,
+      (contents, request) => {
+        const owned = contents ? own.get(contents) : undefined;
+        return owned !== undefined && isAllowedTarget(owned.target, request, contents);
+      },
+      (contents) => {
+        const owned = contents ? own.get(contents) : undefined;
+        if (!owned) return undefined;
+        return {
+          video: owned.media,
+          display: owned.media,
+          consent: owned.consent,
+          pickSource: owned.pickSource,
+          requireMainFrame: true,
+        };
+      },
+      'window',
+    );
   } catch (err) {
     own.delete(win.webContents);
     if (typeof win.destroy === 'function') win.destroy();

@@ -1,7 +1,7 @@
 /**
  * Operating-system consent and refusal dialogs for microphone, camera and
- * screen recording. This module owns TCC state only; session and grant policy
- * live in `media.ts`.
+ * screen recording. Session and grant policy live in `media.ts`; the dev
+ * launch prompt lives in `microphone.ts`.
  *
  * @category Desktop
  */
@@ -36,6 +36,11 @@ const SURFACES: Record<MediaKind, MediaSurface> = {
 
 /** The boot's `LLOYAL_DEV` signal, as `config:loaded.dev` carries it. */
 let dev = false;
+
+/** Set by the dev launch prompt so refusal dialogs include terminal relaunch guidance. */
+export function setDevelopmentMode(value: boolean): void {
+  dev = value;
+}
 
 /** How common terminals name themselves in the environment they hand their children. */
 const TERMINALS: Record<string, string> = {
@@ -118,24 +123,4 @@ export interface MediaConsent {
   microphone?: (contents: WebContents | null) => Promise<boolean>;
   camera?: (contents: WebContents | null) => Promise<boolean>;
   screen?: (contents: WebContents | null) => Promise<boolean>;
-}
-
-function loadedConfig(ev: unknown): { dev: boolean; dictates: boolean } | null {
-  if (typeof ev !== 'object' || ev === null) return null;
-  const { type, config, dev } = ev as { type?: unknown; config?: { model?: { transcription?: unknown } }; dev?: unknown };
-  if (type !== 'config:loaded') return null;
-  return { dev: dev === true, dictates: config?.model?.transcription !== undefined };
-}
-
-let askedAtLaunch = false;
-
-/** In a dev boot, ask for the microphone once when the engine says the harness dictates.
- *  Camera and screen stay on-demand and never prompt at launch. */
-export function prepareMicrophone(ev: unknown, contents: () => WebContents | null): void {
-  const loaded = loadedConfig(ev);
-  if (!loaded) return;
-  dev = loaded.dev;
-  if (!dev || askedAtLaunch || !loaded.dictates) return;
-  askedAtLaunch = true;
-  void microphoneConsent(contents()).catch(() => undefined);
 }
