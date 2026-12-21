@@ -139,6 +139,55 @@ function displaySubject(request: DisplayMediaRequestHandlerHandlerRequest): {
   }
 }
 
+type CheckHandler = Parameters<Session['setPermissionCheckHandler']>[0];
+type RequestHandler = Parameters<Session['setPermissionRequestHandler']>[0];
+type DisplayHandler = (request: DisplayMediaRequestHandlerHandlerRequest, callback: (streams: Streams) => void) => void;
+
+interface InstalledHandlers {
+  readonly check: CheckHandler;
+  readonly request: RequestHandler;
+  readonly display: DisplayHandler | undefined;
+  readonly displayOpts: { useSystemPicker: false } | undefined;
+}
+
+interface DocumentBinding {
+  readonly live: () => boolean;
+  readonly dispose: () => void;
+}
+
+const managed = new WeakMap<Session, InstalledHandlers>();
+
+function bindDocument(contents: WebContents): DocumentBinding {
+  let live = true;
+  const onNavigate = (details: { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+    if (details?.isMainFrame && details.isSameDocument === false) live = false;
+  };
+  const onGone = () => { live = false; };
+  const emitter = contents as unknown as { on?: Function; removeListener?: Function };
+  if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function') {
+    try {
+      emitter.on.call(contents, 'did-start-navigation', onNavigate);
+      emitter.on.call(contents, 'render-process-gone', onGone);
+      emitter.on.call(contents, 'destroyed', onGone);
+    } catch {
+      live = false;
+    }
+  }
+  return {
+    live: () => live,
+    dispose: () => {
+      live = false;
+      if (typeof emitter.removeListener === 'function') {
+        try {
+          emitter.removeListener.call(contents, 'did-start-navigation', onNavigate);
+          emitter.removeListener.call(contents, 'render-process-gone', onGone);
+          emitter.removeListener.call(contents, 'destroyed', onGone);
+        } catch { /* contents already gone */ }
+      }
+    },
+  };
+}
+
 /**
  * Install one unified media policy on a session. The policy source may resolve
  * per-window entries; every grant boundary rechecks generation, liveness,
@@ -158,8 +207,6 @@ export function installMediaPolicy(
   if (previous?.owner === 'window' && owner === 'window') return;
   const generation = (previous?.generation ?? 0) + 1;
   const state: SessionState = { generation, owner };
-  sessions.set(ses, state);
-
   const isCurrent = (): boolean => sessions.get(ses)?.generation === generation;
 
   const resolvePolicy = (contents: WebContents | null): MediaPolicy | undefined => {
@@ -184,7 +231,7 @@ export function installMediaPolicy(
     return entry;
   };
 
-  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+  const checkHandler: CheckHandler = (contents, permission, requestingOrigin, details) => {
     const req = normalizeRequest(
       details?.requestingUrl,
       typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
@@ -197,13 +244,15 @@ export function installMediaPolicy(
       return details?.mediaType === 'audio' || (entry.video && details?.mediaType === 'video');
     }
     return entry.display && (permission as string) === 'display-capture';
-  });
+  };
 
-  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+  const requestHandler: RequestHandler = (contents, permission, callback, details) => {
     let answered = false;
+    const bound = bindDocument(contents);
     const settle = (granted: boolean): void => {
       if (answered) return;
       answered = true;
+      bound.dispose();
       try { callback(granted); } catch { /* renderer/frame went away */ }
     };
     const d = details as {
@@ -213,7 +262,8 @@ export function installMediaPolicy(
       mediaTypes?: string[];
     };
     const req = normalizeRequest(d?.requestingUrl, d?.isMainFrame, d?.securityOrigin);
-    const initial = authorize(contents, req);
+    const canGrant = (): MediaPolicy | undefined => bound.live() ? authorize(contents, req) : undefined;
+    const initial = canGrant();
     if (!initial) { settle(false); return; }
 
     if (permission === 'media') {
@@ -223,95 +273,133 @@ export function installMediaPolicy(
         if (type !== 'audio' && !(initial.video && type === 'video')) { settle(false); return; }
       }
       (async () => {
-        const forMic = authorize(contents, req);
+        const forMic = canGrant();
         if (!forMic) return false;
         if (types.has('audio') && (await (forMic.consent?.microphone ?? microphoneConsent)(contents)) !== true) return false;
-        const forCam = authorize(contents, req);
+        const forCam = canGrant();
         if (!forCam) return false;
         if (types.has('video') && (await (forCam.consent?.camera ?? cameraConsent)(contents)) !== true) return false;
-        return authorize(contents, req) !== undefined;
-      })().then((granted) => settle(granted === true), () => settle(false));
+        return canGrant() !== undefined;
+      })().then(
+        (granted) => settle(granted === true && canGrant() !== undefined),
+        () => settle(false),
+      );
       return;
     }
 
     if (permission === 'display-capture' && initial.display) {
       // The display-media handler owns screen consent and the picker; this permission only
       // authorizes the owned main frame to reach it.
-      settle(authorize(contents, req) !== undefined);
+      settle(canGrant() !== undefined);
       return;
     }
 
     settle(false);
-  });
+  };
 
-  if (typeof ses.setDisplayMediaRequestHandler !== 'function') return;
-  ses.setDisplayMediaRequestHandler(
-    (request, callback) => {
-      let answered = false;
-      const settle = (streams: Streams): void => {
-        if (answered) return;
-        answered = true;
-        try { callback(streams); } catch { /* frame went away between check and callback */ }
-      };
+  const displayHandler: DisplayHandler | undefined = typeof ses.setDisplayMediaRequestHandler === 'function'
+    ? (request, callback) => {
+        let answered = false;
+        let bound: DocumentBinding | undefined;
+        const settle = (streams: Streams): void => {
+          if (answered) return;
+          answered = true;
+          bound?.dispose();
+          try { callback(streams); } catch { /* frame went away between check and callback */ }
+        };
 
-      const initialSubject = displaySubject(request);
-      if (!initialSubject) { settle({}); return; }
-      const { contents } = initialSubject;
-      const current = (): MediaRequest | null => {
-        if (frameGone(request, contents)) return null;
-        const subject = displaySubject(request);
-        return subject && subject.contents === contents ? subject.req : null;
-      };
+        const initialSubject = displaySubject(request);
+        if (!initialSubject) { settle({}); return; }
+        const { contents } = initialSubject;
+        bound = bindDocument(contents);
+        const current = (): MediaRequest | null => {
+          if (!bound?.live() || frameGone(request, contents)) return null;
+          const subject = displaySubject(request);
+          return subject && subject.contents === contents ? subject.req : null;
+        };
 
-      const initial = authorize(contents, initialSubject.req);
-      if (!initial) { settle({}); return; }
-      try {
-        if (!request.userGesture || !request.videoRequested || request.audioRequested) { settle({}); return; }
-      } catch {
-        settle({});
-        return;
-      }
-
-      const customScreen = initial.consent?.screen;
-      const customPicker = initial.pickSource;
-      const pickSource = customPicker ?? pickDisplaySource;
-      const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
-
-      (async () => {
-        // Caller-supplied screen veto runs before source enumeration; built-in macOS consent runs
-        // after getSources so a fresh install registers in Screen Recording before a refusal dialog.
-        if (customScreen) {
-          if ((await customScreen(contents)) !== true) { settle({}); return; }
-          const req = current();
-          if (!req || !authorize(contents, req)) { settle({}); return; }
-        }
-
-        let sources: DesktopCapturerSource[];
+        const initial = authorize(contents, initialSubject.req);
+        if (!initial) { settle({}); return; }
         try {
-          sources = await electron.desktopCapturer.getSources({ types });
+          if (!request.userGesture || !request.videoRequested || request.audioRequested) { settle({}); return; }
         } catch {
-          if (!customScreen) await screenConsent(contents).catch(() => false);
           settle({});
           return;
         }
-        let req = current();
-        if (!req || !authorize(contents, req)) { settle({}); return; }
 
-        if (!customScreen) {
-          if ((await screenConsent(contents)) !== true) { settle({}); return; }
-          req = current();
-          if (!req || !authorize(contents, req)) { settle({}); return; }
+        let customScreen: MediaConsent['screen'];
+        let customPicker: DisplaySourcePicker | undefined;
+        try {
+          customScreen = initial.consent?.screen;
+          customPicker = initial.pickSource;
+        } catch {
+          settle({});
+          return;
         }
+        const pickSource = customPicker ?? pickDisplaySource;
+        const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
 
-        if (!Array.isArray(sources) || sources.length === 0) { settle({}); return; }
-        const chosen = await pickSource(sources, contents);
-        req = current();
-        if (!chosen || !req || !authorize(contents, req)) { settle({}); return; }
-        settle({ video: chosen });
-      })().catch(() => settle({}));
-    },
-    { useSystemPicker: false },
-  );
+        (async () => {
+          // Caller-supplied screen veto runs before source enumeration; built-in macOS consent runs
+          // after getSources so a fresh install registers in Screen Recording before a refusal dialog.
+          if (customScreen) {
+            if ((await customScreen(contents)) !== true) { settle({}); return; }
+            const req = current();
+            if (!req || !authorize(contents, req)) { settle({}); return; }
+          }
+
+          let sources: DesktopCapturerSource[];
+          try {
+            sources = await electron.desktopCapturer.getSources({ types });
+          } catch {
+            if (!customScreen) await screenConsent(contents).catch(() => false);
+            settle({});
+            return;
+          }
+          let req = current();
+          if (!req || !authorize(contents, req)) { settle({}); return; }
+
+          if (!customScreen) {
+            if ((await screenConsent(contents)) !== true) { settle({}); return; }
+            req = current();
+            if (!req || !authorize(contents, req)) { settle({}); return; }
+          }
+
+          if (!Array.isArray(sources) || sources.length === 0) { settle({}); return; }
+          const chosen = await pickSource(sources, contents);
+          req = current();
+          if (!chosen || !req || !authorize(contents, req)) { settle({}); return; }
+          settle({ video: chosen });
+        })().catch(() => settle({}));
+      }
+    : undefined;
+  const displayOpts: { useSystemPicker: false } | undefined = displayHandler ? { useSystemPicker: false } : undefined;
+
+  const previousManaged = managed.get(ses);
+  let installedCheck = false;
+  let installedRequest = false;
+  let installedDisplay = false;
+  try {
+    ses.setPermissionCheckHandler(checkHandler);
+    installedCheck = true;
+    ses.setPermissionRequestHandler(requestHandler);
+    installedRequest = true;
+    if (displayHandler) {
+      ses.setDisplayMediaRequestHandler(displayHandler, displayOpts);
+      installedDisplay = true;
+    }
+    sessions.set(ses, state);
+    managed.set(ses, { check: checkHandler, request: requestHandler, display: displayHandler, displayOpts });
+  } catch (err) {
+    if (previousManaged) {
+      if (installedCheck) try { ses.setPermissionCheckHandler(previousManaged.check); } catch { /* keep fail-closed */ }
+      if (installedRequest) try { ses.setPermissionRequestHandler(previousManaged.request); } catch { /* keep fail-closed */ }
+      if (installedDisplay && previousManaged.display) {
+        try { ses.setDisplayMediaRequestHandler(previousManaged.display, previousManaged.displayOpts); } catch { /* keep fail-closed */ }
+      }
+    }
+    throw err;
+  }
 }
 
 /** Grant microphone, camera and video-only screen capture to main-frame requests

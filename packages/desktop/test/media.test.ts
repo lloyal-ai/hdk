@@ -67,6 +67,23 @@ function fakeSession() {
   return { session, handlers };
 }
 
+
+function emitterContents(id: number): WebContents & { emit(event: string, details?: unknown): void } {
+  const listeners = new Map<string, Set<Function>>();
+  const c = {
+    id,
+    isDestroyed: () => false,
+    getURL: () => 'http://localhost:5173/',
+    on: (event: string, fn: Function) => {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event)!.add(fn);
+    },
+    removeListener: (event: string, fn: Function) => { listeners.get(event)?.delete(fn); },
+    emit: (event: string, details?: unknown) => { for (const fn of listeners.get(event) ?? []) fn(details); },
+  };
+  return c as unknown as WebContents & { emit(event: string, details?: unknown): void };
+}
+
 const ours = { id: 1, isDestroyed: () => false, getURL: () => 'http://localhost:5173/' } as unknown as WebContents;
 const theirs = { id: 2, isDestroyed: () => false, getURL: () => 'http://localhost:5173/' } as unknown as WebContents;
 
@@ -284,6 +301,46 @@ describe('display capture policy and picker', () => {
     expect(await askDisplay(handlers, { frame })).toEqual([{ video: state.sources[1] }]);
     expect(order).toEqual(['screen', 'screen2', 'pick:2']);
     expect(state.sourcesTypes.at(-1)).toEqual(['screen', 'window']);
+  });
+});
+
+describe('grant boundaries and document lifetime', () => {
+  it('denies a pending media grant after a same-URL main-frame reload', async () => {
+    const { session, handlers } = fakeSession();
+    const reloading = emitterContents(9);
+    let resolveMic!: (value: boolean) => void;
+    allowMedia(session, (c) => c === reloading, {
+      consent: { microphone: () => new Promise<boolean>((r) => { resolveMic = r; }) },
+    });
+    const pending = askPermission(handlers, reloading, 'media', { mediaTypes: ['audio'] });
+    await flush();
+    reloading.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    resolveMic(true);
+    expect(await pending).toBe(false);
+  });
+
+  it('settles display capture as denied when a consent getter throws', async () => {
+    const { session, handlers } = fakeSession();
+    const frame = fakeFrame(ours);
+    state.sources = [SCREEN_1];
+    const consent = {};
+    Object.defineProperty(consent, 'screen', { get() { throw new Error('getter'); } });
+    allowMedia(session, (c) => c === ours, { consent: consent as never });
+    expect(await askDisplay(handlers, { frame })).toEqual([{}]);
+  });
+
+  it('leaves session installable after a failed handler registration', async () => {
+    let fail = true;
+    const handlers: { check?: Check; request?: Request; display?: Display } = {};
+    const session = {
+      setPermissionCheckHandler: (h: Check) => { handlers.check = h; },
+      setPermissionRequestHandler: (h: Request) => { if (fail) throw new Error('request setter'); handlers.request = h; },
+      setDisplayMediaRequestHandler: (h: Display) => { handlers.display = h; },
+    } as unknown as Session;
+    expect(() => allowMedia(session, (c) => c === ours, { consent: { microphone: async () => true } })).toThrow(/request setter/);
+    fail = false;
+    allowMedia(session, (c) => c === ours, { consent: { microphone: async () => true } });
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(true);
   });
 });
 
