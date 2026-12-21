@@ -90,7 +90,7 @@ import type { LiveCommandsOptions, LiveStream, LiveFact, Listener } from '@lloya
 
 - **`useLiveCommands(options)`**: the live command group. Options: `wire`, `join`, `listeners`, `models` (what the view calls each bound model), `retain` (`asked` or `always`), and the transcription policy (`bias`, `transcript`).
 - **`LiveStream`**: one open stream, as the harness holds it. `address`; `tracks`, each with whose it is, its rate and when it started; `facts`, its record; `speak(text, { participant, voice, pauseAfterMs })`, which answers what was said and where once it is said; `hush(participant)`; `close(reason)`.
-- **`LiveFact`**: what goes on the record. A track joining (`track`) and ending (`end`); what is being said (`hearing`) and what was said (`heard`); what the harness said (`spoken`); a voice hushed (`hushed`); how far the view has played a track of the harness's (`played`); and what the view reported about its own side (`view`).
+- **`LiveFact`**: what goes on the record. A track joining (`track`) and ending (`end`); what is being said (`hearing`) and what was said (`heard`); what the harness said (`spoken`); a voice hushed (`hushed`); how far the view has played a track of the harness's (`played`); what the view reported about its own side (`view`); and a group of video frames on a video track (`frames`).
 - **`Listener`**: something else that hears. Each listener a harness passes hears every track the view sends at its rate, from its first sample, beside the transcriber.
 
 Each stream runs in a task of its own, so a run being stopped never reaches it. A stream ends when it is closed, when its view goes away, or with the session; whatever it was speaking is let go and its channel closed before it is said to be closed.

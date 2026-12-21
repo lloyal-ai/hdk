@@ -397,13 +397,11 @@ export function* serveStream(
     *frames({ track, roots, times, detail, changedPixels }) {
       const own = viewTracks.get(track);
       if (!own || own.kind !== 'video' || own.ended) return;
-      const expected = roots.length + 1;
       const refused = (reason: string): void => {
         trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'refused', reason });
       };
       const res = yield* admitted([...roots, detail]);
       if ('refused' in res) { refused(res.refused); return; }
-      if (res.roots.length !== expected) { refused('That frame group was not admitted whole.'); return; }
       const store = yield* Attachments.expect();
       const group = res.roots.slice(0, -1);
       const detailRoot = res.roots.at(-1)!;
