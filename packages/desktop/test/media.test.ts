@@ -338,12 +338,50 @@ describe('allowMedia permission check and request policy', () => {
     const { session, handlers } = fakeSession();
     electron.sources = [SCREEN_1];
 
-    // Async predicate returning Promise<false> (or Promise<true>) must fail closed, never coerce truthy
-    allowMedia(session, (async () => false) as unknown as () => boolean);
-    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
-    expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
-    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
-    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+    // Async predicate returning Promise<false> or rejecting must fail closed with zero unhandledRejection
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      allowMedia(session, (async () => false) as unknown as () => boolean);
+      expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+      expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+      expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+      expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+
+      allowMedia(session, (async () => { throw new Error('async allows reject'); }) as unknown as () => boolean);
+      expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+      expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+      expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+      await flushMicrotasks();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    // Re-entrant `allows` that mutates session policy or destroys contents before returning `true` must fail closed
+    const { session: sMut, handlers: hMut } = fakeSession();
+    const mutContents = fakeContents(20);
+    allowMedia(sMut, () => {
+      allowMicrophone(sMut, () => false);
+      return true;
+    });
+    expect(hMut.check!(mutContents, 'media', 'file://', { mediaType: 'video' } as never)).toBe(false);
+
+    const { session: sDest, handlers: hDest } = fakeSession();
+    const destContents = fakeContents(21);
+    allowMedia(sDest, () => {
+      destContents._destroyed = true;
+      return true;
+    });
+    expect(hDest.check!(destContents, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+    expect(await askPermission(hDest, fakeContents(22), 'media', { mediaTypes: ['audio'] })).toBe(true);
+    const destContents2 = fakeContents(23);
+    allowMedia(sDest, () => {
+      destContents2._destroyed = true;
+      return true;
+    });
+    expect(await askPermission(hDest, destContents2, 'media', { mediaTypes: ['audio'] })).toBe(false);
 
     allowMedia(session, (() => 'yes') as unknown as () => boolean);
     expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
@@ -359,6 +397,56 @@ describe('allowMedia permission check and request policy', () => {
     expect(h2.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
     expect(await askPermission(h2, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
     expect((await askDisplay(h2, { frame: ourFrame })).calls).toEqual([{}]);
+
+    // Async/thenable policy resolver must fail closed for audio (never treat a Promise object as a valid entry)
+    const { session: sAsyncPol, handlers: hAsyncPol } = fakeSession();
+    installMediaPermissions(sAsyncPol, () => true, (async () => ({ video: false, display: false })) as unknown as () => undefined);
+    expect(hAsyncPol.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+    expect(await askPermission(hAsyncPol, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+
+    // Registration failure must not poison session ownership or block a subsequent window-managed install
+    let failDisplay = true;
+    const flakyHandlers: { check?: Check; request?: Request; display?: DisplayHandler } = {};
+    const flakySession = {
+      setPermissionCheckHandler: (h: Check) => { flakyHandlers.check = h; },
+      setPermissionRequestHandler: (h: Request) => { flakyHandlers.request = h; },
+      setDisplayMediaRequestHandler: (h: DisplayHandler) => {
+        if (failDisplay) throw new Error('register failed');
+        flakyHandlers.display = h;
+      },
+    } as unknown as Session;
+    expect(() => installMediaPermissions(flakySession, () => true, { video: false, display: false }, 'window')).toThrow(
+      /register failed/,
+    );
+    expect(flakyHandlers.check).toBeNull();
+    expect(flakyHandlers.request).toBeNull();
+    failDisplay = false;
+    installMediaPermissions(flakySession, (c) => c === ours, { video: true, display: true }, 'window');
+    expect(flakyHandlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
+    expect(flakyHandlers.display).toBeDefined();
+
+    // Failed re-install on an active direct session rolls back to the previously active handlers
+    let failReplace = false;
+    const rollbackHandlers: { check?: Check; request?: Request; display?: DisplayHandler } = {};
+    const rollbackSession = {
+      setPermissionCheckHandler: (h: Check) => { rollbackHandlers.check = h; },
+      setPermissionRequestHandler: (h: Request) => { rollbackHandlers.request = h; },
+      setDisplayMediaRequestHandler: (h: DisplayHandler) => {
+        if (failReplace) throw new Error('replace failed');
+        rollbackHandlers.display = h;
+      },
+    } as unknown as Session;
+    allowMedia(rollbackSession, (c) => c === ours);
+    failReplace = true;
+    expect(() => allowMicrophone(rollbackSession, () => false)).toThrow(/replace failed/);
+    failReplace = false;
+    expect(rollbackHandlers.check!(ours, 'media', 'file://', { mediaType: 'video' } as never)).toBe(true);
+
+    // `allowMicrophone` denies cross-origin / sandboxed subframes (`isMainFrame: false`) even on owned windows
+    const { session: sMic, handlers: hMic } = fakeSession();
+    allowMicrophone(sMic, (c) => c === ours, async () => true);
+    expect(hMic.check!(ours, 'media', 'https://evil.example', { mediaType: 'audio', isMainFrame: false } as never)).toBe(false);
+    expect(await askPermission(hMic, ours, 'media', { mediaTypes: ['audio'], requestingUrl: 'https://evil.example', isMainFrame: false })).toBe(false);
   });
 
   it('rejects destroyed WebContents and subframe/main-frame navigation or removal during pending consent', async () => {
@@ -434,7 +522,7 @@ describe('allowMedia permission check and request policy', () => {
       isMainFrame: false,
     })).toBe(false);
 
-    // 3c. Unique live subframe that stays unchanged -> granted
+    // 3c. Unique live subframe that stays unchanged -> granted (both bare origin and URL-form trailing-slash origin match)
     mainFrame.framesInSubtree = [mainFrame, subA];
     expect(await askPermission(hSub, host, 'media', {
       mediaTypes: ['audio'],
@@ -442,6 +530,23 @@ describe('allowMedia permission check and request policy', () => {
       securityOrigin: 'http://localhost:5173',
       isMainFrame: false,
     })).toBe(true);
+    expect(await askPermission(hSub, host, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'http://localhost:5173/embed',
+      securityOrigin: 'http://localhost:5173/',
+      isMainFrame: false,
+    })).toBe(true);
+
+    // 3c-ii. Opaque `'null'` origin and `file://` origin remain distinct in subframe matching
+    const opaqueSub = fakeFrame(host, { url: 'file:///app/sub.html', origin: 'null', parent: mainFrame });
+    mainFrame.framesInSubtree = [mainFrame, opaqueSub];
+    expect(await askPermission(hSub, host, 'media', {
+      mediaTypes: ['audio'],
+      requestingUrl: 'file:///app/sub.html',
+      securityOrigin: 'file://',
+      isMainFrame: false,
+    })).toBe(false);
+    mainFrame.framesInSubtree = [mainFrame, subA];
 
     // 3d. Subframe navigates while mic consent is pending -> camera never runs, denied
     let resolveSubMic!: (v: boolean) => void;

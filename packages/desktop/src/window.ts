@@ -12,6 +12,7 @@ import { app, BrowserWindow, shell } from 'electron';
 import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
 import { installMediaPermissions, safeContentsUrl } from './media';
 import type { AllowMediaOpts, MediaRequestOrigin } from './media';
+import { canonicalOrigin } from './origin';
 
 /** The single allowed page target for an app-owned window: either a dev-server origin or an exact packaged file URL. */
 export type AllowedTarget =
@@ -56,30 +57,9 @@ export function allowedTargetFor(
   return { kind: 'file', url: pathToFileURL(resolve(base, source.file)).href };
 }
 
-function originOf(raw: string): string | null {
-  try {
-    const parsed = new URL(raw);
-    return parsed.origin === 'null' ? null : parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
-function fileUrlOf(raw: string): string | null {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'file:') return null;
-    parsed.search = '';
-    parsed.hash = '';
-    return parsed.href;
-  } catch {
-    return null;
-  }
-}
-
 function matchesTargetUrl(target: AllowedTarget, url: string): boolean {
-  if (target.kind === 'origin') return originOf(url) === target.origin;
-  if (target.kind === 'file') return fileUrlOf(url) === target.url;
+  if (target.kind === 'origin') return canonicalOrigin(url) === target.origin;
+  if (target.kind === 'file') return canonicalOrigin(url) === target.url;
   return false;
 }
 
@@ -96,7 +76,7 @@ export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, 
 
   if (target.kind === 'origin') {
     for (const origin of req.origins) {
-      if (originOf(origin) !== target.origin) return false;
+      if (canonicalOrigin(origin) !== target.origin) return false;
     }
     return Boolean(req.url) || req.origins.length > 0 || req.isMainFrame === true;
   }
@@ -104,12 +84,13 @@ export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, 
   let opaqueOrigin = false;
   let hasExactFileOrigin = false;
   for (const origin of req.origins) {
-    if (origin === 'null') {
+    const canonical = canonicalOrigin(origin);
+    if (canonical === 'null') {
       opaqueOrigin = true;
       continue;
     }
-    if (origin === 'file://' || origin === 'file:///') continue;
-    if (!matchesTargetUrl(target, origin)) return false;
+    if (canonical === 'file://') continue;
+    if (canonical !== target.url) return false;
     hasExactFileOrigin = true;
   }
   // When Electron confirms the main frame, the verified top-level `contents.getURL()` is
@@ -136,6 +117,16 @@ export interface CreateWindowOpts {
 }
 
 export function createWindow(opts: CreateWindowOpts): BrowserWindow {
+  // Packaged production builds ignore `ELECTRON_RENDERER_URL` so an environment variable cannot
+  // redirect the app to an arbitrary origin with the preload bridge attached.
+  const dev = app?.isPackaged === true ? undefined : process.env.ELECTRON_RENDERER_URL;
+  const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
+  // Validate `ELECTRON_RENDERER_URL` before creating the BrowserWindow so an invalid or non-HTTP(S)
+  // URL can never load programmatically with the app preload attached.
+  if (target.kind === 'none') {
+    throw new Error(`Invalid ELECTRON_RENDERER_URL: expected an http(s) URL, got ${JSON.stringify(dev)}`);
+  }
+
   const win = new BrowserWindow({
     width: 1100, height: 760, minWidth: 800, minHeight: 520, show: false, title: opts.title,
     ...opts.window,
@@ -143,9 +134,13 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   });
   const ses = win.webContents.session;
   win.once('ready-to-show', () => win.show());
-  const dev = process.env.ELECTRON_RENDERER_URL;
-  const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
-  const mediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
+  const rawMediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
+  const mediaOpts: AllowMediaOpts | undefined = rawMediaOpts
+    ? {
+        consent: rawMediaOpts.consent ? { ...rawMediaOpts.consent } : undefined,
+        pickSource: rawMediaOpts.pickSource,
+      }
+    : undefined;
   // Media permissions and hooks are stored per window; the single session dispatcher is owned
   // centrally by `media.ts` so opening sibling windows never overwrites hooks or cancels grants.
   own.set(win.webContents, {
@@ -176,7 +171,7 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
     if (typeof win.destroy === 'function') win.destroy();
     throw err;
   }
-  // Links open in the system browser; the renderer never navigates or redirects away from its allowed page target.
+  // Links open in the system browser; the renderer never navigates away, and foreign redirects are cancelled silently.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
     return { action: 'deny' };
@@ -190,10 +185,9 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   win.webContents.on('will-redirect', (e, url, _isInPlace, isMainFrame) => {
     if (isMainFrame && !matchesTargetUrl(target, url)) {
       e.preventDefault();
-      if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
     }
   });
-  if (dev) void win.loadURL(dev);
-  else void win.loadFile(opts.page);
+  if (dev) void win.loadURL(dev).catch(() => undefined);
+  else void win.loadFile(opts.page).catch(() => undefined);
   return win;
 }

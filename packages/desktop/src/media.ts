@@ -18,20 +18,33 @@ import { BrowserWindow, desktopCapturer, dialog, shell, systemPreferences, webCo
 import type {
   DesktopCapturerSource,
   DisplayMediaRequestHandlerHandlerRequest,
+  DisplayMediaRequestHandlerOpts,
   MessageBoxOptions,
   Session,
   Streams,
   WebContents,
   WebFrameMain,
 } from 'electron';
+import { canonicalOrigin } from './origin';
 
 /** The boot's `LLOYAL_DEV` signal, as `config:loaded.dev` carries it: the same gate dev-tools loads behind. */
 let dev = false;
 
 export type SessionPolicyOwner = 'direct' | 'window';
 
-/** Single source of truth for per-session dispatcher ownership and policy generation. */
-const sessions = new WeakMap<Session, { generation: number; owner: SessionPolicyOwner }>();
+type CheckHandler = Parameters<Session['setPermissionCheckHandler']>[0];
+type RequestHandler = Parameters<Session['setPermissionRequestHandler']>[0];
+type DisplayHandler = Parameters<Session['setDisplayMediaRequestHandler']>[0];
+
+interface InstalledHandlers {
+  readonly check: CheckHandler;
+  readonly request: RequestHandler;
+  readonly display?: DisplayHandler;
+  readonly displayOpts?: DisplayMediaRequestHandlerOpts;
+}
+
+/** Single source of truth for per-session dispatcher ownership, policy generation, and installed handlers. */
+const sessions = new WeakMap<Session, { generation: number; owner: SessionPolicyOwner; handlers: InstalledHandlers }>();
 
 type MediaKind = 'microphone' | 'camera' | 'screen';
 
@@ -101,6 +114,21 @@ export function safeContentsUrl(contents: WebContents | null): string | undefine
     return typeof contents.getURL === 'function' ? contents.getURL() : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** Attach a no-op rejection observer to any Promise/thenable returned by a synchronous hook so a
+ *  rejected async predicate never triggers an unhandledRejection in the Electron main process.
+ *  Returns `true` when `value` is a thenable (or has a hostile `then` getter) so callers can reject it. */
+function observeIfThenable(value: unknown): boolean {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+  try {
+    const then = (value as { then?: unknown }).then;
+    if (typeof then !== 'function') return false;
+    then.call(value, () => undefined, () => undefined);
+    return true;
+  } catch {
+    return true;
   }
 }
 
@@ -184,7 +212,9 @@ export function prepareMicrophone(ev: unknown, contents: () => WebContents | nul
   dev = loaded.dev;
   if (!dev || askedAtLaunch || !loaded.dictates) return;
   askedAtLaunch = true;
-  void microphoneConsent(contents()).catch(() => undefined);
+  let target: WebContents | null;
+  try { target = contents(); } catch { return; }
+  void microphoneConsent(target).catch(() => undefined);
 }
 
 /** Normalized requesting URL, origin signals, and main-frame indicator across all three Electron handlers. */
@@ -219,7 +249,7 @@ export async function pickDisplaySource(
 ): Promise<DesktopCapturerSource | null> {
   if (sources.length === 0) return null;
   if (sources.length === 1) return sources[0]!;
-  const labels = sources.map((source) => source.name.trim() || source.id);
+  const labels = sources.map((source) => (typeof source.name === 'string' ? source.name.trim() : '') || source.id);
   const { response } = await showDialog(contents, {
     type: 'question',
     message: 'Choose a screen to share',
@@ -231,17 +261,29 @@ export async function pickDisplaySource(
 }
 
 function normalizeRequestOrigin(
-  url: string | undefined,
+  url: unknown,
   isMainFrame: boolean | undefined,
-  ...rawOrigins: (string | undefined)[]
+  ...rawOrigins: unknown[]
 ): MediaRequestOrigin {
-  const cleanUrl = url?.trim() || undefined;
+  const cleanUrl = typeof url === 'string' ? url.trim() || undefined : undefined;
   const origins: string[] = [];
   for (const raw of rawOrigins) {
-    const trimmed = raw?.trim();
-    if (trimmed && !origins.includes(trimmed)) origins.push(trimmed);
+    if (typeof raw !== 'string') continue;
+    // Preserve an explicitly empty/whitespace origin string as opaque `'null'` (Chromium serializes
+    // opaque origins to `""` in permission check details) rather than silently dropping it.
+    const normalized = raw.trim() || 'null';
+    if (!origins.includes(normalized)) origins.push(normalized);
   }
   return isMainFrame === undefined ? { url: cleanUrl, origins } : { url: cleanUrl, origins, isMainFrame };
+}
+
+function sameRequestOrigin(a: MediaRequestOrigin, b: MediaRequestOrigin): boolean {
+  return (
+    a.url === b.url &&
+    a.isMainFrame === b.isMainFrame &&
+    a.origins.length === b.origins.length &&
+    a.origins.every((origin, i) => origin === b.origins[i])
+  );
 }
 
 function isFrameGone(request: DisplayMediaRequestHandlerHandlerRequest, contents: WebContents | null): boolean {
@@ -272,7 +314,7 @@ function readLiveFrameOrigin(
 ): MediaRequestOrigin | null {
   try {
     const url = frame.url || undefined;
-    const frameOrigin = frame.origin || undefined;
+    const frameOrigin = frame.origin;
     const isMainFrame = 'parent' in frame ? frame.parent === null : undefined;
     return normalizeRequestOrigin(url, isMainFrame, request.securityOrigin, frameOrigin);
   } catch {
@@ -280,15 +322,68 @@ function readLiveFrameOrigin(
   }
 }
 
-/** Bind a permission request to its initiating document so navigation or removal during async consent
- *  invalidates pending steps and grants. Subframes must uniquely resolve to a live `WebFrameMain` in
- *  `contents.mainFrame.framesInSubtree`, or they fail closed. */
-function bindRequestDocument(
+interface DocumentBindingSource {
+  readonly contents: WebContents | null;
+  readonly mainFrame?: WebFrameMain;
+  readonly frame?: WebFrameMain;
+  readonly checkLive?: () => boolean;
+  readonly readOrigin: () => MediaRequestOrigin | null;
+}
+
+/** Single document-binding primitive shared by permission-request and display-media handlers:
+ *  captures the initiating document's top-level URL, frame URL/origin, and request metadata at entry
+ *  and returns a live reader that fails closed if the contents closes, the frame detaches or leaves
+ *  the subtree, or the document navigates before a grant settles. */
+function bindDocument(source: DocumentBindingSource): (() => MediaRequestOrigin | null) | null {
+  const { contents, mainFrame, frame, checkLive, readOrigin } = source;
+  if (isContentsGone(contents)) return null;
+  if (mainFrame && isWebFrameDead(mainFrame)) return null;
+  if (frame && isWebFrameDead(frame)) return null;
+  if (checkLive && !checkLive()) return null;
+
+  const initialTopUrl = safeContentsUrl(contents);
+  const initialOrigin = readOrigin();
+  if (!initialOrigin) return null;
+
+  let initialFrameUrl: string | undefined;
+  let initialFrameOrigin: string | undefined;
+  if (frame) {
+    try {
+      initialFrameUrl = frame.url;
+      initialFrameOrigin = frame.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  return () => {
+    if (isContentsGone(contents)) return null;
+    if (mainFrame && isWebFrameDead(mainFrame)) return null;
+    if (frame && isWebFrameDead(frame)) return null;
+    if (checkLive && !checkLive()) return null;
+    if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
+    if (frame) {
+      try {
+        if (mainFrame && frame !== mainFrame) {
+          if (!Array.isArray(mainFrame.framesInSubtree) || !mainFrame.framesInSubtree.includes(frame)) return null;
+        }
+        if (frame.url !== initialFrameUrl || frame.origin !== initialFrameOrigin) return null;
+      } catch {
+        return null;
+      }
+    }
+    const liveOrigin = readOrigin();
+    if (!liveOrigin || !sameRequestOrigin(liveOrigin, initialOrigin)) return null;
+    return liveOrigin;
+  };
+}
+
+/** Resolve the initiating `WebFrameMain` for a `setPermissionRequestHandler` call (subframes must
+ *  uniquely match one live entry in `contents.mainFrame.framesInSubtree`) and bind via `bindDocument`. */
+function bindPermissionRequestDocument(
   contents: WebContents,
   initialReq: MediaRequestOrigin,
 ): (() => MediaRequestOrigin | null) | null {
-  if (isContentsGone(contents)) return null;
-
   let mainFrame: WebFrameMain | undefined;
   try {
     mainFrame = (contents as { mainFrame?: WebFrameMain }).mainFrame;
@@ -305,66 +400,70 @@ function bindRequestDocument(
       return null;
     }
     if (!Array.isArray(tree)) return null;
-    const matches = tree.filter((frame) => {
-      if (frame === mainFrame || isWebFrameDead(frame)) return false;
+    const canonicalReqOrigins = initialReq.origins.map(canonicalOrigin);
+    const matches = tree.filter((candidate) => {
+      if (candidate === mainFrame || isWebFrameDead(candidate)) return false;
       try {
-        if (frame.parent === null) return false;
-        if (initialReq.url && frame.url !== initialReq.url) return false;
-        if (initialReq.origins.length > 0 && (!frame.origin || !initialReq.origins.includes(frame.origin))) return false;
-        return Boolean(initialReq.url || initialReq.origins.length > 0);
+        if (candidate.parent === null) return false;
+        if (initialReq.url && candidate.url !== initialReq.url) return false;
+        if (canonicalReqOrigins.length > 0) {
+          if (!candidate.origin || !canonicalReqOrigins.includes(canonicalOrigin(candidate.origin))) return false;
+        }
+        return Boolean(initialReq.url || canonicalReqOrigins.length > 0);
       } catch {
         return false;
       }
     });
     if (matches.length !== 1) return null;
     const subframe = matches[0]!;
-    let initialSubUrl: string;
-    let initialSubOrigin: string;
-    try {
-      initialSubUrl = subframe.url;
-      initialSubOrigin = subframe.origin;
-    } catch {
-      return null;
-    }
-    const initialTopUrl = safeContentsUrl(contents);
-    return () => {
-      if (isContentsGone(contents) || isWebFrameDead(mainFrame) || isWebFrameDead(subframe)) return null;
-      try {
-        if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
-        if (!Array.isArray(mainFrame.framesInSubtree) || !mainFrame.framesInSubtree.includes(subframe)) return null;
-        if (subframe.url !== initialSubUrl || subframe.origin !== initialSubOrigin) return null;
-        return normalizeRequestOrigin(subframe.url || undefined, false, subframe.origin || undefined, ...initialReq.origins);
-      } catch {
-        return null;
-      }
-    };
+    return bindDocument({
+      contents,
+      mainFrame,
+      frame: subframe,
+      readOrigin: () => {
+        try {
+          return normalizeRequestOrigin(subframe.url || undefined, false, subframe.origin, ...initialReq.origins);
+        } catch {
+          return null;
+        }
+      },
+    });
   }
 
-  const initialTopUrl = safeContentsUrl(contents);
-  let initialMainUrl: string | undefined;
-  let initialMainOrigin: string | undefined;
-  if (mainFrame) {
-    if (isWebFrameDead(mainFrame)) return null;
-    try {
-      initialMainUrl = mainFrame.url;
-      initialMainOrigin = mainFrame.origin;
-    } catch {
-      return null;
-    }
-  }
-  return () => {
-    if (isContentsGone(contents)) return null;
-    if (mainFrame) {
-      if (isWebFrameDead(mainFrame)) return null;
+  return bindDocument({
+    contents,
+    mainFrame,
+    frame: mainFrame,
+    readOrigin: () => {
+      if (!mainFrame) return initialReq;
       try {
-        if (mainFrame.url !== initialMainUrl || mainFrame.origin !== initialMainOrigin) return null;
+        return normalizeRequestOrigin(
+          initialReq.url ?? (mainFrame.url || undefined),
+          initialReq.isMainFrame,
+          ...initialReq.origins,
+          mainFrame.origin,
+        );
       } catch {
         return null;
       }
-    }
-    if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return null;
-    return initialReq;
-  };
+    },
+  });
+}
+
+function applyHandlers(ses: Session, handlers: InstalledHandlers): void {
+  ses.setPermissionCheckHandler(handlers.check);
+  ses.setPermissionRequestHandler(handlers.request);
+  if (typeof ses.setDisplayMediaRequestHandler === 'function' && handlers.display) {
+    ses.setDisplayMediaRequestHandler(handlers.display, handlers.displayOpts);
+  }
+}
+
+function clearHandlers(ses: Session): void {
+  try { ses.setPermissionCheckHandler(null); } catch { /* ignore */ }
+  try { ses.setPermissionRequestHandler(null); } catch { /* ignore */ }
+  if (typeof ses.setDisplayMediaRequestHandler === 'function') {
+    try { ses.setDisplayMediaRequestHandler(null); } catch { /* ignore */ }
+  }
 }
 
 /** Per-contents media capability and hook entry resolved at each grant boundary. */
@@ -398,34 +497,42 @@ export function installMediaPermissions(
   if (existing && owner === 'window') return;
 
   const generation = (existing?.generation ?? 0) + 1;
-  sessions.set(ses, { generation, owner });
   const isCurrent = (): boolean => sessions.get(ses)?.generation === generation;
 
   const resolvePolicy = (contents: WebContents | null): MediaPolicyEntry | undefined => {
     try {
-      return typeof policySource === 'function' ? policySource(contents) : policySource;
+      const entry = typeof policySource === 'function' ? policySource(contents) : policySource;
+      if (observeIfThenable(entry)) return undefined;
+      return entry && typeof entry === 'object' ? entry : undefined;
     } catch {
       return undefined;
     }
   };
 
-  // Require literal `true` so an accidentally async JS predicate returning a Promise fails closed.
+  // Require literal `true` and observe rejected Promise results so accidentally async predicates
+  // fail closed without producing unhandled rejections in Electron's main process.
   const safeAllows = (contents: WebContents | null, req: MediaRequestOrigin): boolean => {
     try {
-      return allows(contents, req) === true;
+      const result: unknown = allows(contents, req);
+      observeIfThenable(result);
+      return result === true;
     } catch {
       return false;
     }
   };
 
+  // Recheck generation and contents liveness both before AND after host callbacks, in case `allows`
+  // or `policySource` synchronously replaces the session policy or destroys the requesting WebContents.
   const authorize = (contents: WebContents | null, req: MediaRequestOrigin): MediaPolicyEntry | undefined => {
     if (!isCurrent() || isContentsGone(contents)) return undefined;
     const entry = resolvePolicy(contents);
-    if (!entry || !safeAllows(contents, req)) return undefined;
+    if (!entry || !isCurrent() || isContentsGone(contents)) return undefined;
+    if (!safeAllows(contents, req)) return undefined;
+    if (!isCurrent() || isContentsGone(contents)) return undefined;
     return entry;
   };
 
-  ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+  const check: CheckHandler = (contents, permission, requestingOrigin, details) => {
     const req = normalizeRequestOrigin(
       details?.requestingUrl,
       typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
@@ -439,31 +546,41 @@ export function installMediaPermissions(
     }
     if (entry.display === true && (permission as string) === 'display-capture') return true;
     return false;
-  });
+  };
 
-  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+  const requestHandler: RequestHandler = (contents, permission, callback, details) => {
+    let settled = false;
+    const answer = (granted: boolean): void => {
+      if (settled) return;
+      settled = true;
+      try { callback(granted); } catch { /* ignore disposed renderer callback errors */ }
+    };
+
     const req = normalizeRequestOrigin(
       details && 'requestingUrl' in details ? details.requestingUrl : undefined,
       details && 'isMainFrame' in details && typeof details.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
       details && 'securityOrigin' in details ? details.securityOrigin : undefined,
     );
-    const readDocument = bindRequestDocument(contents, req);
-    if (!readDocument) { callback(false); return; }
+    const readDocument = bindPermissionRequestDocument(contents, req);
+    if (!readDocument) { answer(false); return; }
 
     const resolveAuthorized = (): MediaPolicyEntry | undefined => {
       const liveReq = readDocument();
       if (!liveReq) return undefined;
-      return authorize(contents, liveReq);
+      const entry = authorize(contents, liveReq);
+      if (!entry || !readDocument()) return undefined;
+      return entry;
     };
 
     const initial = resolveAuthorized();
-    if (!initial) { callback(false); return; }
+    if (!initial) { answer(false); return; }
 
     if (permission === 'media') {
-      const types = new Set(details && 'mediaTypes' in details ? (details.mediaTypes ?? []) : []);
-      if (types.size === 0) { callback(false); return; }
+      const rawTypes = details && 'mediaTypes' in details && Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
+      const types = new Set(rawTypes);
+      if (types.size === 0) { answer(false); return; }
       for (const t of types) {
-        if (t !== 'audio' && !(initial.video === true && t === 'video')) { callback(false); return; }
+        if (t !== 'audio' && !(initial.video === true && t === 'video')) { answer(false); return; }
       }
       const canGrantMedia = (): MediaPolicyEntry | undefined => {
         const entry = resolveAuthorized();
@@ -484,8 +601,8 @@ export function installMediaPermissions(
         }
         return true;
       })().then(
-        (granted) => callback(granted === true && canGrantMedia() !== undefined),
-        () => callback(false),
+        (granted) => answer(granted === true && canGrantMedia() !== undefined),
+        () => answer(false),
       );
       return;
     }
@@ -502,103 +619,118 @@ export function installMediaPermissions(
           return (entry.consent?.screen ?? screenConsent)(contents);
         })
         .then(
-          (granted) => callback(granted === true && canGrantDisplay() !== undefined),
-          () => callback(false),
+          (granted) => answer(granted === true && canGrantDisplay() !== undefined),
+          () => answer(false),
         );
       return;
     }
 
-    callback(false);
-  });
+    answer(false);
+  };
 
   // Always replace any prior display-media handler on the session; keeping `useSystemPicker: false`
   // ensures authorization, `userGesture`, `audioRequested` refusal, and screen consent run on every path.
-  if (typeof ses.setDisplayMediaRequestHandler !== 'function') return;
-  ses.setDisplayMediaRequestHandler(
-    (request, callback) => {
-      const live = resolveLiveFrame(request);
-      if (!live) return;
-      const { frame, contents } = live;
+  const display: DisplayHandler | undefined = typeof ses.setDisplayMediaRequestHandler === 'function'
+    ? (request, callback) => {
+        const live = resolveLiveFrame(request);
+        if (!live) return;
+        const { frame, contents } = live;
 
-      const initialReqOrigin = readLiveFrameOrigin(request, frame);
-      const initialTopUrl = safeContentsUrl(contents);
+        const readDocument = bindDocument({
+          contents,
+          frame,
+          checkLive: () => !isFrameGone(request, contents),
+          readOrigin: () => readLiveFrameOrigin(request, frame),
+        });
 
-      const canGrantDisplay = (): MediaPolicyEntry | undefined => {
-        if (!initialReqOrigin || !isCurrent() || isFrameGone(request, contents)) return undefined;
-        try {
-          if (!request.userGesture || !request.videoRequested || request.audioRequested) return undefined;
-        } catch {
-          return undefined;
-        }
-        if (initialTopUrl !== undefined && safeContentsUrl(contents) !== initialTopUrl) return undefined;
-        const reqOrigin = readLiveFrameOrigin(request, frame);
-        if (
-          !reqOrigin ||
-          reqOrigin.url !== initialReqOrigin.url ||
-          reqOrigin.isMainFrame !== initialReqOrigin.isMainFrame ||
-          reqOrigin.origins.length !== initialReqOrigin.origins.length ||
-          reqOrigin.origins.some((o, i) => o !== initialReqOrigin.origins[i])
-        ) {
-          return undefined;
-        }
-        const entry = authorize(contents, reqOrigin);
-        return entry?.display === true ? entry : undefined;
-      };
+        const canGrantDisplay = (): MediaPolicyEntry | undefined => {
+          if (!readDocument || !isCurrent()) return undefined;
+          try {
+            if (!request.userGesture || !request.videoRequested || request.audioRequested) return undefined;
+          } catch {
+            return undefined;
+          }
+          const liveReq = readDocument();
+          if (!liveReq) return undefined;
+          const entry = authorize(contents, liveReq);
+          if (!entry || entry.display !== true || !readDocument()) return undefined;
+          return entry;
+        };
 
-      let settled = false;
-      // Empty `Streams` denies display capture without relying on nullable callback overloads.
-      const respond = (streams: Streams): void => {
-        if (settled || isFrameGone(request, contents)) return;
-        settled = true;
-        const grantingVideo = streams.video !== undefined;
-        const finalStreams = grantingVideo && canGrantDisplay() !== undefined ? streams : {};
-        try { callback(finalStreams); } catch { /* frame navigated or destroyed between check and callback */ }
-      };
+        let settled = false;
+        // Empty `Streams` denies display capture without relying on nullable callback overloads.
+        const respond = (streams: Streams): void => {
+          if (settled || isFrameGone(request, contents)) return;
+          settled = true;
+          const grantingVideo = streams.video !== undefined;
+          const finalStreams = grantingVideo && canGrantDisplay() !== undefined ? streams : {};
+          try { callback(finalStreams); } catch { /* frame navigated or destroyed between check and callback */ }
+        };
 
-      const initial = canGrantDisplay();
-      if (!initial) {
-        respond({});
-        return;
-      }
-
-      const customScreen = initial.consent?.screen;
-      const customPicker = initial.pickSource;
-      const pickSource = customPicker ?? pickDisplaySource;
-      // Built-in dialog fallback lists displays (`['screen']`) so dozens of background windows never
-      // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
-      const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
-
-      (async () => {
-        // Ordering invariant:
-        // - Caller-supplied `consent.screen` vetoes run BEFORE `getSources` (avoiding capture work / Wayland picker).
-        // - Built-in macOS `screenConsent` runs AFTER `getSources` so fresh installs register in Screen Recording.
-        if (customScreen) {
-          if ((await customScreen(contents)) !== true) { respond({}); return; }
-          if (!canGrantDisplay()) { respond({}); return; }
-        }
-
-        let sources: DesktopCapturerSource[];
-        try {
-          sources = await desktopCapturer.getSources({ types });
-        } catch {
-          if (!customScreen && canGrantDisplay()) await screenConsent(contents).catch(() => false);
+        const initial = canGrantDisplay();
+        if (!initial) {
           respond({});
           return;
         }
-        if (!canGrantDisplay()) { respond({}); return; }
 
-        if (!customScreen) {
-          if ((await screenConsent(contents)) !== true) { respond({}); return; }
+        const customScreen = initial.consent?.screen;
+        const customPicker = initial.pickSource;
+        const pickSource = customPicker ?? pickDisplaySource;
+        // Built-in dialog fallback lists displays (`['screen']`) so dozens of background windows never
+        // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
+        const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
+
+        (async () => {
+          // Ordering invariant:
+          // - Caller-supplied `consent.screen` vetoes run BEFORE `getSources` (avoiding capture work / Wayland picker).
+          // - Built-in macOS `screenConsent` runs AFTER `getSources` so fresh installs register in Screen Recording.
+          if (customScreen) {
+            if ((await customScreen(contents)) !== true) { respond({}); return; }
+            if (!canGrantDisplay()) { respond({}); return; }
+          }
+
+          let sources: DesktopCapturerSource[];
+          try {
+            sources = await desktopCapturer.getSources({ types });
+          } catch {
+            if (!customScreen && canGrantDisplay()) await screenConsent(contents).catch(() => false);
+            respond({});
+            return;
+          }
           if (!canGrantDisplay()) { respond({}); return; }
-        }
 
-        if (sources.length === 0) { respond({}); return; }
-        const chosen = await pickSource(sources, contents);
-        respond(chosen ? { video: chosen } : {});
-      })().catch(() => respond({}));
-    },
-    { useSystemPicker: false },
-  );
+          if (!customScreen) {
+            if ((await screenConsent(contents)) !== true) { respond({}); return; }
+            if (!canGrantDisplay()) { respond({}); return; }
+          }
+
+          if (!Array.isArray(sources) || sources.length === 0) { respond({}); return; }
+          const chosen = await pickSource(sources, contents);
+          respond(chosen && typeof chosen === 'object' ? { video: chosen } : {});
+        })().catch(() => respond({}));
+      }
+    : undefined;
+
+  const nextHandlers: InstalledHandlers = {
+    check,
+    request: requestHandler,
+    display,
+    displayOpts: display ? { useSystemPicker: false } : undefined,
+  };
+
+  try {
+    applyHandlers(ses, nextHandlers);
+  } catch (err) {
+    // Roll back to previously installed handlers (or clear partial first-install handlers)
+    // so a setter throw never leaves a session in a half-installed state.
+    if (existing) {
+      try { applyHandlers(ses, existing.handlers); } catch { /* best-effort rollback */ }
+    } else {
+      clearHandlers(ses);
+    }
+    throw err;
+  }
+  sessions.set(ses, { generation, owner, handlers: nextHandlers });
 }
 
 /** Grant microphone, camera, and video-only screen capture to requests `allows` vouches for,

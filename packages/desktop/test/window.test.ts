@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   appPath: '/opt/packaged-app',
+  isPackaged: false,
   sharedSession: null as unknown,
+  createdCount: 0,
   destroyedCount: 0,
   installCounts: new Map<unknown, number>(),
   sessions: new Map<unknown, { check?: Function; request?: Function; display?: Function; displayOpts?: unknown }>(),
@@ -24,6 +26,7 @@ vi.mock('electron', () => {
   class FakeBrowserWindow {
     webContents: Record<string, unknown>;
     constructor() {
+      state.createdCount++;
       const session = state.sharedSession ?? (() => {
         const handlers: { check?: Function; request?: Function; display?: Function; displayOpts?: unknown } = {};
         const s = {
@@ -61,7 +64,10 @@ vi.mock('electron', () => {
   }
 
   return {
-    app: { getAppPath: () => state.appPath },
+    app: {
+      getAppPath: () => state.appPath,
+      get isPackaged() { return state.isPackaged; },
+    },
     BrowserWindow: FakeBrowserWindow,
     shell: { openExternal: (url: string) => { state.opened.push(url); return Promise.resolve(); } },
     dialog: { showMessageBox: () => Promise.resolve({ response: 1, checkboxChecked: false }) },
@@ -92,7 +98,9 @@ afterEach(() => {
   if (savedDevUrl === undefined) delete process.env.ELECTRON_RENDERER_URL;
   else process.env.ELECTRON_RENDERER_URL = savedDevUrl;
   state.appPath = '/opt/packaged-app';
+  state.isPackaged = false;
   state.sharedSession = null;
+  state.createdCount = 0;
   state.destroyedCount = 0;
   state.installCounts.clear();
   state.sessions.clear();
@@ -340,11 +348,11 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     await flushMicrotasks();
     expect(displayCalls).toEqual([{ video: { id: 'screen:1:0', name: 'Main' } }]);
 
-    // Main-frame `will-redirect` blocks foreign HTTP redirects before the document commits (protecting preload bridge)
+    // Main-frame `will-redirect` blocks foreign HTTP redirects silently without launching the system browser
     let redirectPrevented = false;
     onRedirect({ preventDefault: () => { redirectPrevented = true; } }, 'https://evil.example/redirect', false, true);
     expect(redirectPrevented).toBe(true);
-    expect(state.opened).toEqual(['https://evil.example/redirect']);
+    expect(state.opened).toEqual([]);
 
     // Same-origin main-frame redirect and subframe redirects are allowed
     let sameOriginPrevented = false;
@@ -387,6 +395,71 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     let prevented = false;
     onNavigate({ preventDefault: () => { prevented = true; } }, 'https://evil.example/redirect');
     expect(prevented).toBe(true);
+  });
+
+  it('ignores ELECTRON_RENDERER_URL in packaged builds and denies sandboxed empty-origin iframes and CSP-sandboxed main frames', async () => {
+    // 1. Packaged build (`app.isPackaged === true`) ignores ELECTRON_RENDERER_URL and loads packaged `opts.page`
+    state.isPackaged = true;
+    process.env.ELECTRON_RENDERER_URL = 'https://attacker.example/pwn';
+    const packagedWin = createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Packaged', media: true });
+    const packagedUrl = pathToFileURL('/opt/packaged-app/renderer/index.html').href;
+    expect(packagedWin.webContents.getURL()).toBe(packagedUrl);
+    const packagedHandlers = state.sessions.get(packagedWin.webContents.session)!;
+    expect(packagedHandlers.check!(packagedWin.webContents, 'media', 'https://attacker.example', {
+      mediaType: 'video',
+      requestingUrl: 'https://attacker.example/pwn',
+      isMainFrame: true,
+    })).toBe(false);
+    expect(packagedHandlers.check!(packagedWin.webContents, 'media', 'file://', {
+      mediaType: 'video',
+      requestingUrl: packagedUrl,
+      isMainFrame: true,
+    })).toBe(true);
+    // Sandboxed same-URL iframe with empty-string origin (`""`) is denied
+    expect(packagedHandlers.check!(packagedWin.webContents, 'media', '', {
+      mediaType: 'audio',
+      requestingUrl: packagedUrl,
+      securityOrigin: '',
+      isMainFrame: false,
+    })).toBe(false);
+
+    // 2. Dev build: sandboxed same-URL iframe with empty-string origin (`""`) and CSP-sandboxed main frame (`mainFrame.origin = 'null'`) are denied
+    state.isPackaged = false;
+    process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173/call';
+    const devWin = createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Dev', media: true });
+    const devHandlers = state.sessions.get(devWin.webContents.session)!;
+    expect(devHandlers.check!(devWin.webContents, 'media', '', {
+      mediaType: 'audio',
+      requestingUrl: 'http://localhost:5173/call',
+      securityOrigin: '',
+      isMainFrame: false,
+    })).toBe(false);
+
+    (devWin.webContents as unknown as { mainFrame: unknown }).mainFrame = {
+      detached: false,
+      isDestroyed: () => false,
+      url: 'http://localhost:5173/call',
+      origin: 'null',
+      parent: null,
+      framesInSubtree: [],
+    };
+    const cspSandboxedGranted = await new Promise<boolean>((resolve) =>
+      devHandlers.request!(devWin.webContents, 'display-capture', resolve, {
+        requestingUrl: 'http://localhost:5173/call',
+        isMainFrame: true,
+      }),
+    );
+    expect(cspSandboxedGranted).toBe(false);
+  });
+
+  it('rejects invalid or non-HTTP(S) ELECTRON_RENDERER_URL before creating a BrowserWindow', () => {
+    for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'not a url', '   ']) {
+      process.env.ELECTRON_RENDERER_URL = bad;
+      expect(() => createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Bad Dev' })).toThrow(
+        /Invalid ELECTRON_RENDERER_URL/,
+      );
+    }
+    expect(state.createdCount).toBe(0);
   });
 
   it('rejects mixing createWindow with direct allowMedia/allowMicrophone on the same session in either order', () => {

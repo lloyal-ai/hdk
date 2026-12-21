@@ -11,15 +11,22 @@ import { installMediaPermissions, microphoneConsent, prepareMicrophone } from '.
 
 export { microphoneConsent, prepareMicrophone };
 
-/** Grant audio capture to the windows `owns` vouches for, after consent, and deny every other request. */
+/** Grant audio capture to windows `owns` vouches for (denying explicit subframes where
+ *  `isMainFrame === false`), after consent, and deny every other request. */
 export function allowMicrophone(
   ses: Session,
   owns: (contents: WebContents | null) => boolean,
   consent: (contents: WebContents | null) => Promise<boolean> = microphoneConsent,
 ): void {
-  installMediaPermissions(ses, owns, {
-    video: false,
-    display: false,
-    consent: { microphone: consent },
-  });
+  installMediaPermissions(
+    ses,
+    // Electron always sets `isMainFrame` to a boolean at runtime (`false` for iframes); checking
+    // `!== false` denies subframes while staying compatible with legacy unit mocks that omit `isMainFrame`.
+    (contents, request) => request.isMainFrame !== false && owns(contents) === true,
+    {
+      video: false,
+      display: false,
+      consent: { microphone: consent },
+    },
+  );
 }
