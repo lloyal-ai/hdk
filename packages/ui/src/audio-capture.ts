@@ -40,6 +40,7 @@ export function captureAudio(opts: CaptureAudioOpts): Operation<AudioCapture> {
     const result = withResolvers<Uint8Array>();
     let microphone: Microphone | undefined;
     let finished = false;
+    let stopping = false;
     const chunks: Int16Array[] = [];
     let received = 0;
     let maxFrames = 0;
@@ -96,7 +97,8 @@ export function captureAudio(opts: CaptureAudioOpts): Operation<AudioCapture> {
 
     const stops = createQueue<void, never>();
     const stop = (): void => {
-      if (finished) return;
+      if (finished || stopping) return;
+      stopping = true;
       microphone?.mute();
       port.postMessage({ stop: true });
       stops.add(undefined);

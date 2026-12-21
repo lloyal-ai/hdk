@@ -70,13 +70,34 @@ describe('a microphone feeding a processor', () => {
     ] as const) {
       const page = fakeMicrophone();
       const lost: string[] = [];
-      await open({ onLost: (error) => lost.push(error.message) });
+      const released: { stopped: number; closed: number }[] = [];
+      await open({ onLost: (error) => {
+        lost.push(error.message);
+        released.push({ stopped: page.track.stopped, closed: page.contexts[0]!.closed });
+      } });
       goes(page);
       await tick();
       expect(lost).toEqual([sentence]);
+      expect(released).toEqual([{ stopped: 1, closed: 1 }]);
       expect(page.contexts[0]!.closed).toBe(1);
       expect(page.track.stopped).toBe(1);
     }
+  });
+
+  it('rejects a device that ends during a stalled opening without calling onLost', async () => {
+    const page = fakeMicrophone(undefined, { stalls: 'addModule' });
+    const lost: string[] = [];
+    const s = scope();
+    const task = s.run(() => openMicrophone({
+      workletUrl: '/assets/pcm-worklet.js', sampleRate: 16_000, processor: 'a-processor',
+      onLost: (error) => lost.push(error.message),
+    }));
+    await tick();
+    page.track.ends();
+    await expect(task).rejects.toThrow('The microphone disconnected.');
+    expect(lost).toEqual([]);
+    expect(page.track.stopped).toBe(1);
+    expect(page.contexts[0]!.closed).toBe(1);
   });
 
   it('refuses, leaving nothing open, when the processor cannot be given options at the rate the browser chose', async () => {

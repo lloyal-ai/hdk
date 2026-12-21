@@ -5,7 +5,7 @@
  * the harness says on that stream heard.
  */
 import { act, createElement } from 'react';
-import { until } from 'effection';
+import { ensure, resource, until } from 'effection';
 import type { Operation } from 'effection';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
@@ -60,22 +60,20 @@ function Call() {
  *  was told to mute or to hear again. */
 function microphone() {
   const captures: { opts: Parameters<typeof liveCapture>[0]; mutes: boolean[]; aborted: boolean; opens(): void; refuses(error: Error): void }[] = [];
-  vi.mocked(liveCapture).mockImplementation((opts) => (function* (): Operation<LiveCapture> {
+  vi.mocked(liveCapture).mockImplementation((opts) => resource(function* (provide) {
     const capture: (typeof captures)[number] = {
       opts, mutes: [], aborted: false,
       refuses: () => {},
       opens: () => {},
     };
     captures.push(capture);
-    try {
-      return yield* until(new Promise<LiveCapture>((resolve, reject) => {
-        capture.opens = () => resolve({ mute: (muted: boolean) => { capture.mutes.push(muted); } });
-        capture.refuses = reject;
-      }));
-    } finally {
-      capture.aborted = true;
-    }
-  })());
+    yield* ensure(() => { capture.aborted = true; });
+    const opened = yield* until(new Promise<LiveCapture>((resolve, reject) => {
+      capture.opens = () => resolve({ mute: (muted: boolean) => { capture.mutes.push(muted); } });
+      capture.refuses = reject;
+    }));
+    yield* provide(opened);
+  }));
   return captures;
 }
 
@@ -153,6 +151,7 @@ describe('listening on a page', () => {
     const page = await setup();
     await press();
     await act(async () => page.captures[0]!.opens());
+    expect(page.captures[0]!.aborted).toBe(false);
     return page;
   }
 

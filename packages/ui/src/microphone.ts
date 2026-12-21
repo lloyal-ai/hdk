@@ -51,7 +51,15 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
 
     /** A grant that arrives after the scope halted is stopped at once. */
     let live = true;
+    let opened = false;
+    let lost: Error | undefined;
     yield* ensure(() => { live = false; });
+    // Registered first so LIFO cleanup runs it last: onLost observes released resources.
+    yield* ensure(() => {
+      if (opened && lost) {
+        try { opts.onLost(lost); } catch { /* loss already ended the scope */ }
+      }
+    });
 
     const pending = navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
@@ -67,17 +75,23 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     });
     granted.catch(() => {});
     const stream = yield* until(granted);
-    yield* ensure(() => { stream.getTracks().forEach((track) => track.stop()); });
+    let tracksStopped = false;
+    const stopTracks = (): void => {
+      if (tracksStopped) return;
+      tracksStopped = true;
+      stream.getTracks().forEach((track) => track.stop());
+    };
+    yield* ensure(stopTracks);
 
     const failures = createQueue<Error, never>();
-    const track = stream.getTracks()[0];
+    const tracks = stream.getTracks();
     const onEnded = () => failures.add(new Error('The microphone disconnected.'));
-    track?.addEventListener('ended', onEnded, { once: true });
-    yield* ensure(() => { track?.removeEventListener('ended', onEnded); });
+    tracks.forEach((track) => track.addEventListener('ended', onEnded, { once: true }));
+    yield* ensure(() => { tracks.forEach((track) => track.removeEventListener('ended', onEnded)); });
     yield* spawn(function* () {
       const next = yield* failures.next();
       if (next.done) return;
-      try { opts.onLost(next.value); } catch { /* the loss still ends the scope */ }
+      lost = next.value;
       throw next.value;
     });
 
@@ -85,6 +99,8 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     yield* ensure(function* () {
       if (context.state !== 'closed') yield* until(context.close().catch(() => undefined));
     });
+    // Registered after the context so LIFO stops the hardware before awaiting close.
+    yield* ensure(stopTracks);
     const processorOptions = opts.processorOptions?.(context.sampleRate);
     yield* until(context.audioWorklet.addModule(opts.workletUrl));
 
@@ -109,6 +125,7 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     node.onprocessorerror = () => failures.add(new Error('The microphone processor stopped unexpectedly.'));
     yield* ensure(() => { node.onprocessorerror = null; });
 
+    opened = true;
     yield* provide({
       sampleRate: context.sampleRate,
       port: node.port,
