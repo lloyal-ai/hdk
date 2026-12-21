@@ -69,7 +69,7 @@ function observeIfThenable(value: unknown): void {
 function normalizeRequest(
   url: string | undefined,
   isMainFrame: boolean | undefined,
-  ...rawOrigins: (string | undefined)[]
+  ...rawOrigins: (string | null | undefined)[]
 ): MediaRequest {
   const origins: string[] = [];
   for (const raw of rawOrigins) {
