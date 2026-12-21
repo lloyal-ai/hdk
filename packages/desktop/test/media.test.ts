@@ -342,6 +342,20 @@ describe('grant boundaries and document lifetime', () => {
     expect(await pending).toBe(false);
   });
 
+  it('invalidates pending media consent on a committed same-URL navigation', async () => {
+    const { session, handlers } = fakeSession();
+    const reloading = emitterContents(11);
+    let resolveMic!: (value: boolean) => void;
+    allowMedia(session, (c) => c === reloading, {
+      consent: { microphone: () => new Promise<boolean>((r) => { resolveMic = r; }) },
+    });
+    const pending = askPermission(handlers, reloading, 'media', { mediaTypes: ['audio'] });
+    await flush();
+    reloading.emit('did-navigate', {}, 'http://localhost:5173/');
+    resolveMic(true);
+    expect(await pending).toBe(false);
+  });
+
   it('settles display capture as denied when a consent getter throws', async () => {
     const { session, handlers } = fakeSession();
     const frame = fakeFrame(ours);

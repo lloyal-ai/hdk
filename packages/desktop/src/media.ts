@@ -73,9 +73,10 @@ function normalizeRequest(
 ): MediaRequest {
   const origins: string[] = [];
   for (const raw of rawOrigins) {
-    const trimmed = raw?.trim();
-    if (!trimmed) continue;
-    const value = networkOrigin(trimmed) ?? trimmed;
+    if (raw === undefined) continue;
+    const trimmed = raw.trim();
+    // An explicit blank origin is Chromium's opaque-origin serialization; never drop it.
+    const value = trimmed === '' ? 'null' : (networkOrigin(trimmed) ?? trimmed);
     if (!origins.includes(value)) origins.push(value);
   }
   return {
@@ -182,6 +183,7 @@ function bindDocument(contents: WebContents): DocumentBinding {
   if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function') {
     try {
       emitter.on.call(contents, 'did-start-navigation', onNavigate);
+      emitter.on.call(contents, 'did-navigate', onGone);
       emitter.on.call(contents, 'render-process-gone', onGone);
       emitter.on.call(contents, 'destroyed', onGone);
     } catch {
@@ -195,6 +197,7 @@ function bindDocument(contents: WebContents): DocumentBinding {
       if (typeof emitter.removeListener === 'function') {
         try {
           emitter.removeListener.call(contents, 'did-start-navigation', onNavigate);
+          emitter.removeListener.call(contents, 'did-navigate', onGone);
           emitter.removeListener.call(contents, 'render-process-gone', onGone);
           emitter.removeListener.call(contents, 'destroyed', onGone);
         } catch { /* contents already gone */ }
