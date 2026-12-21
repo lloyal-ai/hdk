@@ -5,6 +5,8 @@
  * the harness says on that stream heard.
  */
 import { act, createElement } from 'react';
+import { until } from 'effection';
+import type { Operation } from 'effection';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -13,6 +15,7 @@ import { HarnessProvider } from '../src/provider';
 import { useListening } from '../src/listening';
 import type { Listening } from '../src/listening';
 import { liveCapture } from '../src/live-capture';
+import type { LiveCapture } from '../src/live-capture';
 import { livePlayback } from '../src/live-playback';
 import type { TrackSamples } from '../src/live-playback';
 import { liveHarness } from './live-harness';
@@ -56,14 +59,23 @@ function Call() {
 /** The microphone the test watches: each capture asked for, how it opens, sounds, fails or is lost, and each time it
  *  was told to mute or to hear again. */
 function microphone() {
-  const captures: { opts: Parameters<typeof liveCapture>[0]; mutes: boolean[]; opens(): void; refuses(error: Error): void }[] = [];
-  vi.mocked(liveCapture).mockImplementation((opts) => new Promise((opened, refuses) => {
+  const captures: { opts: Parameters<typeof liveCapture>[0]; mutes: boolean[]; aborted: boolean; opens(): void; refuses(error: Error): void }[] = [];
+  vi.mocked(liveCapture).mockImplementation((opts) => (function* (): Operation<LiveCapture> {
     const capture: (typeof captures)[number] = {
-      opts, mutes: [], refuses,
-      opens: () => opened({ mute: (muted: boolean) => { capture.mutes.push(muted); } }),
+      opts, mutes: [], aborted: false,
+      refuses: () => {},
+      opens: () => {},
     };
     captures.push(capture);
-  }));
+    try {
+      return yield* until(new Promise<LiveCapture>((resolve, reject) => {
+        capture.opens = () => resolve({ mute: (muted: boolean) => { capture.mutes.push(muted); } });
+        capture.refuses = reject;
+      }));
+    } finally {
+      capture.aborted = true;
+    }
+  })());
   return captures;
 }
 
@@ -200,7 +212,7 @@ describe('listening on a page', () => {
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.say(said('user-1', 'Goodbye')));
     await press();
-    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(captures[0]!.aborted).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('idle');
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     expect(sound(streams[0]!)).toEqual(['track', 'audio 0+1600', 'end']);
@@ -239,7 +251,7 @@ describe('listening on a page', () => {
     const { captures, streams, devices } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.say({ type: 'end', track: 'user' }));
-    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(captures[0]!.aborted).toBe(true);
     expect(devices[0]!.closed).toBe(true);
     expect(streams[0]!.closed).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('idle');
@@ -249,7 +261,7 @@ describe('listening on a page', () => {
     const { captures, streams, devices } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     act(() => root.unmount());
-    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(captures[0]!.aborted).toBe(true);
     expect(devices[0]!.closed).toBe(true);
     expect(streams[0]!.closed).toBe(true);
   });
@@ -443,7 +455,7 @@ describe('listening on a page', () => {
     const { captures, streams, sent } = await calling();
     await act(async () => captures[0]!.opts.onSound(new Float32Array(1600), 0.1));
     await act(async () => streams[0]!.end());
-    expect(captures[0]!.opts.signal.aborted).toBe(true);
+    expect(captures[0]!.aborted).toBe(true);
     expect(control().getAttribute('data-phase')).toBe('error');
     expect(container.querySelector('[role=alert]')?.textContent).toBe('The live stream ended.');
     expect(sent.filter((command) => command.type === 'live:open')).toHaveLength(1);

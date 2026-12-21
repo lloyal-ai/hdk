@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
+import { ensure, withResolvers } from 'effection';
+import type { Operation } from 'effection';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -9,9 +11,10 @@ import { HarnessProvider } from '../src/provider';
 import { useVoiceInput } from '../src/voice-input';
 import type { VoiceInputOptions } from '../src/voice-input';
 import { RecordingWaveform } from '../src/recording-waveform';
-import { startAudioCapture } from '../src/audio-capture';
+import { captureAudio } from '../src/audio-capture';
+import type { AudioCapture } from '../src/audio-capture';
 
-vi.mock('../src/audio-capture', () => ({ startAudioCapture: vi.fn() }));
+vi.mock('../src/audio-capture', () => ({ captureAudio: vi.fn() }));
 vi.mock('@lloyal-labs/media', async (original) => ({ ...await original<object>(), ingestMedia: vi.fn() }));
 
 const audio = { mediaType: MANIFEST_TYPE, digest: `sha256:${'a'.repeat(64)}`, size: 120 };
@@ -54,8 +57,7 @@ function voiceBridge(answer: VoiceCapabilities | null = capabilities) {
 describe('dictation in an editable draft', () => {
   let root: Root;
   let container: HTMLDivElement;
-  let captureSignal: AbortSignal;
-  let finish: (bytes: Uint8Array) => void;
+  let captureAborted: boolean;
   const changed = vi.fn();
   beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
   afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.clearAllMocks(); });
@@ -63,12 +65,12 @@ describe('dictation in an editable draft', () => {
   async function setup(answer: VoiceCapabilities | null = capabilities) {
     const transport = voiceBridge(answer);
     vi.mocked(ingestMedia).mockResolvedValue(audio);
-    vi.mocked(startAudioCapture).mockImplementation(async ({ signal, onLevel }) => {
-      captureSignal = signal;
-      const result = new Promise<Uint8Array>(resolve => { finish = resolve; });
+    vi.mocked(captureAudio).mockImplementation(({ onLevel }) => (function* (): Operation<AudioCapture> {
       onLevel(0.5, 4);
-      return { result, stop: () => finish(new Uint8Array([1, 2, 3])) };
-    });
+      const result = withResolvers<Uint8Array>();
+      yield* ensure(() => { captureAborted = true; });
+      return { result: result.operation, stop: () => result.resolve(new Uint8Array([1, 2, 3])) };
+    })());
     container = document.createElement('div'); document.body.appendChild(container);
     root = createRoot(container);
     const render = async (draft: string, destination = 'one') => {
@@ -105,7 +107,7 @@ describe('dictation in an editable draft', () => {
   it('shows actual capture levels and inserts the transcript without submitting the draft', async () => {
     const { sent, push } = await setup();
     await click('Record voice');
-    expect(startAudioCapture).toHaveBeenCalledWith(expect.objectContaining({ workletUrl: '/assets/pcm-worklet.js' }));
+    expect(captureAudio).toHaveBeenCalledWith(expect.objectContaining({ workletUrl: '/assets/pcm-worklet.js' }));
     expect(container.textContent).toContain('00:04');
     expect(container.querySelector('.lloyal-wave-live rect[opacity="0.9"]')).not.toBeNull();
     await click('Stop recording');
@@ -134,7 +136,7 @@ describe('dictation in an editable draft', () => {
     const { render } = await setup();
     await click('Record voice');
     await render('Another draft', 'two');
-    expect(captureSignal.aborted).toBe(true);
+    expect(captureAborted).toBe(true);
     expect(button('Record voice')?.disabled).toBe(false);
     expect(container.querySelector('.lloyal-wave-live')).toBeNull();
   });
@@ -144,7 +146,7 @@ describe('dictation in an editable draft', () => {
     await click('Record voice'); await click('Stop recording');
     const request = sent.find(c => c.type === 'voice:transcribe')!;
     await click('Cancel dictation');
-    expect(captureSignal.aborted).toBe(true);
+    expect(captureAborted).toBe(true);
     expect(sent.at(-1)).toEqual({ type: 'voice:cancel', requestId: request.requestId });
     expect(changed).not.toHaveBeenCalled();
     expect(button('Record voice')?.disabled).toBe(false);
@@ -167,7 +169,7 @@ describe('dictation in an editable draft', () => {
     const request = sent.find(c => c.type === 'voice:transcribe')!;
     const sentBeforeLoss = sent.length;
     await act(async () => status('lost'));
-    expect(captureSignal.aborted).toBe(true);
+    expect(captureAborted).toBe(true);
     expect(sent).toHaveLength(sentBeforeLoss);
     await act(async () => { status('connected'); });
     await act(async () => push({ type: 'voice:result', requestId: request.requestId, result }));

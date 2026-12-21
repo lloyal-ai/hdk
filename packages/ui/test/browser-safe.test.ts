@@ -27,7 +27,7 @@ const BUILTINS = [
 ];
 
 /** Packages that run the model or serve it — none of them belongs in a page. */
-const BACKEND = ['@lloyal-labs/rig', '@lloyal-labs/host', '@lloyal-labs/sdk', '@lloyal-labs/lloyal-agents', '@lloyal-labs/lloyal.node', 'ws', 'effection'];
+const BACKEND = ['@lloyal-labs/rig', '@lloyal-labs/host', '@lloyal-labs/sdk', '@lloyal-labs/lloyal-agents', '@lloyal-labs/lloyal.node', 'ws'];
 
 function emitted(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

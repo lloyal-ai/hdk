@@ -1,12 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
+import { scoped, useAbortSignal, until } from 'effection';
 import { ingestMedia } from '@lloyal-labs/media';
 import type { VoiceCapabilities, VoiceCommand, VoiceEvent, VoiceResult } from '@lloyal-labs/binding';
 import { useAvailability, useContentOrigin, useHarness } from './provider.js';
 import { onCapabilities, onReply } from './reply.js';
-import { startAudioCapture } from './audio-capture.js';
+import { captureAudio } from './audio-capture.js';
 import type { AudioCapture } from './audio-capture.js';
+import { beginScope } from './scope.js';
 
 export type VoicePhase = 'idle' | 'requesting' | 'recording' | 'uploading' | 'transcribing' | 'ready' | 'error';
+interface ActiveDictation {
+  id: string;
+  scope: ReturnType<typeof beginScope>;
+  capture?: AudioCapture;
+  revision: number;
+  draft: string;
+  range: { start: number; end: number };
+  detachReply: () => void;
+}
 interface VoiceState { phase: VoicePhase; levels: number[]; elapsed: number; error?: string; pending?: VoiceResult }
 const INITIAL: VoiceState = { phase: 'idle', levels: [], elapsed: 0 };
 const ACTIVE: readonly VoicePhase[] = ['requesting', 'recording', 'uploading', 'transcribing'];
@@ -64,15 +75,17 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
   const latest = useRef({ draft, revision: 0, onDraft, selection, availability });
   if (latest.current.draft !== draft) latest.current.revision++;
   Object.assign(latest.current, { draft, onDraft, selection, availability });
-  const active = useRef<{
-    id: string; controller: AbortController; capture?: AudioCapture;
-    revision: number; draft: string; range: { start: number; end: number };
-  } | null>(null);
+  const active = useRef<ActiveDictation | null>(null);
+
+  const release = (current: ActiveDictation): void => {
+    current.detachReply();
+    void current.scope.halt().catch(() => undefined);
+  };
 
   const cancel = (): void => {
     const current = active.current; active.current = null;
     if (current) {
-      current.controller.abort();
+      release(current);
       if (availability === 'ready') bridge.send({ type: 'voice:cancel', requestId: current.id });
     }
     setState(INITIAL);
@@ -81,13 +94,13 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
   /** What the harness says of the recording in hand. */
   const reply = (ev: Extract<VoiceEvent, { requestId: string }>): void => {
     const current = active.current;
-    if (!current || ev.requestId !== current.id || current.controller.signal.aborted) return;
+    if (!current || ev.requestId !== current.id) return;
     if (ev.type === 'voice:progress') setState(s => ({ ...s, phase: 'transcribing' }));
-    if (ev.type === 'voice:cancelled') { active.current = null; current.controller.abort(); setState(INITIAL); }
-    if (ev.type === 'voice:error') { active.current = null; current.controller.abort(); setState({ ...INITIAL, phase: 'error', error: ev.message }); }
+    if (ev.type === 'voice:cancelled') { active.current = null; release(current); setState(INITIAL); }
+    if (ev.type === 'voice:error') { active.current = null; release(current); setState({ ...INITIAL, phase: 'error', error: ev.message }); }
     if (ev.type === 'voice:result') {
       active.current = null;
-      current.controller.abort();
+      release(current);
       if (!ev.result.text) { setState({ ...INITIAL, phase: 'error', error: ev.result.silent ? 'The recording was silent.' : 'No transcript was returned.' }); return; }
       if (latest.current.revision === current.revision) {
         latest.current.onDraft(insertTranscript(current.draft, ev.result.text, current.range));
@@ -107,7 +120,7 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
       unsubscribe();
       const current = active.current; active.current = null;
       if (current) {
-        current.controller.abort();
+        release(current);
         if (latest.current.availability === 'ready') bridge.send({ type: 'voice:cancel', requestId: current.id });
       }
     };
@@ -115,39 +128,53 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
 
   const available = capabilities?.enabled === true && origin !== null && availability === 'ready' && !disabled;
 
-  const start = async (): Promise<void> => {
+  const start = (): void => {
     if (!capabilities?.enabled || origin === null || active.current || disabled) return;
-    const current = {
-      id: crypto.randomUUID(), controller: new AbortController(), revision: latest.current.revision,
-      draft: latest.current.draft, range: latest.current.selection?.() ?? { start: draft.length, end: draft.length },
-      capture: undefined as AudioCapture | undefined,
+    const current: ActiveDictation = {
+      id: crypto.randomUUID(),
+      scope: beginScope(),
+      revision: latest.current.revision,
+      draft: latest.current.draft,
+      range: latest.current.selection?.() ?? { start: draft.length, end: draft.length },
+      capture: undefined,
+      detachReply: () => {},
     };
     active.current = current;
-    // Its replies are heard until the recording is over, however it ends: every ending aborts its controller.
-    current.controller.signal.addEventListener('abort', onReply<VoiceEvent>(bridge, current.id, reply), { once: true });
-    const owns = (): boolean => active.current === current && !current.controller.signal.aborted;
+    current.detachReply = onReply<VoiceEvent>(bridge, current.id, reply);
+    const owns = (): boolean => active.current === current;
     setState({ ...INITIAL, phase: 'requesting' });
-    try {
-      current.capture = await startAudioCapture({
-        workletUrl,
-        signal: current.controller.signal, limits: capabilities.limits,
-        // About twenty seconds of history at the worklet's flush rate: enough for the widest row to show real levels.
-        onLevel: (level, elapsed) => { if (owns()) setState(s => ({ ...s, levels: [...s.levels.slice(-479), Math.min(1, Math.sqrt(level))], elapsed })); },
-      });
-      if (!owns()) return;
-      setState(s => ({ ...s, phase: 'recording' }));
-      const bytes = await current.capture.result;
-      if (!owns()) return;
-      setState(s => ({ ...s, phase: 'uploading' }));
-      const audio = await ingestMedia(origin, bytes, { signal: current.controller.signal });
-      if (!owns()) return;
-      setState(s => ({ ...s, phase: 'transcribing' }));
-      bridge.send({ type: 'voice:transcribe', requestId: current.id, audio });
-    } catch (error) {
-      if (!owns()) return;
-      active.current = null; current.controller.abort();
-      setState({ ...INITIAL, phase: 'error', error: error instanceof Error ? error.message : 'Recording failed.' });
-    }
+    const done = current.scope.run(function* () {
+      try {
+        const bytes = yield* scoped(function* () {
+          const capture = yield* captureAudio({
+            workletUrl,
+            limits: capabilities.limits,
+            // About twenty seconds of history at the worklet's flush rate: enough for the widest row to show real levels.
+            onLevel: (level, elapsed) => { if (owns()) setState(s => ({ ...s, levels: [...s.levels.slice(-479), Math.min(1, Math.sqrt(level))], elapsed })); },
+          });
+          current.capture = capture;
+          if (!owns()) return undefined;
+          setState(s => ({ ...s, phase: 'recording' }));
+          return yield* capture.result;
+        });
+        if (bytes === undefined || !owns()) return;
+        setState(s => ({ ...s, phase: 'uploading' }));
+        const signal = yield* useAbortSignal();
+        const audio = yield* until(ingestMedia(origin, bytes, { signal }));
+        if (!owns()) return;
+        setState(s => ({ ...s, phase: 'transcribing' }));
+        bridge.send({ type: 'voice:transcribe', requestId: current.id, audio });
+      } catch (error) {
+        if (!owns()) return;
+        active.current = null;
+        release(current);
+        setState({ ...INITIAL, phase: 'error', error: error instanceof Error ? error.message : 'Recording failed.' });
+      }
+    });
+    void done.then(
+      () => { if (current.scope.active) void current.scope.halt().catch(() => undefined); },
+      () => { if (current.scope.active) void current.scope.halt().catch(() => undefined); },
+    );
   };
 
   const stop = (): void => {
@@ -166,6 +193,6 @@ export function useVoiceInput({ workletUrl, draft, onDraft, selection, destinati
   return {
     enabled: capabilities?.enabled, available, phase: state.phase, active: ACTIVE.includes(state.phase),
     levels: state.levels, elapsed: state.elapsed, error: state.error, pending: state.pending,
-    start: () => { void start(); }, stop, cancel, insertPending,
+    start, stop, cancel, insertPending,
   };
 }

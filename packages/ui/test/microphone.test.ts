@@ -3,34 +3,53 @@
  * the capture ends.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { suspend } from 'effection';
 import { explainDenial, openMicrophone } from '../src/microphone';
+import type { Microphone } from '../src/microphone';
+import { beginScope } from '../src/scope';
+import type { ScopeHandle } from '../src/scope';
 import { fakeMicrophone } from './microphone-fake';
 
-afterEach(() => vi.unstubAllGlobals());
+const scopes: ScopeHandle[] = [];
+const scope = (): ScopeHandle => { const s = beginScope(); scopes.push(s); return s; };
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+afterEach(async () => { await Promise.all(scopes.splice(0).map((s) => s.halt())); vi.unstubAllGlobals(); });
 
-const open = (over: Partial<Parameters<typeof openMicrophone>[0]> = {}) => openMicrophone({
-  workletUrl: '/assets/pcm-worklet.js',
-  signal: new AbortController().signal,
-  sampleRate: 16_000,
-  processor: 'a-processor',
-  onLost: () => {},
-  ...over,
-});
+async function open(over: Partial<Parameters<typeof openMicrophone>[0]> = {}, s = scope()): Promise<{ microphone: Microphone; scope: ScopeHandle }> {
+  let microphone!: Microphone;
+  const ready = new Promise<void>((resolve, reject) => {
+    s.run(function* () {
+      try {
+        microphone = yield* openMicrophone({
+          workletUrl: '/assets/pcm-worklet.js',
+          sampleRate: 16_000,
+          processor: 'a-processor',
+          onLost: () => {},
+          ...over,
+        });
+        resolve();
+        yield* suspend();
+      } catch (error) { reject(error); }
+    }).catch(() => {});
+  });
+  await ready;
+  return { microphone, scope: s };
+}
 
 describe('a microphone feeding a processor', () => {
   it('captures at the rate asked for, and makes the processor\'s options from the rate it got', async () => {
     const page = fakeMicrophone();
-    const microphone = await open({ processorOptions: (sampleRate) => ({ chunk: sampleRate / 10 }) });
+    const { microphone } = await open({ processorOptions: (sampleRate) => ({ chunk: sampleRate / 10 }) });
     expect(page.contexts).toMatchObject([{ asked: 16_000, modules: ['/assets/pcm-worklet.js'] }]);
     expect(microphone.sampleRate).toBe(16_000);
     expect(page.nodes).toMatchObject([{ name: 'a-processor', options: { chunk: 1600 } }]);
   });
 
-  it('lets go of the device, the graph, the processor and the context when it is closed, once', async () => {
+  it('lets go of the device, the graph, the processor and the context when its scope halts, once', async () => {
     const page = fakeMicrophone();
-    const microphone = await open();
-    microphone.close();
-    microphone.close();
+    const { scope: s } = await open();
+    await s.halt();
+    await s.halt();
     expect(page.track.stopped).toBe(1);
     expect(page.nodes[0]).toMatchObject({ disconnected: 1, portClosed: 1 });
     expect(page.contexts[0]!.closed).toBe(1);
@@ -38,7 +57,7 @@ describe('a microphone feeding a processor', () => {
 
   it('stops taking sound when it is muted, and keeps the processor to post what it holds', async () => {
     const page = fakeMicrophone();
-    const microphone = await open();
+    const { microphone } = await open();
     microphone.mute();
     expect(page.track.stopped).toBe(1);
     expect(page.nodes[0]).toMatchObject({ disconnected: 0, portClosed: 0 });
@@ -53,6 +72,7 @@ describe('a microphone feeding a processor', () => {
       const lost: string[] = [];
       await open({ onLost: (error) => lost.push(error.message) });
       goes(page);
+      await tick();
       expect(lost).toEqual([sentence]);
       expect(page.contexts[0]!.closed).toBe(1);
       expect(page.track.stopped).toBe(1);
@@ -68,29 +88,40 @@ describe('a microphone feeding a processor', () => {
     expect(page.nodes).toEqual([]);
   });
 
-  it('lets everything go at once when it is cancelled while the processor or the device is still starting', async () => {
+  it('lets everything go at once when its scope halts while the processor or the device is still starting', async () => {
     for (const stalls of ['addModule', 'resume'] as const) {
       const page = fakeMicrophone(undefined, { stalls });
-      const cancel = new AbortController();
-      let refused: unknown;
-      open({ signal: cancel.signal }).catch((error: unknown) => { refused = error; });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      cancel.abort();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(refused, stalls).toBeDefined();
+      const s = scope();
+      const task = s.run(() => openMicrophone({
+        workletUrl: '/assets/pcm-worklet.js', sampleRate: 16_000, processor: 'a-processor', onLost: () => {},
+      }));
+      await tick();
+      await s.halt();
+      await expect(task).rejects.toThrow();
       expect(page.track.stopped, stalls).toBe(1);
       expect(page.contexts[0]!.closed, stalls).toBe(1);
     }
   });
 
-  it('lets everything go when it is cancelled after it has opened, so a cancel that comes as the caller takes it is not lost', async () => {
+  it('lets everything go when its scope halts after it has opened', async () => {
     const page = fakeMicrophone();
-    const cancel = new AbortController();
-    await open({ signal: cancel.signal });
-    cancel.abort();
+    const { scope: s } = await open();
+    await s.halt();
     expect(page.track.stopped).toBe(1);
     expect(page.contexts[0]!.closed).toBe(1);
     expect(page.nodes[0]!.portClosed).toBe(1);
+  });
+
+  it('stops a permission grant that arrives after its scope halted', async () => {
+    let grant!: (stream: MediaStream) => void;
+    const stop = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise<MediaStream>((r) => { grant = r; }) } });
+    const s = scope();
+    const task = s.run(() => openMicrophone({ workletUrl: '/w.js', sampleRate: 16_000, processor: 'a', onLost: () => {} }));
+    await s.halt();
+    grant({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+    await expect(task).rejects.toThrow();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('turns the browser\'s refusal codes into one sentence a person can act on', () => {

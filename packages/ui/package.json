@@ -61,6 +61,7 @@
     "@lloyal-labs/media": "^0.5.0",
     "@types/mdast": "^4.0.4",
     "@videojs/react": "^10.1.0",
+    "effection": "^4.2.0",
     "katex": "^0.16.22",
     "marked": "^18.0.13",
     "mdast-util-from-markdown": "^2.0.3",
