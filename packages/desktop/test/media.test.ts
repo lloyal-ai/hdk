@@ -2,7 +2,8 @@
  * Unified desktop media and display-capture permission policy:
  * microphone, camera, and video-only screen sharing reach authorized windows and origins
  * after per-surface OS consent; display audio, foreign windows, foreign origins,
- * missing user gestures, superseded policies, and destroyed frames are denied cleanly.
+ * missing user gestures, superseded policies, mid-flight revocations, throwing predicates,
+ * and destroyed frames are denied cleanly.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,6 +81,7 @@ vi.mock('electron', () => ({
 import {
   allowMedia,
   cameraConsent,
+  installMediaPermissions,
   microphoneConsent,
   pickDisplaySource,
   prepareMicrophone,
@@ -136,11 +138,19 @@ type FakeFrame = WebFrameMain & {
   isDestroyed: () => boolean;
   url: string;
   origin: string;
+  parent: WebFrameMain | null;
 };
 
 function fakeFrame(
   owner: WebContents | undefined,
-  opts: { detached?: boolean; destroyed?: boolean; throwOnDestroyed?: boolean; url?: string; origin?: string } = {},
+  opts: {
+    detached?: boolean;
+    destroyed?: boolean;
+    throwOnDestroyed?: boolean;
+    url?: string;
+    origin?: string;
+    parent?: WebFrameMain | null;
+  } = {},
 ): FakeFrame {
   const f = {
     detached: opts.detached ?? false,
@@ -151,6 +161,7 @@ function fakeFrame(
     },
     url: opts.url ?? 'file:///app/index.html',
     origin: opts.origin ?? 'file://',
+    parent: opts.parent === undefined ? null : opts.parent,
   } as FakeFrame;
   if (owner !== undefined) electron.frameOwners.set(f, owner);
   return f;
@@ -276,7 +287,7 @@ describe('allowMedia permission check and request policy', () => {
     expect(await askPermission(handlers, ours, 'notifications', {})).toBe(false);
   });
 
-  it('passes one normalized MediaRequestOrigin per check, request, and display call', async () => {
+  it('passes normalized MediaRequestOrigin including isMainFrame across check, request, and display handlers', async () => {
     const ours = fakeContents(1);
     const { session, handlers } = fakeSession();
     const seen: MediaRequestOrigin[] = [];
@@ -291,31 +302,53 @@ describe('allowMedia permission check and request policy', () => {
       mediaType: 'audio',
       requestingUrl: 'http://localhost:5173/call',
       securityOrigin: 'http://localhost:5173',
+      isMainFrame: false,
     } as never)).toBe(false);
-    expect(allows).toHaveBeenCalledTimes(1);
     expect(seen[0]).toEqual({
       url: 'http://localhost:5173/call',
       origins: ['http://localhost:5173', 'https://evil.example'],
+      isMainFrame: false,
     });
 
     expect(await askPermission(handlers, ours, 'media', {
       mediaTypes: ['audio'],
       requestingUrl: 'http://localhost:5173/call',
       securityOrigin: 'http://localhost:5173',
+      isMainFrame: true,
     })).toBe(true);
-    expect(allows).toHaveBeenCalledTimes(2);
     expect(seen[1]).toEqual({
       url: 'http://localhost:5173/call',
       origins: ['http://localhost:5173'],
+      isMainFrame: true,
     });
 
-    const spoofFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'https://evil.example' });
-    expect((await askDisplay(handlers, { frame: spoofFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
-    expect(allows).toHaveBeenCalledTimes(3);
-    expect(seen[2]).toEqual({
+    const parentFrame = fakeFrame(ours);
+    const subFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'https://evil.example', parent: parentFrame });
+    expect((await askDisplay(handlers, { frame: subFrame, securityOrigin: 'http://localhost:5173' })).calls).toEqual([{}]);
+    expect(seen.at(-1)).toEqual({
       url: 'http://localhost:5173/call',
       origins: ['http://localhost:5173', 'https://evil.example'],
+      isMainFrame: false,
     });
+  });
+
+  it('denies cleanly without throwing when allows or policy resolver throws across all three handlers', async () => {
+    const ours = fakeContents(1);
+    const ourFrame = fakeFrame(ours);
+    const { session, handlers } = fakeSession();
+    electron.sources = [SCREEN_1];
+
+    allowMedia(session, () => { throw new Error('allows boom'); });
+    expect(handlers.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+    expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
+    expect((await askDisplay(handlers, { frame: ourFrame })).calls).toEqual([{}]);
+
+    const { session: s2, handlers: h2 } = fakeSession();
+    installMediaPermissions(s2, () => true, () => { throw new Error('resolver boom'); });
+    expect(h2.check!(ours, 'media', 'file://', { mediaType: 'audio' } as never)).toBe(false);
+    expect(await askPermission(h2, ours, 'media', { mediaTypes: ['audio'] })).toBe(false);
+    expect((await askDisplay(h2, { frame: ourFrame })).calls).toEqual([{}]);
   });
 
   it('requires every requested mediaType and display-capture consent to pass and denies on refusal, rejection, or sync throw', async () => {
@@ -348,6 +381,92 @@ describe('allowMedia permission check and request policy', () => {
     expect(await askPermission(handlers, ours, 'display-capture', { isMainFrame: true })).toBe(false);
   });
 
+  it('denies in-flight consent and picker grants when allows is revoked mid-request or frame navigates', async () => {
+    const ours = fakeContents(1);
+    const ourFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' });
+    electron.sources = [SCREEN_1];
+
+    // 1. Revoke `allows` after mic resolves, before camera consent starts -> camera is never prompted, denied
+    let authorized = true;
+    const camSpy = vi.fn(async () => true);
+    let resolveMic!: (v: boolean) => void;
+    const { session: s1, handlers: h1 } = fakeSession();
+    allowMedia(s1, (c) => c === ours && authorized, {
+      consent: {
+        microphone: () => new Promise<boolean>((r) => { resolveMic = r; }),
+        camera: camSpy,
+      },
+    });
+    const pendingBoth = askPermission(h1, ours, 'media', { mediaTypes: ['audio', 'video'] });
+    authorized = false;
+    resolveMic(true);
+    expect(await pendingBoth).toBe(false);
+    expect(camSpy).not.toHaveBeenCalled();
+
+    // 2a. Revoke `allows` before queued display-capture consent even runs -> screen consent not invoked, denied
+    authorized = true;
+    const queuedScreenSpy = vi.fn(async () => true);
+    const { session: sQueued, handlers: hQueued } = fakeSession();
+    allowMedia(sQueued, (c) => c === ours && authorized, { consent: { screen: queuedScreenSpy } });
+    const pendingQueuedScreen = askPermission(hQueued, ours, 'display-capture', { isMainFrame: true });
+    authorized = false;
+    expect(await pendingQueuedScreen).toBe(false);
+    expect(queuedScreenSpy).not.toHaveBeenCalled();
+
+    // 2b. Revoke `allows` while camera consent and display-capture consent are awaiting resolution -> denied
+    authorized = true;
+    let resolveCam!: (v: boolean) => void;
+    let resolveScreenPerm!: (v: boolean) => void;
+    const { session: s2, handlers: h2 } = fakeSession();
+    allowMedia(s2, (c) => c === ours && authorized, {
+      consent: {
+        camera: () => new Promise<boolean>((r) => { resolveCam = r; }),
+        screen: () => new Promise<boolean>((r) => { resolveScreenPerm = r; }),
+      },
+    });
+    const pendingCam = askPermission(h2, ours, 'media', { mediaTypes: ['video'] });
+    const pendingDisplayPerm = askPermission(h2, ours, 'display-capture', { isMainFrame: true });
+    await flushMicrotasks();
+    authorized = false;
+    resolveCam(true);
+    resolveScreenPerm(true);
+    expect(await pendingCam).toBe(false);
+    expect(await pendingDisplayPerm).toBe(false);
+
+    // 3. Revoke `allows` while display picker is open -> selecting a source still returns `{}`
+    authorized = true;
+    let resolvePicker!: (s: DesktopCapturerSource | null) => void;
+    const { session: s3, handlers: h3 } = fakeSession();
+    allowMedia(s3, (c, req) => c === ours && authorized && req.url === 'http://localhost:5173/call', {
+      consent: { screen: async () => true },
+      pickSource: () => new Promise<DesktopCapturerSource | null>((r) => { resolvePicker = r; }),
+    });
+    const pickerCalls: (Streams | null)[] = [];
+    h3.display!(
+      { frame: ourFrame, securityOrigin: 'http://localhost:5173', videoRequested: true, audioRequested: false, userGesture: true } as DisplayMediaRequestHandlerHandlerRequest,
+      (s) => pickerCalls.push(s),
+    );
+    await flushMicrotasks();
+    authorized = false;
+    resolvePicker(SCREEN_1);
+    await flushMicrotasks();
+    expect(pickerCalls).toEqual([{}]);
+
+    // 4. Frame navigates to a foreign URL while display picker is open -> selecting a source returns `{}`
+    authorized = true;
+    const navFrame = fakeFrame(ours, { url: 'http://localhost:5173/call', origin: 'http://localhost:5173' });
+    const navCalls: (Streams | null)[] = [];
+    h3.display!(
+      { frame: navFrame, securityOrigin: 'http://localhost:5173', videoRequested: true, audioRequested: false, userGesture: true } as DisplayMediaRequestHandlerHandlerRequest,
+      (s) => navCalls.push(s),
+    );
+    await flushMicrotasks();
+    navFrame.url = 'https://evil.example/hijack';
+    resolvePicker(SCREEN_1);
+    await flushMicrotasks();
+    expect(navCalls).toEqual([{}]);
+  });
+
   it('revokes display-capture and denies in-flight consent and picker grants when switching from allowMedia to allowMicrophone', async () => {
     const ours = fakeContents(1);
     const ourFrame = fakeFrame(ours);
@@ -370,7 +489,6 @@ describe('allowMedia permission check and request policy', () => {
     const pendingCam = askPermission(handlers, ours, 'media', { mediaTypes: ['video'] });
     const pendingDisplayPerm = askPermission(handlers, ours, 'display-capture', { isMainFrame: true });
 
-    // Start a display-media request and let it reach `pickSource` before downgrading
     const displayCalls: (Streams | null)[] = [];
     const req = {
       frame: ourFrame,
@@ -380,7 +498,6 @@ describe('allowMedia permission check and request policy', () => {
       userGesture: true,
     } as DisplayMediaRequestHandlerHandlerRequest;
 
-    // Separate session for in-flight picker downgrade test
     const { session: pickerSession, handlers: pickerHandlers } = fakeSession();
     allowMedia(pickerSession, (c) => c === ours, {
       consent: { screen: async () => true },

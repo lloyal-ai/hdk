@@ -157,10 +157,11 @@ export function prepareMicrophone(ev: unknown, contents: () => WebContents | nul
   void microphoneConsent(contents()).catch(() => undefined);
 }
 
-/** Normalized requesting URL and origin signals carried into media authorization across all three Electron handlers. */
+/** Normalized requesting URL, origin signals, and main-frame indicator across all three Electron handlers. */
 export interface MediaRequestOrigin {
   readonly url?: string;
   readonly origins: readonly string[];
+  readonly isMainFrame?: boolean;
 }
 
 export interface MediaConsent {
@@ -199,14 +200,18 @@ export async function pickDisplaySource(
   return response >= 0 && response < sources.length ? sources[response]! : null;
 }
 
-function normalizeRequestOrigin(url: string | undefined, ...rawOrigins: (string | undefined)[]): MediaRequestOrigin {
+function normalizeRequestOrigin(
+  url: string | undefined,
+  isMainFrame: boolean | undefined,
+  ...rawOrigins: (string | undefined)[]
+): MediaRequestOrigin {
   const cleanUrl = url?.trim() || undefined;
   const origins: string[] = [];
   for (const raw of rawOrigins) {
     const trimmed = raw?.trim();
     if (trimmed && !origins.includes(trimmed)) origins.push(trimmed);
   }
-  return { url: cleanUrl, origins };
+  return isMainFrame === undefined ? { url: cleanUrl, origins } : { url: cleanUrl, origins, isMainFrame };
 }
 
 function isFrameGone(request: DisplayMediaRequestHandlerHandlerRequest, contents: WebContents | null): boolean {
@@ -236,82 +241,140 @@ function resolveLiveFrame(
   return { frame, contents };
 }
 
-interface PermissionPolicy {
-  readonly video: boolean | ((contents: WebContents | null) => boolean);
-  readonly display: boolean | ((contents: WebContents | null) => boolean);
+function readLiveFrameOrigin(
+  request: DisplayMediaRequestHandlerHandlerRequest,
+  frame: WebFrameMain,
+): MediaRequestOrigin | null {
+  try {
+    const url = frame.url || undefined;
+    const frameOrigin = frame.origin || undefined;
+    const isMainFrame = 'parent' in frame ? frame.parent === null : undefined;
+    return normalizeRequestOrigin(url, isMainFrame, request.securityOrigin, frameOrigin);
+  } catch {
+    return null;
+  }
+}
+
+/** Per-contents media capability and hook entry resolved at each grant boundary. */
+export interface MediaPolicyEntry {
+  readonly video: boolean;
+  readonly display: boolean;
   readonly consent?: MediaConsent;
   readonly pickSource?: DisplaySourcePicker;
 }
+
+export type PermissionPolicySource =
+  | MediaPolicyEntry
+  | ((contents: WebContents | null) => MediaPolicyEntry | undefined);
 
 /** Single session permission-wiring primitive composed by `allowMedia`, `allowMicrophone`, and `createWindow`. */
 export function installMediaPermissions(
   ses: Session,
   allows: (contents: WebContents | null, request: MediaRequestOrigin) => boolean,
-  policy: PermissionPolicy,
+  policySource: PermissionPolicySource,
 ): void {
   const generation = (generations.get(ses) ?? 0) + 1;
   generations.set(ses, generation);
   const isCurrent = (): boolean => generations.get(ses) === generation;
 
-  const mic = policy.consent?.microphone ?? microphoneConsent;
-  const cam = policy.consent?.camera ?? cameraConsent;
-  const customScreen = policy.consent?.screen;
-  const screen = customScreen ?? screenConsent;
-  const customPicker = policy.pickSource;
-  const pickSource = customPicker ?? pickDisplaySource;
+  const resolvePolicy = (contents: WebContents | null): MediaPolicyEntry | undefined => {
+    try {
+      return typeof policySource === 'function' ? policySource(contents) : policySource;
+    } catch {
+      return undefined;
+    }
+  };
 
-  const allowsVideo = (contents: WebContents | null): boolean =>
-    typeof policy.video === 'function' ? policy.video(contents) : policy.video;
-  const allowsDisplay = (contents: WebContents | null): boolean =>
-    typeof policy.display === 'function' ? policy.display(contents) : policy.display;
+  const safeAllows = (contents: WebContents | null, req: MediaRequestOrigin): boolean => {
+    try {
+      return Boolean(allows(contents, req));
+    } catch {
+      return false;
+    }
+  };
 
-  const isAuthorized = (contents: WebContents | null, url: string | undefined, ...origins: (string | undefined)[]): boolean =>
-    allows(contents, normalizeRequestOrigin(url, ...origins));
+  const authorize = (contents: WebContents | null, req: MediaRequestOrigin): MediaPolicyEntry | undefined => {
+    if (!isCurrent()) return undefined;
+    const entry = resolvePolicy(contents);
+    if (!entry || !safeAllows(contents, req)) return undefined;
+    return entry;
+  };
 
   ses.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
-    if (!isCurrent()) return false;
-    if (!isAuthorized(contents, details?.requestingUrl, details?.securityOrigin, requestingOrigin)) return false;
+    const req = normalizeRequestOrigin(
+      details?.requestingUrl,
+      typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
+      details?.securityOrigin,
+      requestingOrigin,
+    );
+    const entry = authorize(contents, req);
+    if (!entry) return false;
     if (permission === 'media') {
-      return details?.mediaType === 'audio' || (allowsVideo(contents) && details?.mediaType === 'video');
+      return details?.mediaType === 'audio' || (entry.video && details?.mediaType === 'video');
     }
-    if (allowsDisplay(contents) && (permission as string) === 'display-capture') return true;
+    if (entry.display && (permission as string) === 'display-capture') return true;
     return false;
   });
 
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
-    if (!isCurrent()) { callback(false); return; }
-    const url = details && 'requestingUrl' in details ? details.requestingUrl : undefined;
-    const origin = details && 'securityOrigin' in details ? details.securityOrigin : undefined;
-    if (!isAuthorized(contents, url, origin)) { callback(false); return; }
+    const req = normalizeRequestOrigin(
+      details && 'requestingUrl' in details ? details.requestingUrl : undefined,
+      details && 'isMainFrame' in details && typeof details.isMainFrame === 'boolean' ? details.isMainFrame : undefined,
+      details && 'securityOrigin' in details ? details.securityOrigin : undefined,
+    );
+    const initial = authorize(contents, req);
+    if (!initial) { callback(false); return; }
 
     if (permission === 'media') {
       const types = new Set(details && 'mediaTypes' in details ? (details.mediaTypes ?? []) : []);
       if (types.size === 0) { callback(false); return; }
       for (const t of types) {
-        if (t !== 'audio' && !(allowsVideo(contents) && t === 'video')) { callback(false); return; }
+        if (t !== 'audio' && !(initial.video && t === 'video')) { callback(false); return; }
       }
+      const canGrantMedia = (): MediaPolicyEntry | undefined => {
+        const entry = authorize(contents, req);
+        if (!entry) return undefined;
+        if (types.has('video') && !entry.video) return undefined;
+        return entry;
+      };
       (async () => {
-        if (types.has('audio') && !(await mic(contents))) return false;
-        if (!isCurrent()) return false;
-        if (types.has('video') && !(await cam(contents))) return false;
-        return isCurrent();
-      })().then(callback, () => callback(false));
+        const forMic = canGrantMedia();
+        if (!forMic) return false;
+        if (types.has('audio') && !(await (forMic.consent?.microphone ?? microphoneConsent)(contents))) return false;
+        const forCam = canGrantMedia();
+        if (!forCam) return false;
+        if (types.has('video') && !(await (forCam.consent?.camera ?? cameraConsent)(contents))) return false;
+        return true;
+      })().then(
+        (granted) => callback(granted && canGrantMedia() !== undefined),
+        () => callback(false),
+      );
       return;
     }
 
-    if (allowsDisplay(contents) && permission === 'display-capture') {
+    if (initial.display && permission === 'display-capture') {
+      const canGrantDisplay = (): MediaPolicyEntry | undefined => {
+        const entry = authorize(contents, req);
+        return entry?.display ? entry : undefined;
+      };
       Promise.resolve()
-        .then(() => screen(contents))
-        .then((granted) => callback(isCurrent() && granted), () => callback(false));
+        .then(() => {
+          const entry = canGrantDisplay();
+          if (!entry) return false;
+          return (entry.consent?.screen ?? screenConsent)(contents);
+        })
+        .then(
+          (granted) => callback(granted && canGrantDisplay() !== undefined),
+          () => callback(false),
+        );
       return;
     }
 
     callback(false);
   });
 
-  // Always replace any prior display-media handler on the session; switching from `allowMedia`
-  // back to audio-only revokes display capture and keeps `useSystemPicker: false` so every
-  // platform enforces authorization, `userGesture`, `audioRequested` refusal, and screen consent.
+  // Always replace any prior display-media handler on the session; keeping `useSystemPicker: false`
+  // ensures authorization, `userGesture`, `audioRequested` refusal, and screen consent run on every path.
   if (typeof ses.setDisplayMediaRequestHandler !== 'function') return;
   ses.setDisplayMediaRequestHandler(
     (request, callback) => {
@@ -319,66 +382,66 @@ export function installMediaPermissions(
       if (!live) return;
       const { frame, contents } = live;
 
+      const canGrantDisplay = (): MediaPolicyEntry | undefined => {
+        if (!isCurrent() || isFrameGone(request, contents)) return undefined;
+        try {
+          if (!request.userGesture || !request.videoRequested || request.audioRequested) return undefined;
+        } catch {
+          return undefined;
+        }
+        const reqOrigin = readLiveFrameOrigin(request, frame);
+        if (!reqOrigin) return undefined;
+        const entry = authorize(contents, reqOrigin);
+        return entry?.display ? entry : undefined;
+      };
+
       let settled = false;
       // Empty `Streams` denies display capture without relying on nullable callback overloads.
       const respond = (streams: Streams): void => {
         if (settled || isFrameGone(request, contents)) return;
         settled = true;
-        const finalStreams = isCurrent() ? streams : {};
+        const grantingVideo = streams.video !== undefined;
+        const finalStreams = grantingVideo && canGrantDisplay() !== undefined ? streams : {};
         try { callback(finalStreams); } catch { /* frame navigated or destroyed between check and callback */ }
       };
 
-      if (!allowsDisplay(contents) || !isCurrent()) {
+      const initial = canGrantDisplay();
+      if (!initial) {
         respond({});
         return;
       }
 
-      let frameUrl: string | undefined;
-      let frameOrigin: string | undefined;
-      try {
-        frameUrl = frame.url || undefined;
-        frameOrigin = frame.origin || undefined;
-      } catch {
-        return;
-      }
-      if (
-        !isAuthorized(contents, frameUrl, request.securityOrigin, frameOrigin) ||
-        !request.userGesture ||
-        !request.videoRequested ||
-        request.audioRequested
-      ) {
-        respond({});
-        return;
-      }
-
+      const customScreen = initial.consent?.screen;
+      const customPicker = initial.pickSource;
+      const pickSource = customPicker ?? pickDisplaySource;
       // Built-in dialog fallback lists displays (`['screen']`) so dozens of background windows never
       // overflow a native alert; a caller-supplied `pickSource` receives screens and windows alike.
       const types: ('screen' | 'window')[] = customPicker ? ['screen', 'window'] : ['screen'];
+
       (async () => {
-        let sources: DesktopCapturerSource[];
+        // Ordering invariant:
+        // - Caller-supplied `consent.screen` vetoes run BEFORE `getSources` (avoiding capture work / Wayland picker).
+        // - Built-in macOS `screenConsent` runs AFTER `getSources` so fresh installs register in Screen Recording.
         if (customScreen) {
-          // Run caller-supplied screen vetoes before `getSources` to avoid unnecessary capture
-          // thumbnail work or Wayland/PipeWire picker UI when the policy denies screen sharing.
           if (!(await customScreen(contents))) { respond({}); return; }
-          if (!isCurrent()) { respond({}); return; }
-          if (isFrameGone(request, contents)) return;
-          sources = await desktopCapturer.getSources({ types });
-        } else {
-          // For built-in macOS TCC, call `getSources` before `screenConsent` so a fresh install
-          // registers the app in System Settings → Screen Recording before a refusal dialog points there.
-          try {
-            sources = await desktopCapturer.getSources({ types });
-          } catch {
-            if (isCurrent() && !isFrameGone(request, contents)) await screenConsent(contents).catch(() => false);
-            respond({});
-            return;
-          }
-          if (!isCurrent()) { respond({}); return; }
-          if (isFrameGone(request, contents)) return;
-          if (!(await screenConsent(contents))) { respond({}); return; }
+          if (!canGrantDisplay()) { respond({}); return; }
         }
-        if (!isCurrent()) { respond({}); return; }
-        if (isFrameGone(request, contents)) return;
+
+        let sources: DesktopCapturerSource[];
+        try {
+          sources = await desktopCapturer.getSources({ types });
+        } catch {
+          if (!customScreen && canGrantDisplay()) await screenConsent(contents).catch(() => false);
+          respond({});
+          return;
+        }
+        if (!canGrantDisplay()) { respond({}); return; }
+
+        if (!customScreen) {
+          if (!(await screenConsent(contents))) { respond({}); return; }
+          if (!canGrantDisplay()) { respond({}); return; }
+        }
+
         if (sources.length === 0) { respond({}); return; }
         const chosen = await pickSource(sources, contents);
         respond(chosen ? { video: chosen } : {});

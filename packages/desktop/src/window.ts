@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, shell } from 'electron';
 import type { BrowserWindowConstructorOptions, Session, WebContents } from 'electron';
 import { installMediaPermissions } from './media';
-import type { AllowMediaOpts, MediaRequestOrigin } from './media';
+import type { AllowMediaOpts, DisplaySourcePicker, MediaConsent, MediaRequestOrigin } from './media';
 
 /** The single allowed page target for an app-owned window: either a dev-server origin or an exact packaged file URL. */
 export type AllowedTarget =
@@ -22,9 +22,12 @@ export type AllowedTarget =
 interface OwnedWindow {
   readonly target: AllowedTarget;
   readonly media: boolean;
+  readonly consent?: MediaConsent;
+  readonly pickSource?: DisplaySourcePicker;
 }
 
-/** The windows this host opened (with each window's allowed page target and media opt-in), and the sessions already guarded. */
+/** The windows this host opened (with each window's allowed page target and per-window media hooks),
+ *  and the sessions whose single shared dispatcher has already been installed. */
 const own = new WeakMap<WebContents, OwnedWindow>();
 const guarded = new WeakSet<Session>();
 
@@ -94,7 +97,8 @@ function matchesTargetUrl(target: AllowedTarget, url: string): boolean {
 }
 
 /** Verify that both the window's top-level document and the requesting frame stay on the window's
- *  configured dev origin or exact packaged file. */
+ *  configured dev origin or exact packaged file. Missing frame metadata or bare `file://` / opaque
+ *  `'null'` origins are accepted only when Electron confirms the request is from the main frame. */
 export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, contents: WebContents | null): boolean {
   if (target.kind === 'none') return false;
 
@@ -107,23 +111,26 @@ export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, 
     for (const origin of req.origins) {
       if (originOf(origin) !== target.origin) return false;
     }
-    return true;
+    return Boolean(req.url) || req.origins.length > 0 || req.isMainFrame === true;
   }
 
   let opaqueOrigin = false;
+  let hasExactFileOrigin = false;
   for (const origin of req.origins) {
     if (origin === 'null') {
       opaqueOrigin = true;
       continue;
     }
-    if (origin !== 'file://' && origin !== 'file:///' && !matchesTargetUrl(target, origin)) {
-      return false;
-    }
+    if (origin === 'file://' || origin === 'file:///') continue;
+    if (!matchesTargetUrl(target, origin)) return false;
+    hasExactFileOrigin = true;
   }
-  // An opaque `'null'` origin (for example a sandboxed subframe) must carry an explicit matching
-  // file URL rather than inheriting the top-level window URL.
-  if (opaqueOrigin && !req.url) return false;
-  return true;
+  // When Electron confirms the main frame, the verified top-level `contents.getURL()` is
+  // authoritative even when a packaged `file://` page reports an opaque `'null'` or bare `'file://'` origin.
+  if (req.isMainFrame === true) return true;
+  // Subframes (or unknown `isMainFrame`) must identify the exact packaged file without an opaque origin.
+  if (opaqueOrigin) return false;
+  return Boolean(req.url) || hasExactFileOrigin;
 }
 
 export interface CreateWindowOpts {
@@ -150,25 +157,33 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
   win.once('ready-to-show', () => win.show());
   const dev = process.env.ELECTRON_RENDERER_URL;
   const target = allowedTargetFor(dev ? { url: dev } : { file: opts.page });
-  // Media permissions reach this window only when both its top-level document and requesting frame
-  // stay on its configured dev origin or exact packaged file; default is audio-only per window unless opted in.
-  own.set(win.webContents, { target, media: Boolean(opts.media) });
-  const ses = win.webContents.session;
   const mediaOpts = typeof opts.media === 'object' ? opts.media : undefined;
-  if (!guarded.has(ses) || mediaOpts !== undefined) {
+  // Media permissions and hooks are stored per window; the session dispatcher is installed once
+  // so opening sibling windows never overwrites hooks or cancels sibling in-flight grants.
+  own.set(win.webContents, {
+    target,
+    media: Boolean(opts.media),
+    consent: mediaOpts?.consent,
+    pickSource: mediaOpts?.pickSource,
+  });
+  const ses = win.webContents.session;
+  if (!guarded.has(ses)) {
     guarded.add(ses);
-    const hasMedia = (contents: WebContents | null): boolean => Boolean(contents && own.get(contents)?.media);
     installMediaPermissions(
       ses,
       (contents, request) => {
         const owned = contents ? own.get(contents) : undefined;
         return owned !== undefined && isAllowedTarget(owned.target, request, contents);
       },
-      {
-        video: hasMedia,
-        display: hasMedia,
-        consent: mediaOpts?.consent,
-        pickSource: mediaOpts?.pickSource,
+      (contents) => {
+        const owned = contents ? own.get(contents) : undefined;
+        if (!owned) return undefined;
+        return {
+          video: owned.media,
+          display: owned.media,
+          consent: owned.consent,
+          pickSource: owned.pickSource,
+        };
       },
     );
   }
