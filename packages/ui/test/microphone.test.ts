@@ -84,6 +84,19 @@ describe('a microphone feeding a processor', () => {
     }
   });
 
+  it('rejects a processor failure while context.resume() is still pending', async () => {
+    const page = fakeMicrophone(undefined, { stalls: 'resume' });
+    const s = scope();
+    const task = s.run(() => openMicrophone({
+      workletUrl: '/assets/pcm-worklet.js', sampleRate: 16_000, processor: 'a-processor', onLost: () => {},
+    }));
+    await tick();
+    page.nodes[0]!.fails();
+    await expect(task).rejects.toThrow('The microphone processor stopped unexpectedly.');
+    expect(page.track.stopped).toBe(1);
+    expect(page.contexts[0]!.closed).toBe(1);
+  });
+
   it('rejects a device that ends during a stalled opening without calling onLost', async () => {
     const page = fakeMicrophone(undefined, { stalls: 'addModule' });
     const lost: string[] = [];

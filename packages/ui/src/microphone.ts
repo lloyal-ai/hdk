@@ -53,6 +53,13 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     let live = true;
     let opened = false;
     let lost: Error | undefined;
+    let grantedStream: MediaStream | undefined;
+    let tracksStopped = false;
+    const stopTracks = (): void => {
+      if (tracksStopped || !grantedStream) return;
+      tracksStopped = true;
+      grantedStream.getTracks().forEach((track) => track.stop());
+    };
     yield* ensure(() => { live = false; });
     // Registered first so LIFO cleanup runs it last: onLost observes released resources.
     yield* ensure(() => {
@@ -60,6 +67,7 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
         try { opts.onLost(lost); } catch { /* loss already ended the scope */ }
       }
     });
+    yield* ensure(stopTracks);
 
     const pending = navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
@@ -70,18 +78,12 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     );
     pending.catch(() => {});
     const granted = pending.then((stream) => {
-      if (!live) stream.getTracks().forEach((track) => track.stop());
+      grantedStream = stream;
+      if (!live) stopTracks();
       return stream;
     });
     granted.catch(() => {});
     const stream = yield* until(granted);
-    let tracksStopped = false;
-    const stopTracks = (): void => {
-      if (tracksStopped) return;
-      tracksStopped = true;
-      stream.getTracks().forEach((track) => track.stop());
-    };
-    yield* ensure(stopTracks);
 
     const failures = createQueue<Error, never>();
     const tracks = stream.getTracks();
@@ -105,7 +107,9 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     yield* until(context.audioWorklet.addModule(opts.workletUrl));
 
     const node = new AudioWorkletNode(context, opts.processor, { channelCount: 1, channelCountMode: 'explicit', processorOptions });
+    node.onprocessorerror = () => failures.add(new Error('The microphone processor stopped unexpectedly.'));
     yield* ensure(() => {
+      node.onprocessorerror = null;
       node.disconnect();
       node.port.onmessage = null;
       node.port.close();
@@ -121,9 +125,6 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     node.connect(muted);
     muted.connect(context.destination);
     yield* until(context.resume());
-
-    node.onprocessorerror = () => failures.add(new Error('The microphone processor stopped unexpectedly.'));
-    yield* ensure(() => { node.onprocessorerror = null; });
 
     opened = true;
     yield* provide({
