@@ -26,8 +26,9 @@ import { randomUUID } from 'node:crypto';
 import { createChannel, createQueue, each, race, scoped, spawn, suspend, withResolvers } from 'effection';
 import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
-import type { EngineChannel, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
-import { asAttachment, uniqueAttachments } from '@lloyal-labs/media';
+import type { EngineChannel, LiveFrames, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
+import { Attachments } from '@lloyal-labs/lloyal-agents';
+import { asAttachment, checkVideoFrames, frameRootRefusal, uniqueAttachments } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
@@ -58,7 +59,7 @@ export interface StreamSpeech {
  *  track as it was said and once it was; what a participant the harness speaks as said, and when it was hushed; how
  *  far the view has sounded each of the app's tracks; and what the view reported about its own side. Each is what one
  *  end sent the other, so the record and the stream say one thing. */
-export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed | LiveViewReport;
+export type LiveFact = Extract<LiveStreamEvent, { type: 'track' | 'end' | 'hearing' | 'heard' | 'spoken' | 'hushed' }> | LivePlayed | LiveViewReport | LiveFrames;
 
 /** What a participant the harness speaks as said. */
 type Spoken = Extract<LiveFact, { type: 'spoken' }>;
@@ -100,15 +101,22 @@ export interface StreamServing {
   join: ((stream: LiveStream) => Operation<void>) | undefined;
 }
 
-/** One of the view's tracks: how many of its samples have arrived, and its sound, which its listeners hear. */
-interface ViewTrack {
-  samples: number;
-  readonly sound: Channel<Float32Array, void>;
-  /** Each listener hearing it, for as long as it does. */
-  readonly listening: readonly Task<void>[];
-  /** The view has ended it: nothing more of it is taken, and its end is said once. */
-  ended: boolean;
-}
+/** One of the view's tracks: sound tracks carry their sound and listeners, video tracks only their end. */
+type ViewTrack =
+  | {
+      kind: 'audio';
+      samples: number;
+      readonly sound: Channel<Float32Array, void>;
+      /** Each listener hearing it, for as long as it does. */
+      readonly listening: readonly Task<void>[];
+      /** The view has ended it: nothing more of it is taken, and its end is said once. */
+      ended: boolean;
+    }
+  | {
+      kind: 'video';
+      /** The view has ended it: nothing more of it is taken, and its end is said once. */
+      ended: boolean;
+    };
 
 type Speak = Extract<LiveStreamCommand, { type: 'speak' }>;
 
@@ -250,7 +258,8 @@ export function* serveStream(
   const unended = new Map<string, Utterance>();
   /** Every track on the stream, and the sound of those the view has announced. */
   const tracks = new Map<string, LiveTrack & { readonly startedAt: number }>();
-  const sounds = new Map<string, ViewTrack>();
+  /** Every view track on the stream, sound or video, by name. */
+  const viewTracks = new Map<string, ViewTrack>();
   /** Every rate something here hears at. */
   const rates = [...new Set(listeners.map((listener) => listener.sampleRate))];
   /** The stream's record, for the harness that holds it. With nobody reading, nothing is kept. */
@@ -275,7 +284,7 @@ export function* serveStream(
 
   /** Whose a track's name is: the view's, for a track it sends; the app's, for a name it speaks as; or nobody's. */
   const ownerOf = (name: string): 'view' | 'app' | undefined =>
-    sounds.has(name) ? 'view' : claimed.has(name) ? 'app' : undefined;
+    viewTracks.has(name) ? 'view' : claimed.has(name) ? 'app' : undefined;
 
   /** Whether a track is one the app speaks on, and is on the stream: the app has said something on it. */
   const appSpokeOn = (name: string): boolean => ownerOf(name) === 'app' && tracks.has(name);
@@ -334,10 +343,22 @@ export function* serveStream(
     *cancel({ requestId }) {
       unended.get(requestId)?.cancel('view');
     },
-    *track({ track, participant, sampleRate }) {
+    *track({ track, participant, sampleRate, kind, source }) {
       const owner = ownerOf(track);
       if (owner === 'view') return;
       if (owner === 'app') throw new Error(appsOwn(track));
+      const joined: LiveTrack = {
+        type: 'track', track, participant, sampleRate,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(source !== undefined ? { source } : {}),
+      };
+      if (kind === 'video') {
+        viewTracks.set(track, { kind: 'video', ended: false });
+        announced(joined);
+        // On the record and not said back: the view sent it.
+        yield* record.send(joined);
+        return;
+      }
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
       if (listeners.length > 0 && hearing.length === 0) throw new Error(`This app hears at ${rates.join(' or ')} samples a second.`);
       const sound = createChannel<Float32Array, void>();
@@ -347,9 +368,8 @@ export function* serveStream(
         const heard = yield* sound;
         listening.push(yield* spawn(() => listener.listen(track, heard, report)));
       }
-      const joined: LiveTrack = { type: 'track', track, participant, sampleRate };
       announced(joined);
-      sounds.set(track, { samples: 0, sound, listening, ended: false });
+      viewTracks.set(track, { kind: 'audio', samples: 0, sound, listening, ended: false });
       // On the record and not said back: the view sent it.
       yield* record.send(joined);
     },
@@ -358,22 +378,51 @@ export function* serveStream(
       if (appSpokeOn(played.track)) yield* record.send(played);
     },
     *end({ track }) {
-      const heard = sounds.get(track);
-      if (!heard || heard.ended) return;
-      heard.ended = true;
-      yield* heard.sound.close();
+      const own = viewTracks.get(track);
+      if (!own || own.ended) return;
+      own.ended = true;
+      if (own.kind === 'video') {
+        yield* report({ type: 'end', track });
+        return;
+      }
+      yield* own.sound.close();
       // Its end is said once every listener has finished with what it heard, without holding up what the view
       // sends meanwhile.
       yield* spawn(function* () {
-        for (const listener of heard.listening) yield* listener;
+        for (const listener of own.listening) yield* listener;
         const end: LiveTrackEnd = { type: 'end', track };
         yield* report(end);
       });
     },
+    *frames({ track, roots, times, detail, changedPixels }) {
+      const own = viewTracks.get(track);
+      if (!own || own.kind !== 'video' || own.ended) return;
+      const refused = (reason: string): void => {
+        trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'refused', reason });
+      };
+      const res = yield* admitted([...roots, detail]);
+      if ('refused' in res) { refused(res.refused); return; }
+      const store = yield* Attachments.expect();
+      const group = res.roots.slice(0, -1);
+      const detailRoot = res.roots.at(-1)!;
+      const detailRefusal = frameRootRefusal(store, detailRoot);
+      if (detailRefusal) { refused(detailRefusal); return; }
+      const checked = checkVideoFrames(store, group.map((root, i) => ({ root, tMs: times[i]! })));
+      if ('refused' in checked) { refused(checked.refused); return; }
+      const frames: LiveFrames = {
+        type: 'frames', track,
+        roots: group,
+        times,
+        detail: detailRoot,
+        ...(changedPixels !== undefined ? { changedPixels } : {}),
+      };
+      trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'recorded' });
+      yield* record.send(frames);
+    },
     *write({ track, text, attachments = [] }) {
-      const own = sounds.get(track);
+      const own = viewTracks.get(track);
       // Typed on a track the view sends and has not ended, or it is nobody's word here.
-      if (!own || own.ended) return;
+      if (!own || own.kind !== 'audio' || own.ended) return;
       const held: Attachment[] = [];
       const refused: Attachment[] = [];
       // Each root is admitted alone, so one the host cannot read is refused without the others; duplicates join once.
@@ -390,8 +439,8 @@ export function* serveStream(
       yield* report(heard);
     },
     *audio({ track, startSample, pcm }) {
-      const heard = sounds.get(track);
-      if (!heard || heard.ended) return;
+      const heard = viewTracks.get(track);
+      if (!heard || heard.kind !== 'audio' || heard.ended) return;
       // A listener counts a track's samples as it takes them, so its positions are the view's only while the
       // track's sound is sent on in order with none missing.
       if (startSample !== heard.samples) throw new Error(`Sound on the track "${track}" arrived out of place: sample ${startSample}, where ${heard.samples} was next.`);

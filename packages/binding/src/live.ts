@@ -1,4 +1,4 @@
-import { asAttachment } from '@lloyal-labs/media';
+import { asAttachment, timelineRefusal } from '@lloyal-labs/media';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
 import type { BiasMechanism } from './voice';
@@ -79,6 +79,8 @@ export type LiveCapabilities =
       /** Present when the harness can hear a view's track and say what is being said on it. `sampleRate` is the
        *  rate it hears at, which a view's track is sent at; `bias` is how the reader's dictionary reaches it. */
       transcription?: { model: string; sampleRate: number; bias: BiasMechanism };
+      /** Present when the harness can see a view's video tracks. */
+      vision?: true;
     };
 
 /** One track kept when a retained stream closed, as it passed: a view's track as the engine received it, a voice's
@@ -106,6 +108,11 @@ export interface LiveTrack {
   track: string;
   participant: string;
   sampleRate: number;
+  /** What the track carries. Omitted means sound, as it always has. A video track counts its positions in
+   *  milliseconds, at a rate of 1000. */
+  kind?: 'audio' | 'video';
+  /** Where a video track's frames come from. Present only on a video track. */
+  source?: 'screen' | 'camera';
 }
 
 /** Samples of a track, by whichever end it belongs to: where they sit on it, as a count of samples. */
@@ -141,6 +148,18 @@ export interface LiveWrite {
   attachments?: readonly Attachment[];
 }
 
+/** A group of stored video frames on a video track: the frame roots of the group, their times on the track's
+ *  clock in milliseconds, the latest frame as the detail root, and how many pixels changed when the group was
+ *  sent, for telemetry only. */
+export interface LiveFrames {
+  type: 'frames';
+  track: string;
+  roots: readonly Attachment[];
+  times: readonly number[];
+  detail: Attachment;
+  changedPixels?: number;
+}
+
 /** Commands a view sends on a stream's own channel; view reports are `LiveViewReport`, validated separately. */
 export type LiveStreamCommand =
   /** `participant` is who says it, on that participant's track: the harness's own voice, `agent`, unless it names
@@ -153,25 +172,41 @@ export type LiveStreamCommand =
   | LiveAudio
   | LiveTrackEnd
   | LivePlayed
-  | LiveWrite;
+  | LiveWrite
+  | LiveFrames;
 
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
 const isPause = (value: unknown): boolean => value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
 const isRoots = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((root) => asAttachment(root) !== null);
 const saysSomething = (text: string, handed: unknown): boolean => text.trim() !== '' || (Array.isArray(handed) && handed.length > 0);
+const isTrackKind = (value: unknown): boolean => value === undefined || value === 'audio' || value === 'video';
+const isVideoSource = (value: unknown): boolean => value === undefined || value === 'screen' || value === 'camera';
+/** Frame times must form a video timeline: whole milliseconds, strictly increasing. */
+const isTimes = (value: unknown, length: number): value is number[] =>
+  Array.isArray(value) && value.length === length && value.length > 0 && timelineRefusal(value) === undefined;
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
   speak: (message) => isRequestId(message.requestId) && typeof message.text === 'string' && message.text.trim() !== ''
     && (message.participant === undefined || isName(message.participant)) && isPause(message.pauseAfterMs),
   cancel: (message) => isRequestId(message.requestId),
-  track: (message) => isName(message.track) && isName(message.participant) && isCount(message.sampleRate, 1),
+  track: (message) => {
+    if (!isName(message.track) || !isName(message.participant) || !isTrackKind(message.kind) || !isVideoSource(message.source)) return false;
+    if (message.kind === 'video') return message.source !== undefined && message.sampleRate === 1000;
+    return message.source === undefined && isCount(message.sampleRate, 1);
+  },
   audio: (message) => isName(message.track) && isCount(message.startSample, 0) && message.pcm instanceof Float32Array,
   end: (message) => isName(message.track),
   played: (message) => isName(message.track) && isCount(message.sample, 0),
   write: (message) => isName(message.track) && typeof message.text === 'string'
     && (message.attachments === undefined || isRoots(message.attachments)) && saysSomething(message.text, message.attachments),
+  frames: (message) => isName(message.track)
+    && Array.isArray(message.roots) && message.roots.length > 0
+    && isTimes(message.times, message.roots.length)
+    && isRoots(message.roots)
+    && asAttachment(message.detail) !== null
+    && (message.changedPixels === undefined || isCount(message.changedPixels, 0)),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */

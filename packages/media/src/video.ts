@@ -17,7 +17,7 @@ import { readBlob } from './store';
 import type { AttachmentStore } from './store';
 import { storedAsset } from './asset';
 import { imageSize, PROJECTOR_FORMATS, VIDEO_CONTAINER_TYPES, sniffMediaType } from './media-type';
-import { asTranscript, asVideoMeta, followOneAnother, increasing, isMs, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE, withinClip } from './video-format';
+import { asTranscript, asVideoMeta, followOneAnother, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE, withinClip } from './video-format';
 import type { Transcript, VideoMeta, VideoSampling } from './video-format';
 
 /** The quality a video frame is encoded at, as a canvas takes it (0 to 1): by the page, and by a host that decodes. */
@@ -56,13 +56,44 @@ export function markInterval(frameTimesMs: readonly number[], sampling: Pick<Vid
 }
 
 /** The one representation an admitted image root carries, or a refusal naming the frame. */
-function frameRepresentation(store: AttachmentStore, root: Attachment, index: number): Descriptor {
+function checkFrameRoot(store: AttachmentStore, root: Attachment, index: number): { rep: Descriptor } | { refused: string } {
   const manifest = store.getManifest(root.digest);
   const reps = manifest ? representationsOf(manifest) : [];
   if (reps.length !== 1 || !PROJECTOR_FORMATS.includes(reps[0].mediaType)) {
-    throw new Error(`composeVideo: frame ${index} is not an image root in this store`);
+    return { refused: `frame ${index} is not an image root in this store` };
   }
-  return reps[0];
+  return { rep: reps[0] };
+}
+
+/** Why one root cannot be a video frame, or undefined when it is a single projector image root. */
+export function frameRootRefusal(store: AttachmentStore, root: Attachment): string | undefined {
+  const checked = checkFrameRoot(store, root, 0);
+  return 'refused' in checked ? checked.refused : undefined;
+}
+
+/** The frame roots and their shared size, or the refusal why they cannot be one video's frame group. */
+export type VideoFramesCheck = { frames: Descriptor[]; size: { width: number; height: number } } | { refused: string };
+
+/** Check a video's frames as one group: single image roots of one size, with times that increase. */
+export function checkVideoFrames(store: AttachmentStore, frames: readonly { root: Attachment; tMs: number }[]): VideoFramesCheck {
+  if (frames.length === 0) return { refused: 'a video needs at least one frame' };
+  const reps: Descriptor[] = [];
+  for (let i = 0; i < frames.length; i += 1) {
+    const checked = checkFrameRoot(store, frames[i]!.root, i);
+    if ('refused' in checked) return { refused: checked.refused };
+    reps.push(checked.rep);
+  }
+  const sizes = reps.map((rep) => {
+    const bytes = store.get(rep.digest);
+    return bytes ? imageSize(bytes) : null;
+  });
+  const [first] = sizes;
+  if (!first || sizes.some((size) => !size || size.width !== first.width || size.height !== first.height)) {
+    return { refused: 'video frames must share one size (PNG or JPEG)' };
+  }
+  const times = timelineRefusal(frames.map((frame) => frame.tMs));
+  if (times) return { refused: times };
+  return { frames: reps, size: first };
 }
 
 /** The one representation an admitted recording carries, or a refusal naming the window. */
@@ -115,22 +146,12 @@ export async function composeVideo(store: AttachmentStore, parts: {
   source?: Descriptor;
 }, signal?: AbortSignal): Promise<Attachment> {
   const { frames, sampling, durationMs, soundtrack = [], transcript } = parts;
-  if (frames.length === 0) throw new Error('composeVideo: a video needs at least one frame');
   if (frames.length > sampling.maxFrames) {
     throw new Error(`composeVideo: the sampling allows at most ${sampling.maxFrames} frames, not ${frames.length}`);
   }
-  const reps = frames.map((f, i) => frameRepresentation(store, f.root, i));
-  const sizes = reps.map(r => {
-    const bytes = store.get(r.digest);
-    return bytes ? imageSize(bytes) : null;
-  });
-  const [first] = sizes;
-  if (!first || sizes.some(s => !s || s.width !== first.width || s.height !== first.height)) {
-    throw new Error('composeVideo: video frames must share one size (PNG or JPEG)');
-  }
-  if (!increasing(frames.map(f => f.tMs))) {
-    throw new Error('composeVideo: frame times must increase');
-  }
+  const checked = checkVideoFrames(store, frames);
+  if ('refused' in checked) throw new Error(`composeVideo: ${checked.refused}`);
+  const { frames: reps, size: first } = checked;
   if (!isMs(durationMs) || frames[frames.length - 1].tMs > durationMs) {
     throw new Error('composeVideo: frame times must fall within the clip');
   }

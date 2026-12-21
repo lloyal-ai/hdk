@@ -46,6 +46,10 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 export const isMs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 /** Strictly increasing times, the order the native video input requires. */
 export const increasing = (times: readonly unknown[]): boolean => times.every((t, i) => isMs(t) && (i === 0 || t > (times[i - 1] as number)));
+/** Why times are not a video timeline: whole milliseconds, strictly increasing. Undefined when they are. */
+export function timelineRefusal(times: readonly unknown[]): string | undefined {
+  return increasing(times) ? undefined : 'frame times must increase';
+}
 /** Spans in time order, each starting where or after the one before it ends. */
 export const followOneAnother = (spans: readonly { startMs: number; endMs: number }[]): boolean =>
   spans.every((s, i) => i === 0 || s.startMs >= spans[i - 1].endMs);

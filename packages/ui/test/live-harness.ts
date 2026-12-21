@@ -16,7 +16,7 @@ export interface HeldStream {
 /** `answer` is what it says it offers, or null to say nothing; `carries: false` is a placement with no channel
  *  for a stream; `refuses` answers every open with that sentence; `handsOver: 'when told'` holds each stream's
  *  channel until the test hands it over, or says why it cannot be had. */
-export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: boolean; refuses?: string; handsOver?: 'at once' | 'when told' }) {
+export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: boolean; refuses?: string; handsOver?: 'at once' | 'when told'; contentOrigin?: string | null }) {
   const events = new Set<(frame: Frame<LiveEvent>) => void>();
   const sent: LiveCommand[] = [];
   const streams: HeldStream[] = [];
@@ -52,6 +52,7 @@ export function liveHarness(opts: { answer: LiveCapabilities | null; carries?: b
       else push({ type: 'live:opened', requestId: command.requestId, stream: `live://s${sent.filter((c) => c.type === 'live:open').length}` });
     },
     requestSnapshot: async () => ({ state: {}, epoch: 1, seq: 0 }),
+    ...(opts.contentOrigin !== undefined ? { contentOrigin: () => opts.contentOrigin! } : {}),
     ...(opts.carries === false ? {} : {
       live: (address: string) => (opts.handsOver !== 'when told' ? Promise.resolve(channelFor(address)) : new Promise<EngineChannel>((resolve, reject) => {
         asked.set(address, { handOver: () => resolve(channelFor(address)), refuse: (why) => reject(new Error(why)) });

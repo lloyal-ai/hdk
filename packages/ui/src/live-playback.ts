@@ -192,9 +192,15 @@ export function livePlayback(context: PlaybackContext = new AudioContext() as un
     },
     sounding: () => !quiet(),
     level(track) {
+      const lane = lanes.get(track);
+      if (!lane) return 0;
       const now = context.currentTime;
-      const chunk = [...(lanes.get(track)?.queued ?? [])].find(({ at, seconds }) => at <= now && now < at + seconds);
-      return chunk ? Math.min(1, chunk.peaks[Math.floor(((now - chunk.at) * chunk.rate) / sliceOf(chunk.rate))] ?? 0) : 0;
+      for (const chunk of lane.queued) {
+        if (chunk.at <= now && now < chunk.at + chunk.seconds) {
+          return Math.min(1, chunk.peaks[Math.floor(((now - chunk.at) * chunk.rate) / sliceOf(chunk.rate))] ?? 0);
+        }
+      }
+      return 0;
     },
     onPlayed(listener) {
       heard.add(listener);

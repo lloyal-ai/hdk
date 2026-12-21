@@ -38,7 +38,7 @@ export class StreamRecording {
 
   /** Start keeping a track from its first sample. */
   announce(track: LiveTrack): void {
-    if (!this.retained || this.tracks.has(track.track)) return;
+    if (!this.retained || this.tracks.has(track.track) || track.kind === 'video') return;
     const admission = recordingAdmission(track.sampleRate);
     this.tracks.set(track.track, { track: track.track, participant: track.participant, sampleRate: track.sampleRate, chunks: [], samples: 0, maxSamples: Math.floor(admission.maxDurationSeconds * track.sampleRate) });
   }

@@ -36,12 +36,14 @@ export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO
 // A video: frames composed by the host into one attachment, its transcript
 // beside them, its timeline in the config slot.
 export {
-  composeVideo, durationRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
+  checkVideoFrames, composeVideo, durationRefusal, frameRootRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
 } from './video';
-export type { VideoInput } from './video';
+export type { VideoFramesCheck, VideoInput } from './video';
 // What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
-export { asTranscript, asVideoMeta, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+export { asTranscript, asVideoMeta, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';
+export { countChangedPixels, gateFrame, lumaFromRgba } from './video-gate';
+export type { VideoGateProfile } from './video-gate';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
 // stamps, mixes and cuts, written once against it. The page's decoder is in `./client`.

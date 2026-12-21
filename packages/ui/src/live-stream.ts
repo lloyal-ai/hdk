@@ -12,7 +12,7 @@
  * @category UI
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveViewEvent, LiveViewReport, LiveWrite } from '@lloyal-labs/binding';
+import type { Bridge, EngineChannel, LiveCapabilities, LiveCommand, LiveEvent, LiveFrames, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveViewEvent, LiveViewReport, LiveWrite } from '@lloyal-labs/binding';
 import { useAvailability, useHarness } from './provider.js';
 import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { onCapabilities, onReply } from './reply.js';
@@ -41,9 +41,15 @@ export interface LiveStreamHandle {
   /** Report something that happened on the view's side, stamped with the view's wall clock and, where given, its
    *  audio device's clock. Reports observe an existing stream and never open one. */
   report(event: LiveViewEvent, audioTime?: number): void;
+  /** Announce one of the view's own tracks on the stream before anything is sent on it. Answers the track's clock
+   *  origin in milliseconds; a video track's frame times are measured from it. */
+  announce(track: Omit<LiveTrack, 'type'> | (Omit<LiveTrack, 'type' | 'sampleRate'> & { kind: 'video'; source: NonNullable<LiveTrack['source']> })): number;
   /** Send a piece of one of the view's own tracks. The track is announced on the stream before the first thing sent
    *  on it, and each piece is placed after the last; on another stream it starts again from its first sample. */
   sound(track: Omit<LiveTrack, 'type'>, pcm: Float32Array): void;
+  /** Send a group of frames on one of the view's own video tracks. The track is announced first where nothing has
+   *  been sent on it. */
+  frames(track: Omit<LiveTrack, 'type' | 'sampleRate'> & { kind: 'video'; source: NonNullable<LiveTrack['source']> }, payload: Omit<LiveFrames, 'type' | 'track'>): void;
   /** Say something in writing on one of the view's own tracks, with roots in the content store handed over with it:
    *  heard there as if it had been said. The track is announced first where nothing has been sent on it. */
   write(track: Omit<LiveTrack, 'type'>, text: string, attachments?: LiveWrite['attachments']): void;
@@ -74,9 +80,11 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
   let open: Stream | undefined;
   /** The opening the view waits for; undefined when it waits for none. */
   let opening: Opening | undefined;
-  /** The view's own tracks on the stream as it is, from when each is announced: how many samples of each have been
-   *  sent. */
-  const sounded = new Map<string, number>();
+  /** The view's own tracks on the stream as it is: one record per track from its announcement to its end. */
+  type OwnTrack =
+    | { kind: 'audio'; next: number; ended: boolean; startedAt: number }
+    | { kind: 'video'; ended: boolean; startedAt: number };
+  const ownTracks = new Map<string, OwnTrack>();
   /** Every track on the stream as it is, by either end, by name. */
   const roster = new Map<string, LiveTrack>();
 
@@ -89,7 +97,7 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
   const letGo = (): void => {
     open = undefined;
     opening = undefined;
-    sounded.clear();
+    ownTracks.clear();
     roster.clear();
   };
 
@@ -160,16 +168,28 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     if (!deliver(command)) (opening ?? begin()).queued.push(command);
   };
 
-  /** One of the view's own tracks is announced on the stream before the first thing sent on it. Answers where its
-   *  next sample goes. */
-  const announced = (track: Omit<LiveTrack, 'type'>): number => {
-    const next = sounded.get(track.track);
-    if (next !== undefined) return next;
-    const announcement: LiveTrack = { type: 'track', ...track };
+  type OwnTrackSpec = Omit<LiveTrack, 'type'> | (Omit<LiveTrack, 'type' | 'sampleRate'> & { kind: 'video'; source: NonNullable<LiveTrack['source']> });
+
+  /** The one own-track admission rule: a track of this kind, not ended, announced on first use. */
+  const admitOwn = (track: OwnTrackSpec, kind: 'audio' | 'video'): OwnTrack | undefined => {
+    const existing = ownTracks.get(track.track);
+    if (existing) return existing.kind === kind && !existing.ended ? existing : undefined;
+    if (users.size === 0) return undefined;
+    const startedAt = Date.now();
+    const own: OwnTrack = kind === 'audio' ? { kind, next: 0, ended: false, startedAt } : { kind, ended: false, startedAt };
+    ownTracks.set(track.track, own);
+    const announcement: LiveTrack = kind === 'video'
+      ? { type: 'track', track: track.track, participant: track.participant, sampleRate: 1000, kind: 'video', source: (track as { source: NonNullable<LiveTrack['source']> }).source }
+      : { type: 'track', ...(track as Omit<LiveTrack, 'type'>) };
     roster.set(track.track, announcement);
-    sounded.set(track.track, 0);
     send(announcement);
-    return 0;
+    return own;
+  };
+
+  /** Announce one of the view's own tracks on the stream, once. Answers its clock origin. */
+  const announce = (track: OwnTrackSpec): number => {
+    const kind = track.kind === 'video' ? 'video' : 'audio';
+    return admitOwn(track, kind)?.startedAt ?? Date.now();
   };
 
   const present = whileUsed(() => () => {
@@ -196,20 +216,33 @@ export function liveStream(bridge: LiveBridge, { retain = false }: { retain?: bo
     report(event, audioTime) {
       deliver({ type: 'view', at: performance.timeOrigin + performance.now(), ...(audioTime !== undefined ? { audioTime } : {}), ...event } as LiveViewReport);
     },
+    announce(track) {
+      return announce(track);
+    },
     sound(track, pcm) {
-      if (users.size === 0) return;
-      const startSample = announced(track);
+      if (track.kind === 'video') return;
+      const own = admitOwn(track, 'audio');
+      if (!own || own.kind !== 'audio') return;
+      const startSample = own.next;
       send({ type: 'audio', track: track.track, startSample, pcm });
-      sounded.set(track.track, startSample + pcm.length);
+      own.next = startSample + pcm.length;
+    },
+    frames(track, payload) {
+      const own = admitOwn({ ...track, kind: 'video' }, 'video');
+      if (!own || own.kind !== 'video') return;
+      send({ type: 'frames', track: track.track, ...payload });
     },
     write(track, text, attachments) {
-      if (users.size === 0) return;
-      announced(track);
+      if (track.kind === 'video') return;
+      const own = admitOwn(track, 'audio');
+      if (!own || own.kind !== 'audio') return;
       send({ type: 'write', track: track.track, text, ...(attachments ? { attachments } : {}) });
     },
     end(track) {
-      if (users.size === 0 || !sounded.has(track)) return false;
-      sounded.delete(track);
+      if (users.size === 0) return false;
+      const own = ownTracks.get(track);
+      if (!own || own.ended) return false;
+      own.ended = true;
       send({ type: 'end', track });
       return true;
     },

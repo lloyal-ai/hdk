@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { LiveCapabilities, LiveStreamCommand, LiveStreamEvent } from '@lloyal-labs/binding';
+import { asAttachment } from '@lloyal-labs/media';
 import { carries, liveStream } from '../src/live-stream';
 import { liveHarness } from './live-harness';
 
@@ -146,6 +147,75 @@ describe('a live stream a view holds', () => {
     streams[0]!.end();
     expect(ends).toEqual(['The call was ended.']);
     expect(heard).toEqual([]);
+  });
+
+  it('announces a video track before its frames, sends the frames, and ends it cleanly', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 })!;
+    const detail = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 })!;
+    const camera = { track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video' as const, source: 'camera' as const };
+    live.frames(camera, { roots: [root], times: [0], detail, changedPixels: 73 });
+    live.frames(camera, { roots: [root, root], times: [1000, 2000], detail });
+    await turn();
+    expect(streams[0]!.said).toEqual([
+      { type: 'track', ...camera },
+      { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: 73 },
+      { type: 'frames', track: 'camera', roots: [root, root], times: [1000, 2000], detail },
+    ]);
+    expect(live.track('camera')).toEqual({ type: 'track', ...camera });
+    expect(live.end('camera')).toBe(true);
+    expect(live.end('camera')).toBe(false);
+    await turn();
+    expect(streams[0]!.said.at(-1)).toEqual({ type: 'end', track: 'camera' });
+  });
+
+  it('announces a video track early, so its clock starts with capture, and announces once', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 })!;
+    const detail = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 })!;
+    const screen = { track: 'screen', participant: 'user', sampleRate: 1000, kind: 'video' as const, source: 'screen' as const };
+    live.announce(screen);
+    live.frames(screen, { roots: [root], times: [0], detail });
+    await turn();
+    expect(streams[0]!.said.map((said) => said.type)).toEqual(['track', 'frames']);
+    expect(streams[0]!.said[0]).toEqual({ type: 'track', ...screen });
+  });
+
+  it('keeps audio and video apart on tracks of the page\'s own', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 })!;
+    const detail = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 })!;
+    const camera = { track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video' as const, source: 'camera' as const };
+    live.frames(camera, { roots: [root], times: [0], detail });
+    live.sound({ ...camera }, new Float32Array(4));
+    live.write({ ...camera }, 'not audio');
+    live.sound({ track: 'user', participant: 'user', sampleRate: 16_000 }, new Float32Array(4));
+    live.frames({ track: 'user', participant: 'user', kind: 'video', source: 'screen' }, { roots: [root], times: [0], detail });
+    await turn();
+    expect(streams[0]!.said.map((said) => said.type)).toEqual(['track', 'frames', 'track', 'audio']);
+  });
+
+  it('clears its video tracks when the stream ends', async () => {
+    const { bridge, streams } = harness();
+    const live = liveStream(bridge);
+    live.use({});
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 })!;
+    const detail = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 })!;
+    const camera = { track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video' as const, source: 'camera' as const };
+    live.announce(camera);
+    await turn();
+    streams[0]!.end();
+    expect(live.track('camera')).toBeUndefined();
+    live.frames(camera, { roots: [root], times: [0], detail });
+    await turn();
+    expect(streams).toHaveLength(2);
+    expect(streams[1]!.said.map((said) => said.type)).toEqual(['track', 'frames']);
   });
 
   it('ends a track of the page\'s own on the stream, and only one it has sent there', async () => {

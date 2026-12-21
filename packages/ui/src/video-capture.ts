@@ -1,0 +1,108 @@
+/**
+ * A live video track uploaded to the content plane: the call's view side composes media's gated capture with
+ * `ingestMedia` and hands each admitted group to the live stream.
+ *
+ * The capture, pixel gate, JPEG encoding and frame-lifetime rule belong to `@lloyal-labs/media/client`; this
+ * resource owns only the upload lifetime: its scope aborts in-flight uploads, stops the handed-over track, and
+ * discards a partial group. An OS-initiated track end is reported once through `onEnded`.
+ *
+ * @category UI
+ */
+import { ensure, resource, spawn, until, useAbortSignal } from 'effection';
+import type { Operation } from 'effection';
+import { asAttachment, ingestMedia } from '@lloyal-labs/media';
+import type { Attachment, VideoGateProfile } from '@lloyal-labs/media';
+import type { LiveFrames, LiveTrack } from '@lloyal-labs/binding';
+import { captureLiveFrames } from '@lloyal-labs/media/client';
+
+/** The screen's gate: skips a caret blink (12-16 px) and catches a changed sender domain (73 px) at 640 px. */
+export const SCREEN_GATE: VideoGateProfile = { lumaStep: 16, minPixels: 40 };
+
+/** A noise-tolerant default for a camera, overridable by the harness. */
+export const DEFAULT_CAMERA_GATE: VideoGateProfile = { lumaStep: 32, minPixels: 240 };
+
+/** A source kind, as the protocol names it. */
+export type VideoSourceKind = NonNullable<LiveTrack['source']>;
+
+/** A live video track and where its frames come from. */
+export interface VideoSource {
+  source: VideoSourceKind;
+  track: MediaStreamTrack;
+}
+
+export interface VideoCaptureOptions {
+  source: VideoSource;
+  /** Where frames are uploaded; `ingestMedia` needs the content plane's origin. */
+  origin: string;
+  /** Consecutive frames in one group: 1 for a single-frame model, 2 for a fused pair. Default 2. */
+  groupSize?: 1 | 2;
+  /** Override the source's gate profile. */
+  profile?: VideoGateProfile;
+  /** The track's clock origin in milliseconds; `announce()` records it at capture start. */
+  startedAt: number;
+  /** Wall clock reading used to stamp frames; tests hand in a clock. */
+  now?: () => number;
+  /** A complete, admitted group of frames ready to send on the live stream. */
+  onFrames(payload: Omit<LiveFrames, 'type' | 'track'>): void;
+  /** The track ended under the feeder, or failed; the scope is expected to end. */
+  onEnded(error?: unknown): void;
+}
+
+const attachmentOf = (descriptor: Awaited<ReturnType<typeof ingestMedia>>): Attachment => {
+  const root = asAttachment(descriptor);
+  if (!root) throw new Error('The uploaded frame was not an attachment root.');
+  return root;
+};
+
+/** Capture a live video track for the lifetime of the caller's scope. */
+export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
+  return resource(function* (provide) {
+    const { source, origin } = opts;
+    const track = source.track;
+    const signal = yield* useAbortSignal();
+    const profile = opts.profile ?? (source.source === 'screen' ? SCREEN_GATE : DEFAULT_CAMERA_GATE);
+    const iterator = captureLiveFrames(track, {
+      fps: 1,
+      groupSize: opts.groupSize ?? 2,
+      frameEdgePx: 640,
+      detailEdgePx: 1280,
+      profile,
+      startedAt: opts.startedAt,
+      ...(opts.now ? { now: opts.now } : {}),
+      signal,
+      onEnded: () => { if (!signal.aborted) opts.onEnded(new Error('The video track ended.')); },
+    })[Symbol.asyncIterator]();
+
+    yield* ensure(function* () {
+      track.stop();
+      yield* until(Promise.resolve(iterator.return?.(undefined)).catch(() => undefined));
+    });
+
+    yield* spawn(function* () {
+      try {
+        for (;;) {
+          const next = yield* until(iterator.next());
+          if (next.done) break;
+          const group = next.value;
+          const roots: Attachment[] = [];
+          for (const frame of group.frames) {
+            roots.push(attachmentOf(yield* until(ingestMedia(origin, frame.bytes, { signal }))));
+          }
+          const detail = attachmentOf(yield* until(ingestMedia(origin, group.detail, { signal })));
+          if (!signal.aborted) {
+            opts.onFrames({
+              roots,
+              times: group.frames.map((frame) => frame.tMs),
+              detail,
+              ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
+            });
+          }
+        }
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      }
+    });
+
+    yield* provide(undefined);
+  });
+}

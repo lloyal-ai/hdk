@@ -3,7 +3,7 @@
  * a soundtrack is cut into windows the transcription service admits.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureFrames, extractAudioWindows, sampleVideo } from '../src/video-sampling';
+import { captureFrames, captureLiveFrames, extractAudioWindows, sampleVideo } from '../src/video-sampling';
 import { SoundtrackCutter, fitEdge, frameTimes, pcm16Wav, quietestCut, soundtrackDecimation, soundtrackWindowMs } from '../src/clip';
 import type { SampledFrame, SoundtrackWindow } from '../src/clip';
 
@@ -338,5 +338,93 @@ describe('captureFrames', () => {
     setTimeout(() => abort.abort(), 10);
     expect((await pending).value?.map((f: SampledFrame) => f.tMs)).toEqual([0]);
     expect((await groups.next()).done).toBe(true);
+  });
+});
+
+describe('captureLiveFrames', () => {
+  const GATE = { lumaStep: 16, minPixels: 40 };
+  const bytesOf = (width: number, height: number, luma: number): Uint8Array<ArrayBuffer> => new Uint8Array([width & 255, width >> 8, height & 255, height >> 8, luma]);
+
+  function liveTrack(frames: { timestamp: number; width: number; height: number; luma: number; readyState?: MediaStreamTrack['readyState'] }[], { stalls = false, ended = false } = {}) {
+    const closed = { count: 0 };
+    const made = frames.map((f) => ({
+      timestamp: f.timestamp,
+      displayWidth: f.width,
+      displayHeight: f.height,
+      luma: f.luma,
+      close: () => { closed.count += 1; },
+    }));
+    (globalThis as Record<string, unknown>).MediaStreamTrackProcessor = class {
+      readable = new ReadableStream({ start(c) { made.forEach((f) => c.enqueue(f)); if (!stalls) c.close(); } });
+    };
+    (globalThis as Record<string, unknown>).OffscreenCanvas = class {
+      width: number;
+      height: number;
+      luma = 0;
+      constructor(width: number, height: number) { this.width = width; this.height = height; }
+      getContext() {
+        return {
+          drawImage: (frame: { luma: number }) => { this.luma = frame.luma; },
+          getImageData: () => {
+            const data = new Uint8ClampedArray(this.width * this.height * 4);
+            for (let i = 0; i < data.length; i += 4) { data[i] = this.luma; data[i + 1] = this.luma; data[i + 2] = this.luma; data[i + 3] = 255; }
+            return { data };
+          },
+        };
+      }
+      async convertToBlob() { return new Blob([bytesOf(this.width, this.height, this.luma)]); }
+    };
+    const track = {
+      readyState: ended ? 'ended' : 'live',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as MediaStreamTrack;
+    return { track, closed };
+  }
+
+  afterEach(() => { delete (globalThis as Record<string, unknown>).MediaStreamTrackProcessor; delete (globalThis as Record<string, unknown>).OffscreenCanvas; });
+
+  const policy = (startedAt = 0, now = () => 0) => ({
+    fps: 1, groupSize: 2, frameEdgePx: 640, detailEdgePx: 1280, profile: GATE, startedAt, now,
+  });
+
+  it('reports an already-ended track once without opening a reader', async () => {
+    const { track } = liveTrack([], { ended: true });
+    let ended = 0;
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(), onEnded: () => { ended += 1; } })) groups.push(group);
+    expect(ended).toBe(1);
+    expect(groups).toEqual([]);
+  });
+
+  it('reports a reader that ends without an abort, dropping its partial group', async () => {
+    const { track, closed } = liveTrack([{ timestamp: 0, width: 1280, height: 720, luma: 10 }]);
+    let ended = 0;
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(), onEnded: () => { ended += 1; } })) groups.push(group);
+    expect(ended).toBe(1);
+    expect(groups).toEqual([]);
+    expect(closed.count).toBe(1);
+  });
+
+  it('discards a group when the scaled frame size changes mid-group and sends the new size fresh', async () => {
+    const { track, closed } = liveTrack([
+      { timestamp: 0, width: 1280, height: 720, luma: 10 },
+      { timestamp: 1_000_000, width: 1280, height: 960, luma: 10 },
+      { timestamp: 2_000_000, width: 1280, height: 960, luma: 10 },
+      { timestamp: 3_000_000, width: 1280, height: 960, luma: 200 },
+      { timestamp: 4_000_000, width: 1280, height: 960, luma: 200 },
+    ]);
+    let now = 0;
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(0, () => { const value = now; now += 1000; return value; }) })) groups.push(group);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.frames.map((f) => f.tMs)).toEqual([1000, 2000]);
+    expect(groups[0]!.frames.map((f) => [f.bytes[0]! | (f.bytes[1]! << 8), f.bytes[2]! | (f.bytes[3]! << 8)])).toEqual([[640, 480], [640, 480]]);
+    expect(groups[0]!.detail && [groups[0]!.detail![0]! | (groups[0]!.detail![1]! << 8), groups[0]!.detail![2]! | (groups[0]!.detail![3]! << 8)]).toEqual([1280, 960]);
+    expect(groups[0]!.changedPixels).toBeUndefined();
+    expect(groups[1]!.frames.map((f) => f.tMs)).toEqual([3000, 4000]);
+    expect(groups[1]!.changedPixels).toBe(640 * 480);
+    expect(closed.count).toBe(5);
   });
 });

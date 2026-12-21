@@ -74,7 +74,7 @@ interface Opened {
 export function useLiveCommands({ wire, retain, models = {}, listeners = [], join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
-    const { speech, transcription, 'transcription-turn-detection': turns } = (yield* Services.get()) ?? {};
+    const { speech, transcription, 'transcription-turn-detection': turns, vision } = (yield* Services.get()) ?? {};
     const arriving = yield* LiveChannelsCtx.get();
     // Everything a stream would carry, each said once: a bound service brings how it is served and what is told
     // of it, and the harness's own listeners bring themselves.
@@ -88,12 +88,13 @@ export function useLiveCommands({ wire, retain, models = {}, listeners = [], joi
         offered: { transcription: { model: models.transcription ?? 'Transcription', sampleRate: transcription.live.sampleRate, bias: transcription.bias } },
       } : {},
       { listeners },
+      ...(vision ? [{ offered: { vision: true as const } }] : []),
     ];
     const speaking = carried.find((part) => part.speaking)?.speaking;
     const hearing = carried.flatMap((part) => part.listeners ?? []);
     // A stream is offered where this session's placement can hand over its channel and something would be
     // carried on it.
-    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0) ? { speaking, listeners: hearing, join } : undefined;
+    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0 || vision) ? { speaking, listeners: hearing, join } : undefined;
     const capabilities: LiveCapabilities = serving
       ? Object.assign({ enabled: true as const, retain: retentionOf(retain, false).advertise }, ...carried.map((part) => part.offered))
       : { enabled: false };

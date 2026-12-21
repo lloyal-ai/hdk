@@ -234,6 +234,44 @@ describe('what a view may send on a stream', () => {
     }
   });
 
+  it('is a video track by its kind and source, with a millisecond clock, and audio takes no source', () => {
+    expect(isLiveStreamCommand({ type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video', source: 'camera' })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'track', track: 'screen', participant: 'user', sampleRate: 1000, kind: 'video', source: 'screen' })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'track', track: 'user', participant: 'user', sampleRate: 16_000, kind: 'audio' })).toBe(true);
+    for (const other of [
+      { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000, source: 'camera' },
+      { type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video' },
+      { type: 'track', track: 'camera', participant: 'user', sampleRate: 16_000, kind: 'video', source: 'camera' },
+      { type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'audio', source: 'camera' },
+      { type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video', source: 'window' },
+      { type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'sensor', source: 'camera' },
+    ]) expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
+  });
+
+  it('is frames of a video track: a non-empty group of roots with their times, a detail frame, and optional telemetry', () => {
+    const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 };
+    const detail = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 };
+    expect(isLiveStreamCommand({ type: 'frames', track: 'camera', roots: [root], times: [0], detail })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root, root], times: [0, 1000], detail, changedPixels: 73 })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root], times: [1000], detail, changedPixels: 0 })).toBe(true);
+    for (const other of [
+      { type: 'frames', track: 'camera', roots: [], times: [], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [], detail },
+      { type: 'frames', track: 'camera', roots: [root, root], times: [0], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [1000, 0], detail },
+      { type: 'frames', track: 'camera', roots: [root, root], times: [0, 0], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [-1], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [1.5], detail },
+      { type: 'frames', track: 'camera', roots: ['sha256:abc'], times: [0], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [0], detail: { ...detail, mediaType: 'image/png' } },
+      { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: -1 },
+      { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: 1.5 },
+      { type: 'frames', track: 'a track', roots: [root], times: [0], detail },
+      { type: 'frames', roots: [root], times: [0], detail },
+      { type: 'frames', track: 'camera', roots: [root], times: [0] },
+    ]) expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
+  });
+
   it('is also words typed on the view\'s own track, with what was handed over, or something handed over alone', () => {
     const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 };
     expect(isLiveStreamCommand({ type: 'write', track: 'user', text: 'take a look at this' })).toBe(true);

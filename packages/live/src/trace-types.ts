@@ -39,6 +39,8 @@ declare module '@lloyal-labs/lloyal-agents' {
     'stream:reading': { track: string; piece: string; for: 'hearing' | 'stop'; startSample: number; endSample: number; text: string; ms: number };
     /** The turn detector answers at a stop. */
     'stream:weighed': { track: string; piece: string; sample: number; ended: number; ms: number };
+    /** A view's frame group was admitted or refused on a video track. */
+    'stream:frames': { track: string; frames: number; outcome: 'recorded' | 'refused'; reason?: string };
     /** The channel is closed and `live:closed` is about to be said. */
     'stream:closed': { reason?: string; retained: readonly LiveRetainedTrack[]; retentionFailed?: readonly { track: string; error: string }[] };
   }
