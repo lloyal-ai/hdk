@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   appPath: '/opt/packaged-app',
   isPackaged: false,
+  loadError: null as (Error & { code?: string; errno?: number }) | null,
   sharedSession: null as unknown,
   createdCount: 0,
   destroyedCount: 0,
@@ -58,8 +59,14 @@ vi.mock('electron', () => {
     once() { return this; }
     show() { return undefined; }
     destroy() { state.destroyedCount++; }
-    loadURL(url: string) { this.webContents._url = url; return Promise.resolve(); }
-    loadFile(page: string) { this.webContents._url = pathToFileURL(resolve(state.appPath, page)).href; return Promise.resolve(); }
+    loadURL(url: string) {
+      this.webContents._url = url;
+      return state.loadError ? Promise.reject(state.loadError) : Promise.resolve();
+    }
+    loadFile(page: string) {
+      this.webContents._url = pathToFileURL(resolve(state.appPath, page)).href;
+      return state.loadError ? Promise.reject(state.loadError) : Promise.resolve();
+    }
     static fromWebContents() { return null; }
   }
 
@@ -99,6 +106,7 @@ afterEach(() => {
   else process.env.ELECTRON_RENDERER_URL = savedDevUrl;
   state.appPath = '/opt/packaged-app';
   state.isPackaged = false;
+  state.loadError = null;
   state.sharedSession = null;
   state.createdCount = 0;
   state.destroyedCount = 0;
@@ -125,10 +133,9 @@ describe('allowedTargetFor and isAllowedTarget', () => {
       getURL: () => devUrl,
     } as unknown as WebContents;
 
-    // Matching frame metadata passes (both main frame and same-origin subframe)
+    // Confirmed main frame passes; all subframes (`isMainFrame !== true`) fail closed
     expect(isAllowedTarget(devTarget, { url: 'http://localhost:5173/settings', origins: ['http://localhost:5173'], isMainFrame: true }, devContents)).toBe(true);
-    expect(isAllowedTarget(devTarget, { url: 'http://localhost:5173/embed', origins: ['http://localhost:5173'], isMainFrame: false }, devContents)).toBe(true);
-    // Missing frame metadata passes ONLY when Electron confirms `isMainFrame: true`
+    expect(isAllowedTarget(devTarget, { url: 'http://localhost:5173/embed', origins: ['http://localhost:5173'], isMainFrame: false }, devContents)).toBe(false);
     expect(isAllowedTarget(devTarget, { origins: [], isMainFrame: true }, devContents)).toBe(true);
     expect(isAllowedTarget(devTarget, { origins: [], isMainFrame: false }, devContents)).toBe(false);
     expect(isAllowedTarget(devTarget, { origins: [] }, devContents)).toBe(false);
@@ -165,15 +172,14 @@ describe('allowedTargetFor and isAllowedTarget', () => {
     expect(isAllowedTarget(relTarget, { origins: ['file://'], isMainFrame: true }, fileContents)).toBe(true);
     expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['null'], isMainFrame: true }, fileContents)).toBe(true);
 
-    // Subframe or unknown `isMainFrame`: bare `file://`, opaque `'null'`, or missing metadata must fail closed
+    // Subframe or unknown `isMainFrame` always fails closed (even with explicit matching file URL)
     expect(isAllowedTarget(relTarget, { origins: ['file://'], isMainFrame: false }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { origins: ['file://'] }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { origins: ['null'], isMainFrame: false }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { origins: ['null'] }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['null'], isMainFrame: false }, fileContents)).toBe(false);
     expect(isAllowedTarget(relTarget, { origins: [] }, fileContents)).toBe(false);
-    // Explicit matching file URL with non-opaque `file://` origin passes
-    expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['file://'], isMainFrame: false }, fileContents)).toBe(true);
+    expect(isAllowedTarget(relTarget, { url: relFileUrl, origins: ['file://'], isMainFrame: false }, fileContents)).toBe(false);
 
     // Foreign file or origin always fails closed even on main frame
     expect(isAllowedTarget(relTarget, { url: 'file:///tmp/other.html', origins: ['file://'], isMainFrame: true }, fileContents)).toBe(false);
@@ -349,9 +355,17 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
     expect(displayCalls).toEqual([{ video: { id: 'screen:1:0', name: 'Main' } }]);
 
     // Main-frame `will-redirect` blocks foreign HTTP redirects silently without launching the system browser
+    // (supporting both legacy positional arguments and modern single-object Electron event payloads)
     let redirectPrevented = false;
     onRedirect({ preventDefault: () => { redirectPrevented = true; } }, 'https://evil.example/redirect', false, true);
     expect(redirectPrevented).toBe(true);
+    let modernRedirectPrevented = false;
+    (onRedirect as unknown as (ev: { preventDefault: () => void; url: string; isMainFrame: boolean }) => void)({
+      preventDefault: () => { modernRedirectPrevented = true; },
+      url: 'https://evil.example/modern',
+      isMainFrame: true,
+    });
+    expect(modernRedirectPrevented).toBe(true);
     expect(state.opened).toEqual([]);
 
     // Same-origin main-frame redirect and subframe redirects are allowed
@@ -450,6 +464,25 @@ describe('createWindow media opt-in, per-window hook isolation, and navigation/r
       }),
     );
     expect(cspSandboxedGranted).toBe(false);
+  });
+
+  it('ignores ERR_ABORTED on cancelled redirects while reporting genuine startup load failures', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173/call';
+      state.loadError = Object.assign(new Error('ERR_ABORTED (-3)'), { code: 'ERR_ABORTED', errno: -3 });
+      createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Aborted' });
+      await flushMicrotasks();
+      expect(errSpy).not.toHaveBeenCalled();
+
+      const realErr = Object.assign(new Error('ERR_CONNECTION_REFUSED'), { code: 'ERR_CONNECTION_REFUSED', errno: -102 });
+      state.loadError = realErr;
+      createWindow({ preload: '/app/preload.mjs', page: 'renderer/index.html', title: 'Down' });
+      await flushMicrotasks();
+      expect(errSpy).toHaveBeenCalledWith('Failed to load window page:', realErr);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('rejects invalid or non-HTTP(S) ELECTRON_RENDERER_URL before creating a BrowserWindow', () => {

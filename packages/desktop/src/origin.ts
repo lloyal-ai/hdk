@@ -14,7 +14,7 @@ export function canonicalOrigin(raw: string): string {
     if (parsed.protocol === 'file:') {
       parsed.search = '';
       parsed.hash = '';
-      return parsed.href;
+      return parsed.href === 'file:///' ? 'file://' : parsed.href;
     }
     return parsed.origin === 'null' ? trimmed : parsed.origin;
   } catch {

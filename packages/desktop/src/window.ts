@@ -39,6 +39,12 @@ function isExternalUrl(url: string): boolean {
   }
 }
 
+function isAbortedLoad(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; errno?: unknown };
+  return e.code === 'ERR_ABORTED' || e.errno === -3;
+}
+
 /** Resolve the allowed page target for a window from its configured dev URL or packaged HTML file path.
  *  Relative file paths resolve against `app.getAppPath()` (matching `BrowserWindow.loadFile`). */
 export function allowedTargetFor(
@@ -63,11 +69,10 @@ function matchesTargetUrl(target: AllowedTarget, url: string): boolean {
   return false;
 }
 
-/** Verify that both the window's top-level document and the requesting frame stay on the window's
- *  configured dev origin or exact packaged file. Missing frame metadata or bare `file://` / opaque
- *  `'null'` origins are accepted only when Electron confirms the request is from the main frame. */
+/** Verify that a confirmed main-frame request and the window's top-level document stay on the
+ *  window's configured dev origin or exact packaged file. All subframes fail closed. */
 export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, contents: WebContents | null): boolean {
-  if (target.kind === 'none') return false;
+  if (target.kind === 'none' || req.isMainFrame !== true) return false;
 
   const topUrl = safeContentsUrl(contents);
   if (!topUrl || !matchesTargetUrl(target, topUrl)) return false;
@@ -75,30 +80,15 @@ export function isAllowedTarget(target: AllowedTarget, req: MediaRequestOrigin, 
   if (req.url && !matchesTargetUrl(target, req.url)) return false;
 
   if (target.kind === 'origin') {
-    for (const origin of req.origins) {
-      if (canonicalOrigin(origin) !== target.origin) return false;
-    }
-    return Boolean(req.url) || req.origins.length > 0 || req.isMainFrame === true;
+    return req.origins.every((origin) => canonicalOrigin(origin) === target.origin);
   }
 
-  let opaqueOrigin = false;
-  let hasExactFileOrigin = false;
-  for (const origin of req.origins) {
+  // Packaged `file://` main frame: verified top-level `contents.getURL()` is authoritative even when
+  // Electron reports bare `file://` or opaque `'null'` origin; reject any foreign origin.
+  return req.origins.every((origin) => {
     const canonical = canonicalOrigin(origin);
-    if (canonical === 'null') {
-      opaqueOrigin = true;
-      continue;
-    }
-    if (canonical === 'file://') continue;
-    if (canonical !== target.url) return false;
-    hasExactFileOrigin = true;
-  }
-  // When Electron confirms the main frame, the verified top-level `contents.getURL()` is
-  // authoritative even when a packaged `file://` page reports an opaque `'null'` or bare `'file://'` origin.
-  if (req.isMainFrame === true) return true;
-  // Subframes (or unknown `isMainFrame`) must identify the exact packaged file without an opaque origin.
-  if (opaqueOrigin) return false;
-  return Boolean(req.url) || hasExactFileOrigin;
+    return canonical === 'null' || canonical === 'file://' || canonical === target.url;
+  });
 }
 
 export interface CreateWindowOpts {
@@ -177,17 +167,23 @@ export function createWindow(opts: CreateWindowOpts): BrowserWindow {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (url !== win.webContents.getURL() || !matchesTargetUrl(target, url)) {
+    const nextUrl = typeof (e as { url?: unknown }).url === 'string' ? (e as { url: string }).url : url;
+    if (nextUrl !== win.webContents.getURL() || !matchesTargetUrl(target, nextUrl)) {
       e.preventDefault();
-      if (isExternalUrl(url)) void shell.openExternal(url).catch(() => undefined);
+      if (isExternalUrl(nextUrl)) void shell.openExternal(nextUrl).catch(() => undefined);
     }
   });
   win.webContents.on('will-redirect', (e, url, _isInPlace, isMainFrame) => {
-    if (isMainFrame && !matchesTargetUrl(target, url)) {
+    const ev = e as { url?: unknown; isMainFrame?: unknown };
+    const nextUrl = typeof ev.url === 'string' ? ev.url : url;
+    const main = typeof ev.isMainFrame === 'boolean' ? ev.isMainFrame : isMainFrame !== false;
+    if (main && !matchesTargetUrl(target, nextUrl)) {
       e.preventDefault();
     }
   });
-  if (dev) void win.loadURL(dev).catch(() => undefined);
-  else void win.loadFile(opts.page).catch(() => undefined);
+  const load = dev ? win.loadURL(dev) : win.loadFile(opts.page);
+  void load.catch((err) => {
+    if (!isAbortedLoad(err)) console.error('Failed to load window page:', err);
+  });
   return win;
 }
