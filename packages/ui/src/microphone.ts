@@ -129,7 +129,7 @@ export function openMicrophone(opts: OpenMicrophoneOpts): Operation<Microphone> 
     yield* provide({
       sampleRate: context.sampleRate,
       port: node.port,
-      mute: () => stream.getTracks().forEach((track) => track.stop()),
+      mute: stopTracks,
     });
   });
 }
