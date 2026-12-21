@@ -159,8 +159,15 @@ const managed = new WeakMap<Session, InstalledHandlers>();
 
 function bindDocument(contents: WebContents): DocumentBinding {
   let live = true;
-  const onNavigate = (details: { isMainFrame?: boolean; isSameDocument?: boolean }) => {
-    if (details?.isMainFrame && details.isSameDocument === false) live = false;
+  const onNavigate = (...args: unknown[]) => {
+    const details = args[0] as { isMainFrame?: unknown; isSameDocument?: unknown } | undefined;
+    const isMainFrame = typeof details?.isMainFrame === 'boolean'
+      ? details.isMainFrame
+      : typeof args[3] === 'boolean' ? args[3] : undefined;
+    const isSameDocument = typeof details?.isSameDocument === 'boolean'
+      ? details.isSameDocument
+      : typeof args[2] === 'boolean' ? args[2] : undefined;
+    if (isMainFrame === true && isSameDocument === false) live = false;
   };
   const onGone = () => { live = false; };
   const emitter = contents as unknown as { on?: Function; removeListener?: Function };
@@ -319,7 +326,7 @@ export function installMediaPolicy(
         };
 
         const initial = authorize(contents, initialSubject.req);
-        if (!initial) { settle({}); return; }
+        if (!initial || initial.display !== true) { settle({}); return; }
         try {
           if (!request.userGesture || !request.videoRequested || request.audioRequested) { settle({}); return; }
         } catch {

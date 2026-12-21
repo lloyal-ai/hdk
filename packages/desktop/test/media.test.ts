@@ -68,7 +68,7 @@ function fakeSession() {
 }
 
 
-function emitterContents(id: number): WebContents & { emit(event: string, details?: unknown): void } {
+function emitterContents(id: number): WebContents & { emit(event: string, ...args: unknown[]): void } {
   const listeners = new Map<string, Set<Function>>();
   const c = {
     id,
@@ -79,9 +79,9 @@ function emitterContents(id: number): WebContents & { emit(event: string, detail
       listeners.get(event)!.add(fn);
     },
     removeListener: (event: string, fn: Function) => { listeners.get(event)?.delete(fn); },
-    emit: (event: string, details?: unknown) => { for (const fn of listeners.get(event) ?? []) fn(details); },
+    emit: (event: string, ...args: unknown[]) => { for (const fn of listeners.get(event) ?? []) fn(...args); },
   };
-  return c as unknown as WebContents & { emit(event: string, details?: unknown): void };
+  return c as unknown as WebContents & { emit(event: string, ...args: unknown[]): void };
 }
 
 const ours = { id: 1, isDestroyed: () => false, getURL: () => 'http://localhost:5173/' } as unknown as WebContents;
@@ -257,6 +257,15 @@ describe('display capture policy and picker', () => {
     expect(await askDisplay(handlers, { frame: fakeFrame(ours, { destroyed: true }) })).toEqual([{}]);
   });
 
+  it('denies display capture when the policy has display disabled', async () => {
+    const { session, handlers } = fakeSession();
+    const frame = fakeFrame(ours);
+    state.sources = [SCREEN_1];
+    allowMicrophone(session, (c) => c === ours, async () => true);
+    expect(await askDisplay(handlers, { frame })).toEqual([{}]);
+    expect(state.sourcesTypes).toEqual([]);
+  });
+
   it('uses a native choice dialog for multiple screens and never falls back to primary on cancel', async () => {
     const { session, handlers } = fakeSession();
     const frame = fakeFrame(ours);
@@ -315,6 +324,20 @@ describe('grant boundaries and document lifetime', () => {
     const pending = askPermission(handlers, reloading, 'media', { mediaTypes: ['audio'] });
     await flush();
     reloading.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    resolveMic(true);
+    expect(await pending).toBe(false);
+  });
+
+  it('invalidates pending media consent on the positional Electron 38 navigation signature', async () => {
+    const { session, handlers } = fakeSession();
+    const reloading = emitterContents(10);
+    let resolveMic!: (value: boolean) => void;
+    allowMedia(session, (c) => c === reloading, {
+      consent: { microphone: () => new Promise<boolean>((r) => { resolveMic = r; }) },
+    });
+    const pending = askPermission(handlers, reloading, 'media', { mediaTypes: ['audio'] });
+    await flush();
+    reloading.emit('did-start-navigation', {}, 'http://localhost:5173/', false, true);
     resolveMic(true);
     expect(await pending).toBe(false);
   });
