@@ -35,6 +35,7 @@ export { MicGlyph, SpeakerGlyph } from './glyphs.js';
 export { useReadAloud } from './read-aloud.js';
 export type { ReadAloud } from './read-aloud.js';
 export { useListening } from './listening.js';
+export type { VideoSource } from './video-capture.js';
 export type { Caption, Listening } from './listening.js';
 export { describeProgress, ingestVideo, useVideoCapabilities } from './video.js';
 export { ProgressRing } from './progress-ring.js';

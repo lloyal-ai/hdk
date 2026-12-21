@@ -14,6 +14,8 @@
  */
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { FRAME_JPEG_QUALITY } from './video';
+import { gateFrame, lumaFromRgba } from './video-gate';
+import type { VideoGateProfile } from './video-gate';
 import type { VideoSampling } from './video-format';
 import { clipDurationMs, fitEdge, sampleFrames, soundtrackWindows } from './clip';
 import type { ClipDecoder, SampledFrame, SoundtrackWindow } from './clip';
@@ -131,9 +133,158 @@ export async function* extractAudioWindows(
   }
 }
 
+/** One sampled frame from a live track, after its frame has been copied and closed. */
+interface SampledSource {
+  /** Milliseconds from the track's first sampled frame. */
+  tMs: number;
+  /** Copy the open frame synchronously, then close it before this returns. */
+  copy(draw: (frame: VideoFrame) => void): void;
+}
+
 /**
- * The streaming seam: frames from a live track (a camera), in groups, each
- * group to be ingested and composed as one live capture with no source.
+ * Read a live track at `fps`, handing each sampled frame to a synchronous copy callback and closing it at once.
+ * The reader and frame pacing live here, so every live capture shares one frame-lifetime rule.
+ */
+async function* sampledFrames(
+  track: MediaStreamTrack,
+  policy: { fps: number; signal?: AbortSignal; onEnded?: () => void },
+): AsyncGenerator<SampledSource> {
+  const Processor = (globalThis as { MediaStreamTrackProcessor?: new (o: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
+  if (!Processor) throw new Error('This browser cannot read frames from a camera track.');
+  const reader = new Processor({ track }).readable.getReader();
+  const interval = 1_000_000 / policy.fps;
+  let first: number | null = null;
+  let next = 0;
+  let ended = false;
+  // Cancelling settles a read still waiting on the track, so an abort or OS stop never waits for a frame.
+  const stop = () => { void reader.cancel().catch(() => undefined); };
+  const onEnded = () => {
+    if (ended) return;
+    ended = true;
+    stop();
+    policy.onEnded?.();
+  };
+  track.addEventListener?.('ended', onEnded);
+  policy.signal?.addEventListener('abort', stop, { once: true });
+  try {
+    while (!policy.signal?.aborted && !ended) {
+      const { value: frame, done } = await reader.read();
+      if (done || !frame) break;
+      let sampled = false;
+      let tMs = 0;
+      try {
+        first ??= frame.timestamp;
+        const elapsed = frame.timestamp - first;
+        if (elapsed < next) continue;
+        // The next sample time after this frame, so a late frame never lets a burst through behind it.
+        next = (Math.floor(elapsed / interval) + 1) * interval;
+        tMs = Math.round((frame.timestamp - first) / 1000);
+        sampled = true;
+      } finally {
+        if (!sampled) frame.close();
+      }
+      let closed = false;
+      const close = () => { if (!closed) { closed = true; frame.close(); } };
+      try {
+        yield {
+          tMs,
+          copy(draw: (frame: VideoFrame) => void) { try { draw(frame); } finally { close(); } },
+        };
+      } finally {
+        close();
+      }
+    }
+  } finally {
+    track.removeEventListener?.('ended', onEnded);
+    policy.signal?.removeEventListener('abort', stop);
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+type CaptureMode =
+  | { kind: 'all' }
+  | { kind: 'gated'; profile: VideoGateProfile; startedAt: number; now: () => number };
+
+interface CaptureGroupPolicy {
+  fps: number;
+  groupSize: number;
+  frameEdgePx: number;
+  detailEdgePx?: number;
+  mode: CaptureMode;
+  /** Whether a trailing group smaller than `groupSize` is yielded at the end (clip sampling), or dropped (live). */
+  flushPartial: boolean;
+  signal?: AbortSignal;
+  onEnded?: () => void;
+}
+
+interface CapturedGroup {
+  frames: SampledFrame[];
+  detail?: Uint8Array;
+  changedPixels?: number;
+}
+
+/** The one live capture procedure: sample frames, size and encode them, gate them when asked, and group them. */
+async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolicy): AsyncGenerator<CapturedGroup> {
+  let group: { tMs: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
+  let baseline: Uint8Array | undefined;
+  let previousTime: number | undefined;
+  for await (const sample of sampledFrames(track, {
+    fps: policy.fps,
+    ...(policy.signal ? { signal: policy.signal } : {}),
+    ...(policy.onEnded ? { onEnded: policy.onEnded } : {}),
+  })) {
+    let canvas!: OffscreenCanvas;
+    let detail: OffscreenCanvas | undefined;
+    let luma: Uint8Array | undefined;
+    sample.copy((frame) => {
+      const size = fitEdge(frame.displayWidth, frame.displayHeight, policy.frameEdgePx);
+      canvas = new OffscreenCanvas(size.width, size.height);
+      const context = canvas.getContext('2d')!;
+      context.drawImage(frame, 0, 0, size.width, size.height);
+      if (policy.mode.kind === 'gated') luma = lumaFromRgba(context.getImageData(0, 0, size.width, size.height).data);
+      if (policy.detailEdgePx !== undefined) {
+        const detailSize = fitEdge(frame.displayWidth, frame.displayHeight, policy.detailEdgePx);
+        detail = new OffscreenCanvas(detailSize.width, detailSize.height);
+        detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+      }
+    });
+    let tMs = sample.tMs;
+    if (policy.mode.kind === 'gated') {
+      tMs = Math.max(previousTime === undefined ? 0 : previousTime + 1, Math.max(0, Math.round(policy.mode.now() - policy.mode.startedAt)));
+      previousTime = tMs;
+    }
+    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline, luma, policy.mode.profile) : { changedPixels: 0, passed: true };
+    group.push({ tMs, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
+    if (group.length === policy.groupSize) {
+      const sending = group;
+      group = [];
+      if (policy.mode.kind !== 'gated' || baseline === undefined || sending.some((item) => item.passed)) {
+        const changedPixels = policy.mode.kind === 'gated' && baseline !== undefined ? Math.max(...sending.map((item) => item.changedPixels)) : undefined;
+        const frames: SampledFrame[] = [];
+        for (const item of sending) frames.push({ bytes: await jpeg(item.canvas), tMs: item.tMs });
+        const latest = sending.at(-1)!;
+        const encodedDetail = policy.detailEdgePx !== undefined ? await jpeg(latest.detail!) : undefined;
+        if (!policy.signal?.aborted) {
+          yield {
+            frames,
+            ...(encodedDetail ? { detail: encodedDetail } : {}),
+            ...(changedPixels !== undefined ? { changedPixels } : {}),
+          };
+        }
+        if (policy.mode.kind === 'gated' && latest.luma) baseline = latest.luma;
+      }
+    }
+  }
+  if (policy.flushPartial && group.length > 0) {
+    const frames: SampledFrame[] = [];
+    for (const item of group) frames.push({ bytes: await jpeg(item.canvas), tMs: item.tMs });
+    yield { frames };
+  }
+}
+
+/**
+ * The streaming seam: frames from a live track (a camera or screen share), in groups, each group to be ingested
+ * and composed as one live capture with no source.
  *
  * @throws Where the browser cannot read frames from a track
  *         (`MediaStreamTrackProcessor` — Chromium and Electron have it).
@@ -142,38 +293,63 @@ export async function* captureFrames(
   track: MediaStreamTrack,
   policy: { fps: number; groupSize: number; maxEdgePx: number; signal?: AbortSignal },
 ): AsyncGenerator<SampledFrame[]> {
-  const Processor = (globalThis as { MediaStreamTrackProcessor?: new (o: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
-  if (!Processor) throw new Error('This browser cannot read frames from a camera track.');
-  const reader = new Processor({ track }).readable.getReader();
-  const interval = 1_000_000 / policy.fps;
-  let first: number | null = null;
-  let next = 0;
-  let group: SampledFrame[] = [];
-  // Cancelling settles a read still waiting on the track, so an abort never waits for a frame.
-  const stop = () => { reader.cancel().catch(() => {}); };
-  policy.signal?.addEventListener('abort', stop, { once: true });
-  try {
-    while (!policy.signal?.aborted) {
-      const { value: frame, done } = await reader.read();
-      if (done || !frame) break;
-      try {
-        first ??= frame.timestamp;
-        const elapsed = frame.timestamp - first;
-        if (elapsed < next) continue;
-        // The next sample time after this frame, so a late frame never lets a burst through behind it.
-        next = (Math.floor(elapsed / interval) + 1) * interval;
-        const size = fitEdge(frame.displayWidth, frame.displayHeight, policy.maxEdgePx);
-        const canvas = new OffscreenCanvas(size.width, size.height);
-        canvas.getContext('2d')!.drawImage(frame, 0, 0, size.width, size.height);
-        group.push({ bytes: await jpeg(canvas), tMs: Math.round((frame.timestamp - first) / 1000) });
-      } finally {
-        frame.close();
-      }
-      if (group.length === policy.groupSize) { yield group; group = []; }
-    }
-    if (group.length > 0) yield group;
-  } finally {
-    policy.signal?.removeEventListener('abort', stop);
-    await reader.cancel().catch(() => {});
+  for await (const group of captureGroups(track, {
+    fps: policy.fps,
+    groupSize: policy.groupSize,
+    frameEdgePx: policy.maxEdgePx,
+    mode: { kind: 'all' },
+    flushPartial: true,
+    ...(policy.signal ? { signal: policy.signal } : {}),
+  })) {
+    yield group.frames;
+  }
+}
+
+/** A group of live frames ready to upload: the frame-edge JPEGs, their times, the detail JPEG, and telemetry. */
+export interface CapturedLiveGroup {
+  frames: SampledFrame[];
+  detail: Uint8Array;
+  changedPixels?: number;
+}
+
+export interface LiveCapturePolicy {
+  fps: number;
+  groupSize: number;
+  frameEdgePx: number;
+  detailEdgePx: number;
+  profile: VideoGateProfile;
+  startedAt: number;
+  now?: () => number;
+  signal?: AbortSignal;
+  onEnded?: () => void;
+}
+
+/**
+ * Capture a live video track as gated groups: 1 fps frames grouped by `groupSize`, compared in luma before any
+ * JPEG, with the latest frame of a sent group encoded at `detailEdgePx`. The first group always sends; later
+ * groups send when any frame moved enough pixels. A partial group is dropped on stop or track end.
+ */
+export async function* captureLiveFrames(
+  track: MediaStreamTrack,
+  policy: LiveCapturePolicy,
+): AsyncGenerator<CapturedLiveGroup> {
+  if (!Number.isSafeInteger(policy.groupSize) || policy.groupSize < 1) {
+    throw new RangeError(`captureLiveFrames: groupSize must be a positive whole number, not ${String(policy.groupSize)}`);
+  }
+  for await (const group of captureGroups(track, {
+    fps: policy.fps,
+    groupSize: policy.groupSize,
+    frameEdgePx: policy.frameEdgePx,
+    detailEdgePx: policy.detailEdgePx,
+    mode: { kind: 'gated', profile: policy.profile, startedAt: policy.startedAt, now: policy.now ?? (() => Date.now()) },
+    flushPartial: false,
+    ...(policy.signal ? { signal: policy.signal } : {}),
+    ...(policy.onEnded ? { onEnded: policy.onEnded } : {}),
+  })) {
+    yield {
+      frames: group.frames,
+      detail: group.detail!,
+      ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
+    };
   }
 }
