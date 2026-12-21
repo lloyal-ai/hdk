@@ -149,6 +149,10 @@ async function* sampledFrames(
   track: MediaStreamTrack,
   policy: { fps: number; signal?: AbortSignal; onEnded?: () => void },
 ): AsyncGenerator<SampledSource> {
+  if (track.readyState === 'ended') {
+    policy.onEnded?.();
+    return;
+  }
   const Processor = (globalThis as { MediaStreamTrackProcessor?: new (o: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } }).MediaStreamTrackProcessor;
   if (!Processor) throw new Error('This browser cannot read frames from a camera track.');
   const reader = new Processor({ track }).readable.getReader();
@@ -169,7 +173,10 @@ async function* sampledFrames(
   try {
     while (!policy.signal?.aborted && !ended) {
       const { value: frame, done } = await reader.read();
-      if (done || !frame) break;
+      if (done || !frame) {
+        if (!policy.signal?.aborted) onEnded();
+        break;
+      }
       let sampled = false;
       let tMs = 0;
       try {
@@ -225,8 +232,8 @@ interface CapturedGroup {
 
 /** The one live capture procedure: sample frames, size and encode them, gate them when asked, and group them. */
 async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolicy): AsyncGenerator<CapturedGroup> {
-  let group: { tMs: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
-  let baseline: Uint8Array | undefined;
+  let group: { tMs: number; width: number; height: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
+  let baseline: { luma: Uint8Array; width: number; height: number } | undefined;
   let previousTime: number | undefined;
   for await (const sample of sampledFrames(track, {
     fps: policy.fps,
@@ -236,25 +243,34 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     let canvas!: OffscreenCanvas;
     let detail: OffscreenCanvas | undefined;
     let luma: Uint8Array | undefined;
+    let size!: { width: number; height: number };
+    let resized = false;
     sample.copy((frame) => {
-      const size = fitEdge(frame.displayWidth, frame.displayHeight, policy.frameEdgePx);
+      size = fitEdge(frame.displayWidth, frame.displayHeight, policy.frameEdgePx);
+      resized = (group.length > 0 && (group[0]!.width !== size.width || group[0]!.height !== size.height))
+        || (baseline !== undefined && (baseline.width !== size.width || baseline.height !== size.height));
       canvas = new OffscreenCanvas(size.width, size.height);
       const context = canvas.getContext('2d')!;
       context.drawImage(frame, 0, 0, size.width, size.height);
       if (policy.mode.kind === 'gated') luma = lumaFromRgba(context.getImageData(0, 0, size.width, size.height).data);
-      if (policy.detailEdgePx !== undefined) {
+      const positionInGroup = resized ? 1 : group.length + 1;
+      if (policy.detailEdgePx !== undefined && positionInGroup === policy.groupSize) {
         const detailSize = fitEdge(frame.displayWidth, frame.displayHeight, policy.detailEdgePx);
         detail = new OffscreenCanvas(detailSize.width, detailSize.height);
         detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
       }
     });
+    if (resized) {
+      group = [];
+      baseline = undefined;
+    }
     let tMs = sample.tMs;
     if (policy.mode.kind === 'gated') {
       tMs = Math.max(previousTime === undefined ? 0 : previousTime + 1, Math.max(0, Math.round(policy.mode.now() - policy.mode.startedAt)));
       previousTime = tMs;
     }
-    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline, luma, policy.mode.profile) : { changedPixels: 0, passed: true };
-    group.push({ tMs, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
+    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, policy.mode.profile) : { changedPixels: 0, passed: true };
+    group.push({ tMs, width: size.width, height: size.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
     if (group.length === policy.groupSize) {
       const sending = group;
       group = [];
@@ -271,7 +287,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
-        if (policy.mode.kind === 'gated' && latest.luma) baseline = latest.luma;
+        if (policy.mode.kind === 'gated' && latest.luma) baseline = { luma: latest.luma, width: latest.width, height: latest.height };
       }
     }
   }
