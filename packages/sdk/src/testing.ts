@@ -72,6 +72,11 @@ function markerRefusal(prompt: string, inputs: readonly MultimodalInput[]): stri
   return markers === inputs.length ? null : `MtmdSource - media marker count (${markers}) does not match media count (${inputs.length})`;
 }
 
+/** The mock's one-cell-per-four-chars stand-in for tokenizer text cost. */
+function mockTextCells(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
 /** The kernel's refusal for a video it cannot lay out, or null. Same words as `MtmdSource`. */
 function videoRefusal(input: MultimodalInput): string | null {
   if (input instanceof Uint8Array || input.kind !== 'video') return null;
@@ -411,42 +416,44 @@ export class MockSessionContext implements SessionContext {
     media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
   } {
     const parts = prompt.split(MEDIA_MARKER);
-    const textChars = parts.reduce((sum, part) => sum + part.length, 0);
-    const textCells = Math.ceil(textChars / 4);
+    // Each marker-separated fragment is tokenized on its own: rounding the
+    // whole prompt once can leave a trailing fragment with no live cell after
+    // a media run and make an interior eviction look like a tail eviction.
+    const fragmentCells = parts.map(mockTextCells);
+    const textCells = fragmentCells.reduce((sum, cells) => sum + cells, 0);
     const media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }> = [];
-    let charsBefore = 0;
-    let mediaPositionsBefore = 0;
-    let mediaCellsTotal = 0;
-    let mediaPositionsTotal = 0;
-    for (let j = 0; j < inputs.length; j++) {
-      charsBefore += (parts[j] ?? '').length;
-      const input = inputs[j];
-      const mediaCells = this._mockMediaCost(input, this.mockImageCells);
-      const mediaPos = this._mockMediaCost(input, this.mockImagePositions);
-      const p0 = sep.length + Math.ceil(charsBefore / 4) + mediaPositionsBefore;
-      const p1 = p0 + mediaPos;
-      const runs = mediaCells > mediaPos ? [{ position: p0, cells: mediaCells }] : [];
-      media.push({ p0, p1, runs });
-      mediaPositionsBefore += mediaPos;
-      mediaCellsTotal += mediaCells;
-      mediaPositionsTotal += mediaPos;
-    }
-    const positionAdvance = sep.length + textCells + mediaPositionsTotal;
+    let cursor = sep.length;
     let maxCellOffset = sep.length > 0 ? sep.length - 1 : -1;
-    let previousEnd = sep.length;
-    for (const m of media) {
-      if (m.p0 > previousEnd) maxCellOffset = Math.max(maxCellOffset, m.p0 - 1);
-      if (m.runs.length > 0) {
-        for (const run of m.runs) maxCellOffset = Math.max(maxCellOffset, run.position);
-      } else if (m.p1 > m.p0) {
-        maxCellOffset = Math.max(maxCellOffset, m.p1 - 1);
+    let mediaCellsTotal = 0;
+    for (let j = 0; j <= inputs.length; j++) {
+      const fragment = fragmentCells[j] ?? 0;
+      if (fragment > 0) {
+        cursor += fragment;
+        maxCellOffset = Math.max(maxCellOffset, cursor - 1);
       }
-      previousEnd = m.p1;
+      if (j === inputs.length) break;
+      for (const segment of this._mockMediaSegments(inputs[j])) {
+        const p0 = cursor;
+        if (segment.kind === 'rows') {
+          const runs = segment.cells > segment.positions
+            ? [{ position: p0, cells: segment.cells }]
+            : [];
+          media.push({ p0, p1: p0 + segment.positions, runs });
+          if (runs.length > 0) {
+            maxCellOffset = Math.max(maxCellOffset, p0);
+          } else if (segment.positions > 0) {
+            maxCellOffset = Math.max(maxCellOffset, p0 + segment.positions - 1);
+          }
+        } else if (segment.positions > 0) {
+          maxCellOffset = Math.max(maxCellOffset, p0 + segment.positions - 1);
+        }
+        cursor += segment.positions;
+        mediaCellsTotal += segment.cells;
+      }
     }
-    if (positionAdvance > previousEnd) maxCellOffset = Math.max(maxCellOffset, positionAdvance - 1);
     return {
       tokensDecoded: sep.length + textCells + mediaCellsTotal,
-      positionAdvance,
+      positionAdvance: cursor,
       maxCellOffset,
       media,
     };
@@ -684,15 +691,53 @@ export class MockSessionContext implements SessionContext {
   /** Frames fused per chunk in a video; 2 stands in for a Qwen-VL projector, 1 for one without temporal merge. */
   mockVideoFrameMerge = 2;
 
-  /** A video's first frame stands alone before its first timestamp; the rest fuse in groups.
-   *  Its transcript is text, at the same one cell per 4 chars. */
-  private _mockMediaCost(input: MultimodalInput, imageCost: number): number {
-    if (isAudio(input)) return this.mockAudioCells;
-    if (input instanceof Uint8Array || input.kind !== 'video') return imageCost;
-    const rest = Math.max(0, input.frames.length - 1);
-    const frames = imageCost * (Math.min(1, input.frames.length) + Math.ceil(rest / this.mockVideoFrameMerge));
-    const transcript = Math.ceil((input.notes ?? []).map(n => n.text).join('').length / 4);
-    return frames + transcript;
+  /** Ordered media segments: image/audio are one rows segment; a video lays
+   *  out its frames and timeline text in order, mirroring mtmd's video_layout
+   *  (a timestamp crossing after the first frame at or past each interval takes
+   *  notes whose atMs is at or before that frame; remaining notes close the
+   *  video). Text breaks frame merging, and each frame chunk gets its own
+   *  positions and runs instead of collapsing the input into one run. */
+  private _mockMediaSegments(input: MultimodalInput): Array<{ kind: 'rows' | 'text'; cells: number; positions: number }> {
+    if (isAudio(input)) {
+      return [{ kind: 'rows', cells: this.mockAudioCells, positions: this.mockAudioCells }];
+    }
+    if (input instanceof Uint8Array || input.kind !== 'video') {
+      return [{ kind: 'rows', cells: this.mockImageCells, positions: this.mockImagePositions }];
+    }
+    const segments: Array<{ kind: 'rows' | 'text'; cells: number; positions: number }> = [];
+    const notes = [...(input.notes ?? [])].sort((a, b) => a.atMs - b.atMs);
+    let nextNote = 0;
+    const notesUntil = (stop: (note: { atMs: number }) => boolean): string => {
+      let text = '';
+      while (nextNote < notes.length && stop(notes[nextNote])) text += notes[nextNote++].text;
+      return text;
+    };
+    const pushText = (text: string): void => {
+      const cells = mockTextCells(text);
+      if (cells > 0) segments.push({ kind: 'text', cells, positions: cells });
+    };
+    let pendingFrames = 0;
+    const flushFrames = (): void => {
+      while (pendingFrames > 0) {
+        const frames = Math.min(pendingFrames, this.mockVideoFrameMerge);
+        pendingFrames -= frames;
+        segments.push({ kind: 'rows', cells: this.mockImageCells, positions: this.mockImagePositions });
+      }
+    };
+    const interval = input.timestampIntervalMs ?? 5000;
+    let nextTimestamp = interval > 0 && input.timestampsMs.length > 0 ? input.timestampsMs[0] : null;
+    for (let i = 0; i < input.frames.length; i++) {
+      pendingFrames++;
+      const t = input.timestampsMs[i];
+      if (nextTimestamp !== null && t >= nextTimestamp) {
+        flushFrames();
+        pushText(notesUntil((note) => note.atMs <= t));
+        nextTimestamp = nextTimestamp > Number.MAX_SAFE_INTEGER - interval ? null : nextTimestamp + interval;
+      }
+    }
+    flushFrames();
+    pushText(notesUntil(() => true));
+    return segments;
   }
 
   async _cellsMultimodal(

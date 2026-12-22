@@ -150,7 +150,7 @@ export interface DeltaOpts {
 export interface UserDeltaOpts extends DeltaOpts {
   tools?: string;
   system?: string;
-  /** Render a closed user turn: no system block and no generation prompt. */
+  /** Render a closed user turn: ignore system content, suppress the template's default system block, and omit the generation prompt. */
   closed?: boolean;
 }
 
@@ -163,12 +163,15 @@ function userTurnRequest(
   const fmtOpts: Record<string, unknown> = {};
   if (opts.tools) fmtOpts.tools = opts.tools;
   if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
-  const messages = opts.closed
-    ? [{ role: 'user', content: userContent }]
-    : [
-        { role: 'system', content: systemContent },
-        { role: 'user', content: userContent },
-      ];
+  // A closed turn keeps the leading empty system message on purpose: templates
+  // such as Qwen2.5 inject a default system block when the system message is
+  // absent, while liblloyal strips an empty system prefix. Ignoring opts.system
+  // and preserving that message suppresses the default without hardcoding a
+  // model-specific format.
+  const messages = [
+    { role: 'system', content: opts.closed ? '' : systemContent },
+    { role: 'user', content: userContent },
+  ];
   if (opts.closed) fmtOpts.addGenerationPrompt = false;
   return {
     messagesJson: JSON.stringify(messages),

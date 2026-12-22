@@ -307,7 +307,7 @@ describe('prefillUserMultimodal — a failed prefill never leaves a poisoned tru
 });
 
 describe('buildUserDeltaMultimodal — closed user turn', () => {
-  it('omits the system block and generation prompt, keeping one marker per input', () => {
+  it('omits system content and the generation prompt, keeping one marker per input', () => {
     const ctx = new MockSessionContext();
     let seenMessages = '';
     let seenOpts: Record<string, unknown> | undefined;
@@ -318,9 +318,9 @@ describe('buildUserDeltaMultimodal — closed user turn', () => {
       return orig(msgs, opts);
     };
     const d = buildUserDeltaMultimodal(ctx, 'frame', img(2), { closed: true });
-    const messages = JSON.parse(seenMessages) as Array<{ role: string }>;
-    expect(messages).toHaveLength(1);
-    expect(messages[0].role).toBe('user');
+    const messages = JSON.parse(seenMessages) as Array<{ role: string; content: unknown }>;
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(messages[0].content).toBe('');
     expect(seenOpts?.addGenerationPrompt).toBe(false);
     expect(markerCount(d.prompt)).toBe(2);
     expect(d.sep).toEqual(ctx.getTurnSeparator());
@@ -337,12 +337,33 @@ describe('buildUserDeltaMultimodal — closed user turn', () => {
       return orig(msgs, opts);
     };
     const d = buildUserDelta(ctx, 'frame', { closed: true, system: 'SYSTEM_SHOULD_NOT_APPEAR' });
-    const messages = JSON.parse(seenMessages) as Array<{ role: string }>;
-    expect(messages).toHaveLength(1);
-    expect(messages[0].role).toBe('user');
+    const messages = JSON.parse(seenMessages) as Array<{ role: string; content: unknown }>;
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(messages[0].content).toBe('');
     expect(seenOpts?.addGenerationPrompt).toBe(false);
     expect(d.generationPrompt).toBe('');
     expect(d.tokens).toEqual([...ctx.getTurnSeparator(), ...ctx.tokenizeSync(`<formatted>${seenMessages}</formatted>`, false)]);
+  });
+
+  it('keeps an empty leading system message so a template cannot inject its default system block', () => {
+    const ctx = new MockSessionContext();
+    let seenMessages = '';
+    let seenPrompt = '';
+    const orig = ctx.formatChatSync.bind(ctx);
+    ctx.formatChatSync = (msgs: string, opts?: never) => {
+      seenMessages = msgs;
+      const messages = JSON.parse(msgs) as Array<{ role: string; content: unknown }>;
+      const prompt = messages[0]?.role === 'system' && messages[0].content === ''
+        ? '<|im_start|>user\nframe<|im_end|>'
+        : '<|im_start|>system\nDEFAULT TEMPLATE SYSTEM<|im_end|><|im_start|>user\nframe<|im_end|>';
+      seenPrompt = prompt;
+      return { ...orig(msgs, opts), prompt };
+    };
+    buildUserDelta(ctx, 'frame', { closed: true, system: 'SYSTEM_SHOULD_NOT_APPEAR' });
+    const messages = JSON.parse(seenMessages) as Array<{ role: string; content: unknown }>;
+    expect(messages[0]).toEqual({ role: 'system', content: '' });
+    expect(seenPrompt).not.toContain('DEFAULT TEMPLATE SYSTEM');
+    expect(seenPrompt).not.toContain('SYSTEM_SHOULD_NOT_APPEAR');
   });
 
   it('keeps the open-turn shape by default', () => {

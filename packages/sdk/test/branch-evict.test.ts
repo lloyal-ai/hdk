@@ -6,6 +6,14 @@ import { describe, it, expect } from 'vitest';
 import { MockSessionContext } from '../src/testing';
 import { Branch } from '../src/Branch';
 import { MEDIA_MARKER } from '../src/deltas';
+import type { MultimodalInput } from '../src/types';
+
+const video = (frames: number, notes?: Array<{ atMs: number; text: string }>): MultimodalInput => ({
+  kind: 'video',
+  frames: Array.from({ length: frames }, (_, i) => new Uint8Array([i])),
+  timestampsMs: Array.from({ length: frames }, (_, i) => i * 250),
+  ...(notes ? { notes } : {}),
+});
 
 function rig() {
   const ctx = new MockSessionContext({ nCtx: 4096 });
@@ -54,6 +62,92 @@ describe('Branch evict / ledger / revision', () => {
     parent.evictSync(media.p0, media.p0 + 1);
     expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
     expect(parent.ledger.map((x) => x.kind)).toEqual(['media', 'evicted']);
+  });
+
+  it('counts each marker-separated text fragment so trailing text keeps eviction interior', async () => {
+    const { ctx, parent } = rig();
+    const [r] = await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`a${MEDIA_MARKER}b`], [[new Uint8Array([1])]],
+    );
+    const media = parent.ledger.find((x) => x.kind === 'media')!;
+    expect(media.p0).toBe(1);
+    expect(media.p1).toBe(1 + ctx.mockImagePositions);
+    expect(r.tokensDecoded).toBe(2 + ctx.mockImageCells);
+    expect(r.positionAdvance).toBe(2 + ctx.mockImagePositions);
+
+    const before = ctx.cellsUsed;
+    parent.evictSync(media.p0, media.p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('gives each video frame chunk its own positions and refunds only the evicted chunk', async () => {
+    const { ctx, parent } = rig();
+    await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`watch ${MEDIA_MARKER} done`], [[video(4)]],
+    );
+    const media = parent.ledger.filter((x) => x.kind === 'media');
+    expect(media).toHaveLength(3);
+    expect(media.map((m) => m.runs[0].cells)).toEqual([ctx.mockImageCells, ctx.mockImageCells, ctx.mockImageCells]);
+    expect(media[1].p0 - media[0].p0).toBe(ctx.mockImagePositions);
+
+    const before = ctx.cellsUsed;
+    parent.evictSync(media[0].p0, media[0].p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('allows an early video chunk without trailing text while refusing the tail chunk', async () => {
+    const { ctx, parent } = rig();
+    await ctx._storePrefillMultimodal([parent.handle], [[]], [MEDIA_MARKER], [[video(4)]]);
+    const media = parent.ledger.filter((x) => x.kind === 'media');
+    expect(media).toHaveLength(3);
+
+    expect(() => parent.evictSync(media[2].p0, media[2].p0 + 1))
+      .toThrow(/range reaches the tail of the sequence/);
+    const before = ctx.cellsUsed;
+    parent.evictSync(media[0].p0, media[0].p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('places a video note at its timestamp instead of after every frame chunk', async () => {
+    const { ctx, parent } = rig();
+    await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`watch ${MEDIA_MARKER}`],
+      [[video(4, [{ atMs: 0, text: ' Speech: "one, two, three"' }])]],
+    );
+    const media = parent.ledger.filter((x) => x.kind === 'media');
+    expect(media).toHaveLength(3);
+
+    // The note joins the first timestamp after frame 0, before the later
+    // chunks, so the last chunk is still the tail.
+    expect(() => parent.evictSync(media[2].p0, media[2].p0 + 1))
+      .toThrow(/range reaches the tail of the sequence/);
+    const before = ctx.cellsUsed;
+    parent.evictSync(media[0].p0, media[0].p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('keeps a closing video note after the last chunk so the last chunk is interior', async () => {
+    const { ctx, parent } = rig();
+    await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`watch ${MEDIA_MARKER}`],
+      [[video(4, [{ atMs: 1000, text: ' Speech: "one, two, three"' }])]],
+    );
+    const media = parent.ledger.filter((x) => x.kind === 'media');
+    expect(media).toHaveLength(3);
+
+    const before = ctx.cellsUsed;
+    parent.evictSync(media[2].p0, media[2].p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
   });
 
   it('treats an M-RoPE image at the tail as the tail cell, not position-1', async () => {
