@@ -185,6 +185,21 @@ function copyLedger(records: readonly BranchLedgerRecord[]): BranchLedgerRecord[
   return records.map((r) => ({ ...r, runs: r.runs.map((run) => ({ ...run })) }));
 }
 
+/** Shared numeric boundary guard for mock arguments: finite, integral and in range. */
+function requireIntegerInRange(value: number, minimum: number, maximum: number, message: string): void {
+  if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(message);
+}
+
+function requireBranchHandle(handle: number, who: string): void {
+  requireIntegerInRange(handle, 0, 0xffffffff, `${who}: handle must be a 32-bit unsigned integer`);
+}
+
+function requireBranchRange(p0: number, p1: number, who: string): void {
+  const message = `${who}: positions must be finite 32-bit integers`;
+  requireIntegerInRange(p0, -2147483648, 2147483647, message);
+  requireIntegerInRange(p1, -2147483648, 2147483647, message);
+}
+
 export class MockSessionContext implements SessionContext {
   // ── KV pressure state (mutable — configure before test run) ───
   nCtx: number;
@@ -283,6 +298,22 @@ export class MockSessionContext implements SessionContext {
     return handle;
   }
 
+  /** Unlink a branch from its parent's child set without disposing it. */
+  private _unlinkFromParent(handle: number): void {
+    const b = this._branches.get(handle);
+    if (!b || !b.parentHandle) return;
+    const parent = this._branches.get(b.parentHandle);
+    if (parent) parent.children.delete(handle);
+  }
+
+  /** One branch teardown: mark disposed and unlink it from its parent. */
+  private _disposeBranch(handle: number): void {
+    const b = this._branches.get(handle);
+    if (!b || b.disposed) return;
+    b.disposed = true;
+    this._unlinkFromParent(handle);
+  }
+
   _branchPrune(handle: number): void {
     const b = this._branches.get(handle);
     // A stale handle is INERT, mirroring the kernel: `reset_slot` bumps the
@@ -295,12 +326,7 @@ export class MockSessionContext implements SessionContext {
     // calculation evict uses (positions + media rows - evictions above fork).
     const unique = this._mockLedgerLiveCells(b, b.forkHead, b.position);
     this.cellsUsed = Math.max(0, this.cellsUsed - unique);
-    b.disposed = true;
-    // Remove from parent's children
-    if (b.parentHandle) {
-      const parent = this._branches.get(b.parentHandle);
-      if (parent) parent.children.delete(handle);
-    }
+    this._disposeBranch(handle);
   }
 
   _branchPruneSubtree(handle: number): void {
@@ -332,8 +358,7 @@ export class MockSessionContext implements SessionContext {
     a!.sampleFirst = p!.sampleFirst;
     a!.turn = p!.turn ? { ...p!.turn, inherited: false } : undefined;
     a!.revision++;
-    p!.disposed = true;
-    a!.children.delete(childHandle);
+    this._disposeBranch(childHandle);
   }
 
   /** Mirror the kernel's ledger cost for [p0, p1) on this mock branch. */
@@ -382,6 +407,7 @@ export class MockSessionContext implements SessionContext {
   private _mockLayout(sep: number[], prompt: string, inputs: MultimodalInput[]): {
     tokensDecoded: number;
     positionAdvance: number;
+    maxCellOffset: number;
     media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
   } {
     const parts = prompt.split(MEDIA_MARKER);
@@ -405,9 +431,23 @@ export class MockSessionContext implements SessionContext {
       mediaCellsTotal += mediaCells;
       mediaPositionsTotal += mediaPos;
     }
+    const positionAdvance = sep.length + textCells + mediaPositionsTotal;
+    let maxCellOffset = sep.length > 0 ? sep.length - 1 : -1;
+    let previousEnd = sep.length;
+    for (const m of media) {
+      if (m.p0 > previousEnd) maxCellOffset = Math.max(maxCellOffset, m.p0 - 1);
+      if (m.runs.length > 0) {
+        for (const run of m.runs) maxCellOffset = Math.max(maxCellOffset, run.position);
+      } else if (m.p1 > m.p0) {
+        maxCellOffset = Math.max(maxCellOffset, m.p1 - 1);
+      }
+      previousEnd = m.p1;
+    }
+    if (positionAdvance > previousEnd) maxCellOffset = Math.max(maxCellOffset, positionAdvance - 1);
     return {
       tokensDecoded: sep.length + textCells + mediaCellsTotal,
-      positionAdvance: sep.length + textCells + mediaPositionsTotal,
+      positionAdvance,
+      maxCellOffset,
       media,
     };
   }
@@ -426,6 +466,8 @@ export class MockSessionContext implements SessionContext {
   }
 
   _branchEvict(handle: number, p0: number, p1: number): void {
+    requireBranchHandle(handle, '_branchEvict');
+    requireBranchRange(p0, p1, '_branchEvict');
     const refuse = (why: string): never => { throw new Error(`_branchEvict: evict: ${why}`); };
     const b = this._branches.get(handle);
     if (!b || b.disposed) refuse('invalid branch handle');
@@ -605,9 +647,12 @@ export class MockSessionContext implements SessionContext {
 
       const b = this._branches.get(handles[i]);
       if (b && !b.disposed) {
+        const base = b.position;
         this._recordMockMedia(b, layout);
         b.position += positionAdvance;
-        if (positionAdvance > 0) b.maxPosition = Math.max(b.maxPosition, b.position - 1);
+        if (layout.maxCellOffset >= 0) {
+          b.maxPosition = Math.max(b.maxPosition, base + layout.maxCellOffset);
+        }
         b.revision++;
         this.cellsUsed += tokensDecoded;
         if (b.turn && positionAdvance > 0) b.turn = { ...b.turn, prefilled: true };
@@ -758,7 +803,20 @@ export class MockSessionContext implements SessionContext {
     };
   }
 
-  _storeRetainOnly(handle: number): void { this._changed(handle); }
+  _storeRetainOnly(handle: number): void {
+    const winner = this._branches.get(handle);
+    if (!winner || winner.disposed) throw new Error('retainOnly: invalid winner handle');
+    for (const [h, b] of this._branches) {
+      if (h === handle || b.disposed) continue;
+      this._disposeBranch(h);
+    }
+    this._unlinkFromParent(handle);
+    winner.parentHandle = 0;
+    winner.forkHead = 0;
+    winner.children.clear();
+    winner.revision++;
+    this.cellsUsed = this._mockLedgerLiveCells(winner, winner.floor, winner.position);
+  }
   /** Vacant sequences: the budget less the live branches; unbudgeted ⇒ effectively unbounded. */
   _storeAvailable(): number { return this.nSeqMax === undefined ? Number.MAX_SAFE_INTEGER : Math.max(0, this.nSeqMax - this._live()); }
 

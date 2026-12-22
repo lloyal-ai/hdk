@@ -42,7 +42,7 @@ describe('Branch evict / ledger / revision', () => {
     const { ctx, parent } = rig();
     await parent.prefill([1, 2]);
     const [r] = await ctx._storePrefillMultimodal(
-      [parent.handle], [[]], [`look ${MEDIA_MARKER}`], [[new Uint8Array([1])]],
+      [parent.handle], [[]], [`look ${MEDIA_MARKER} done`], [[new Uint8Array([1])]],
     );
     expect(r.tokensDecoded).toBeGreaterThan(r.positionAdvance);
     const media = parent.ledger[0];
@@ -54,6 +54,68 @@ describe('Branch evict / ledger / revision', () => {
     parent.evictSync(media.p0, media.p0 + 1);
     expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
     expect(parent.ledger.map((x) => x.kind)).toEqual(['media', 'evicted']);
+  });
+
+  it('treats an M-RoPE image at the tail as the tail cell, not position-1', async () => {
+    const { ctx, parent } = rig();
+    await parent.prefill([1, 2]);
+    await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`look ${MEDIA_MARKER}`], [[new Uint8Array([1])]],
+    );
+    const media = parent.ledger[0];
+    const before = [ctx.cellsUsed, parent.revision, parent.ledger];
+    expect(() => parent.evictSync(media.p0, media.p0 + 1)).toThrow(/range reaches the tail of the sequence/);
+    expect([ctx.cellsUsed, parent.revision, parent.ledger]).toEqual(before);
+
+    const trailing = rig();
+    await trailing.parent.prefill([1, 2]);
+    const [r] = await trailing.ctx._storePrefillMultimodal(
+      [trailing.parent.handle], [[]], [`look ${MEDIA_MARKER} done`], [[new Uint8Array([1])]],
+    );
+    const media2 = trailing.parent.ledger[0];
+    const cellsBefore = trailing.ctx.cellsUsed;
+    trailing.parent.evictSync(media2.p0, media2.p0 + 1);
+    expect(trailing.ctx.cellsUsed).toBe(cellsBefore - media2.runs[0].cells);
+    expect(r.tokensDecoded).toBeGreaterThan(0);
+  });
+
+  it('refuses non-integer, non-finite and out-of-range positions and handles', async () => {
+    const { ctx, parent } = rig();
+    await parent.prefill([1, 2, 3]);
+    const bad: Array<[number, number]> = [
+      [Number.NaN, 1],
+      [0.5, 1],
+      [1, 1.5],
+      [4294967297, 4294967298],
+      [0, Number.POSITIVE_INFINITY],
+    ];
+    for (const [p0, p1] of bad) {
+      expect(() => parent.evictSync(p0, p1)).toThrow(/positions must be finite 32-bit integers/);
+    }
+    expect(() => (ctx as unknown as { _branchEvict(h: number, p0: number, p1: number): void })
+      ._branchEvict(4294967297, 1, 2)).toThrow(/handle must be a 32-bit unsigned integer/);
+    parent.pruneSync();
+  });
+
+  it('mirrors floor refusal and retainOnly books', async () => {
+    const ctx = new MockSessionContext({ nCtx: 4096 });
+    const root = Branch.create(ctx as never, 7, {});
+    await root.prefill([1, 2]);
+    expect(ctx.cellsUsed).toBe(2);
+    expect(() => root.evictSync(6, 8)).toThrow(/below the branch's owned prefix/);
+    root.evictSync(7, 8);
+    expect(ctx.cellsUsed).toBe(1);
+
+    const child = await root.fork();
+    await child.prefill([3]);
+    expect(ctx.cellsUsed).toBe(2);
+    ctx._storeRetainOnly(child.handle);
+    expect(ctx._branchIsActive(root.handle)).toBe(false);
+    expect(root.children).toEqual([]);
+    expect(child.forkHead).toBe(0);
+    expect(ctx.cellsUsed).toBe(2);
+    child.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
   });
 
   it('mirrors the refusal order and changes nothing on refusal', async () => {
