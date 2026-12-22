@@ -818,6 +818,20 @@ export interface SamplingParams {
   advanced?: AdvancedSamplingParams;
 }
 
+/** One run of media cells at one position (M-RoPE puts many cells at a base position). */
+export interface BranchLedgerRun {
+  position: number;
+  cells: number;
+}
+
+/** One immutable KV-ledger record: a landed media segment or an accepted eviction. */
+export interface BranchLedgerRecord {
+  kind: 'media' | 'evicted';
+  p0: number;
+  p1: number;
+  runs: BranchLedgerRun[];
+}
+
 /**
  * Inference context — the runtime surface for a loaded model
  *
@@ -1660,6 +1674,15 @@ export interface SessionContext {
 
   /** @internal */
   _branchFastForward(parent: number, child: number): void;
+
+  /** @internal */
+  _branchEvict(handle: number, p0: number, p1: number): void;
+
+  /** @internal */
+  _branchRevision(handle: number): number;
+
+  /** @internal */
+  _branchLedger(handle: number): BranchLedgerRecord[];
 
   /** @internal */
   _branchParent(handle: number): number;

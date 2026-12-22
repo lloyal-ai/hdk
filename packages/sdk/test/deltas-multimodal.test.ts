@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { MockSessionContext } from '../src/testing.js';
 import {
   mediaContent,
+  buildUserDelta,
   buildUserDeltaMultimodal,
   buildToolResultDeltaMultimodal,
   deltaCells,
@@ -302,5 +303,61 @@ describe('prefillUserMultimodal — a failed prefill never leaves a poisoned tru
     await expect(s.prefillUserMultimodal('first', img(1))).rejects.toThrow('decode exploded');
     expect(s.trunk).toBeNull();
     expect(pruned).toContain(ctx.multimodalPrefills[0].handles[0]);
+  });
+});
+
+describe('buildUserDeltaMultimodal — closed user turn', () => {
+  it('omits the system block and generation prompt, keeping one marker per input', () => {
+    const ctx = new MockSessionContext();
+    let seenMessages = '';
+    let seenOpts: Record<string, unknown> | undefined;
+    const orig = ctx.formatChatSync.bind(ctx);
+    ctx.formatChatSync = (msgs: string, opts?: never) => {
+      seenMessages = msgs;
+      seenOpts = opts;
+      return orig(msgs, opts);
+    };
+    const d = buildUserDeltaMultimodal(ctx, 'frame', img(2), { closed: true });
+    const messages = JSON.parse(seenMessages) as Array<{ role: string }>;
+    expect(messages).toHaveLength(1);
+    expect(messages[0].role).toBe('user');
+    expect(seenOpts?.addGenerationPrompt).toBe(false);
+    expect(markerCount(d.prompt)).toBe(2);
+    expect(d.sep).toEqual(ctx.getTurnSeparator());
+  });
+
+  it('shares the closed rule with the text user-turn builder', () => {
+    const ctx = new MockSessionContext();
+    let seenMessages = '';
+    let seenOpts: Record<string, unknown> | undefined;
+    const orig = ctx.formatChatSync.bind(ctx);
+    ctx.formatChatSync = (msgs: string, opts?: never) => {
+      seenMessages = msgs;
+      seenOpts = opts;
+      return orig(msgs, opts);
+    };
+    const d = buildUserDelta(ctx, 'frame', { closed: true, system: 'SYSTEM_SHOULD_NOT_APPEAR' });
+    const messages = JSON.parse(seenMessages) as Array<{ role: string }>;
+    expect(messages).toHaveLength(1);
+    expect(messages[0].role).toBe('user');
+    expect(seenOpts?.addGenerationPrompt).toBe(false);
+    expect(d.generationPrompt).toBe('');
+    expect(d.tokens).toEqual([...ctx.getTurnSeparator(), ...ctx.tokenizeSync(`<formatted>${seenMessages}</formatted>`, false)]);
+  });
+
+  it('keeps the open-turn shape by default', () => {
+    const ctx = new MockSessionContext();
+    let seenMessages = '';
+    let seenOpts: Record<string, unknown> | undefined;
+    const orig = ctx.formatChatSync.bind(ctx);
+    ctx.formatChatSync = (msgs: string, opts?: never) => {
+      seenMessages = msgs;
+      seenOpts = opts;
+      return orig(msgs, opts);
+    };
+    buildUserDeltaMultimodal(ctx, 'frame', img(1));
+    const messages = JSON.parse(seenMessages) as Array<{ role: string }>;
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+    expect(seenOpts?.addGenerationPrompt).toBeUndefined();
   });
 });

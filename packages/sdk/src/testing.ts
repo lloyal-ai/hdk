@@ -13,8 +13,7 @@
  * - Branch lifecycle: create, fork, prune with correct parent/child tracking
  * - Position tracking: advances on commit/prefill, forkHead set at fork time
  * - KV pressure: cellsUsed grows on commit/prefill and decrements on prune by
- *   what the branch charged: `(position - forkHead) + imgSlack`, the position
- *   delta plus the embedding slack its images left above it, matching
+ *   the live cells the branch's ledger charges above fork/floor, matching
  *   `BranchStore::release`
  * - Chat formatting: simple stubs returning a format value > 1
  *   (passes the tool-calling support check in agent-pool.ts)
@@ -57,6 +56,7 @@ import type {
   MultimodalPrefillResult,
   MultimodalInput,
   AudioLimits,
+  BranchLedgerRecord,
 } from './types.js';
 import { Branch } from './Branch.js';
 import { BranchStore } from './BranchStore.js';
@@ -107,12 +107,15 @@ export interface ScriptedTurn<T = unknown> {
 interface BranchState {
   position: number;
   forkHead: number;
+  /** The branch's creation position: cells below it were never booked (kernel `floor`). */
+  floor: number;
   parentHandle: number;
   children: Set<number>;
   disposed: boolean;
-  /** Cells the embedding rail charged this branch above its position advance
-   *  (the kernel's `img_slack_own`): refunded with the position delta on prune. */
-  imgSlack: number;
+  /** Persistent ledger records, oldest to newest (mock snapshot copy). */
+  ledger: BranchLedgerRecord[];
+  /** Highest live cell position the mock knows (tail guard for evict). */
+  maxPosition: number;
   /** Counts the changes a fast-forward would move (the kernel's `revision`). */
   revision: number;
   /** The parent's revision when this branch was forked. */
@@ -177,6 +180,11 @@ function requireDistinctHandles(handles: number[], who: string): void {
   }
 }
 
+/** Deep copy of mock ledger records so forks keep an immutable prefix. */
+function copyLedger(records: readonly BranchLedgerRecord[]): BranchLedgerRecord[] {
+  return records.map((r) => ({ ...r, runs: r.runs.map((run) => ({ ...run })) }));
+}
+
 export class MockSessionContext implements SessionContext {
   // ── KV pressure state (mutable — configure before test run) ───
   nCtx: number;
@@ -228,10 +236,12 @@ export class MockSessionContext implements SessionContext {
     this._branches.set(handle, {
       position,
       forkHead: 0,
+      floor: position,
       parentHandle: 0,
       children: new Set(),
       disposed: false,
-      imgSlack: 0,
+      ledger: [],
+      maxPosition: position - 1,
       revision: 0,
       forkRevision: 0,
       poisoned: false,
@@ -257,10 +267,12 @@ export class MockSessionContext implements SessionContext {
     this._branches.set(handle, {
       position: parent.position,
       forkHead: parent.position,
+      floor: parent.floor,
       parentHandle,
       children: new Set(),
       disposed: false,
-      imgSlack: 0,
+      ledger: copyLedger(parent.ledger),
+      maxPosition: parent.maxPosition,
       revision: 0,
       forkRevision: parent.revision,
       poisoned: parent.poisoned,
@@ -279,9 +291,9 @@ export class MockSessionContext implements SessionContext {
     // twice is therefore safe THERE, and this mock must not be stricter than
     // the thing it stands in for.
     if (!b || b.disposed) return;
-    // Refund what this branch charged (matches C++ BranchStore::release): its
-    // unique positions plus the embedding slack its images left above them.
-    const unique = Math.max(0, b.position - b.forkHead) + b.imgSlack;
+    // Refund what this branch charged, derived from the same ledger cost
+    // calculation evict uses (positions + media rows - evictions above fork).
+    const unique = this._mockLedgerLiveCells(b, b.forkHead, b.position);
     this.cellsUsed = Math.max(0, this.cellsUsed - unique);
     b.disposed = true;
     // Remove from parent's children
@@ -314,13 +326,131 @@ export class MockSessionContext implements SessionContext {
     if (p!.forkHead !== a!.position) refuse('the parent has decoded since the fork');
     if (p!.forkRevision !== a!.revision) refuse('the parent has changed since the fork');
     a!.position = p!.position;
-    a!.imgSlack += p!.imgSlack;
+    a!.ledger = copyLedger(p!.ledger);
+    a!.maxPosition = p!.maxPosition;
     a!.sampling = p!.sampling;
     a!.sampleFirst = p!.sampleFirst;
     a!.turn = p!.turn ? { ...p!.turn, inherited: false } : undefined;
     a!.revision++;
     p!.disposed = true;
     a!.children.delete(childHandle);
+  }
+
+  /** Mirror the kernel's ledger cost for [p0, p1) on this mock branch. */
+  private _mockLedgerLiveCells(b: BranchState, p0: number, p1: number): number {
+    if (p1 <= p0) return 0;
+    const media = b.ledger.filter((r) => r.kind === 'media');
+    const evicted = b.ledger
+      .filter((r) => r.kind === 'evicted' && r.p1 > r.p0)
+      .map((r) => [r.p0, r.p1] as [number, number])
+      .sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    const merged: Array<[number, number]> = [];
+    for (const [a, z] of evicted) {
+      if (merged.length > 0 && a <= merged[merged.length - 1][1]) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], z);
+      } else {
+        merged.push([a, z]);
+      }
+    }
+    const costWithoutEvictions = (a: number, z: number): number => {
+      const lo = Math.max(a, b.floor);
+      const hi = z;
+      if (hi <= lo) return 0;
+      let cost = hi - lo;
+      for (const rec of media) {
+        const s = Math.max(lo, rec.p0);
+        const e = Math.min(hi, rec.p1);
+        if (e <= s || rec.runs.length === 0) continue;
+        cost -= e - s;
+        for (const run of rec.runs) {
+          if (run.position >= s && run.position < e) cost += run.cells;
+        }
+      }
+      return cost;
+    };
+    let total = costWithoutEvictions(p0, p1);
+    for (const [a, z] of merged) {
+      const s = Math.max(a, p0);
+      const e = Math.min(z, p1);
+      if (e <= s) continue;
+      total = Math.max(0, total - costWithoutEvictions(s, e));
+    }
+    return total;
+  }
+
+  /** One layout for both a mock multimodal prefill's charge and its ledger records. */
+  private _mockLayout(sep: number[], prompt: string, inputs: MultimodalInput[]): {
+    tokensDecoded: number;
+    positionAdvance: number;
+    media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
+  } {
+    const parts = prompt.split(MEDIA_MARKER);
+    const textChars = parts.reduce((sum, part) => sum + part.length, 0);
+    const textCells = Math.ceil(textChars / 4);
+    const media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }> = [];
+    let charsBefore = 0;
+    let mediaPositionsBefore = 0;
+    let mediaCellsTotal = 0;
+    let mediaPositionsTotal = 0;
+    for (let j = 0; j < inputs.length; j++) {
+      charsBefore += (parts[j] ?? '').length;
+      const input = inputs[j];
+      const mediaCells = this._mockMediaCost(input, this.mockImageCells);
+      const mediaPos = this._mockMediaCost(input, this.mockImagePositions);
+      const p0 = sep.length + Math.ceil(charsBefore / 4) + mediaPositionsBefore;
+      const p1 = p0 + mediaPos;
+      const runs = mediaCells > mediaPos ? [{ position: p0, cells: mediaCells }] : [];
+      media.push({ p0, p1, runs });
+      mediaPositionsBefore += mediaPos;
+      mediaCellsTotal += mediaCells;
+      mediaPositionsTotal += mediaPos;
+    }
+    return {
+      tokensDecoded: sep.length + textCells + mediaCellsTotal,
+      positionAdvance: sep.length + textCells + mediaPositionsTotal,
+      media,
+    };
+  }
+
+  /** Record media ledger entries for a successful mock multimodal prefill from its layout. */
+  private _recordMockMedia(b: BranchState, layout: ReturnType<MockSessionContext['_mockLayout']>): void {
+    const base = b.position;
+    for (const m of layout.media) {
+      b.ledger.push({
+        kind: 'media',
+        p0: base + m.p0,
+        p1: base + m.p1,
+        runs: m.runs.map((run) => ({ position: base + run.position, cells: run.cells })),
+      });
+    }
+  }
+
+  _branchEvict(handle: number, p0: number, p1: number): void {
+    const refuse = (why: string): never => { throw new Error(`_branchEvict: evict: ${why}`); };
+    const b = this._branches.get(handle);
+    if (!b || b.disposed) refuse('invalid branch handle');
+    if (p0 < 0 || p1 <= p0) refuse('requires p0 >= 0 and p1 > p0');
+    if (b!.poisoned) refuse('branch is poisoned by a failed decode; prune it');
+    if (this.embeddings) refuse('whole-stream context has no ledger');
+    if (p0 < Math.max(b!.forkHead, b!.floor)) refuse('range starts below the branch\'s owned prefix');
+    for (const ch of this._branchChildren(handle)) {
+      const child = this._branches.get(ch);
+      if (child && child.forkHead > p0) refuse('a live child shares cells in the range');
+    }
+    if (p1 > b!.maxPosition) refuse('range reaches the tail of the sequence');
+    const cost = this._mockLedgerLiveCells(b!, p0, p1);
+    this.cellsUsed = Math.max(0, this.cellsUsed - cost);
+    b!.ledger.push({ kind: 'evicted', p0, p1, runs: [] });
+    b!.revision++;
+  }
+
+  _branchRevision(handle: number): number {
+    return this._branches.get(handle)?.revision ?? 0;
+  }
+
+  _branchLedger(handle: number): BranchLedgerRecord[] {
+    const b = this._branches.get(handle);
+    return b ? copyLedger(b.ledger) : [];
   }
 
   _branchChildren(handle: number): number[] {
@@ -381,6 +511,7 @@ export class MockSessionContext implements SessionContext {
       const b = this._branches.get(h);
       if (b && !b.disposed) {
         b.position++;
+        b.maxPosition = Math.max(b.maxPosition, b.position - 1);
         b.revision++;
         this.cellsUsed++;
         if (b.turn) b.turn = { ...b.turn, written: b.turn.written + 1, prefilled: false, inherited: false };
@@ -394,6 +525,7 @@ export class MockSessionContext implements SessionContext {
       const b = this._branches.get(handles[i]);
       if (b && !b.disposed) {
         b.position += tokenArrays[i].length;
+        if (tokenArrays[i].length > 0) b.maxPosition = Math.max(b.maxPosition, b.position - 1);
         b.revision++;
         this.cellsUsed += tokenArrays[i].length;
         if (b.turn && tokenArrays[i].length > 0) b.turn = { ...b.turn, prefilled: true };
@@ -468,13 +600,14 @@ export class MockSessionContext implements SessionContext {
         });
         continue;
       }
-      const tokensDecoded = this._mockCost(sepTokens[i], prompts[i], inputs[i], this.mockImageCells);
-      const positionAdvance = this._mockCost(sepTokens[i], prompts[i], inputs[i], this.mockImagePositions);
+      const layout = this._mockLayout(sepTokens[i], prompts[i], inputs[i]);
+      const { tokensDecoded, positionAdvance } = layout;
 
       const b = this._branches.get(handles[i]);
       if (b && !b.disposed) {
+        this._recordMockMedia(b, layout);
         b.position += positionAdvance;
-        b.imgSlack += tokensDecoded - positionAdvance;
+        if (positionAdvance > 0) b.maxPosition = Math.max(b.maxPosition, b.position - 1);
         b.revision++;
         this.cellsUsed += tokensDecoded;
         if (b.turn && positionAdvance > 0) b.turn = { ...b.turn, prefilled: true };
@@ -502,16 +635,6 @@ export class MockSessionContext implements SessionContext {
     tokens: number[],
   ) => string | { message: string; rc?: number; partial?: boolean } | null;
 
-  /** Cells one multimodal prefill consumes. Text stands in at one cell per 4
-   *  chars, matching tokenizeSync, minus the markers the native walk replaces
-   *  with image rows. Shared by the prefill and the cost query so the mock
-   *  cannot quote one number and charge another — the property the real
-   *  `MtmdSource::cells()` guarantees by counting before it encodes. */
-  private _mockCost(sep: number[], prompt: string, inputs: MultimodalInput[], imageCost: number): number {
-    const textCells = Math.ceil(prompt.replace(/<__media__>/g, '').length / 4);
-    const mediaCells = inputs.reduce((sum, input) => sum + this._mockMediaCost(input, imageCost), 0);
-    return sep.length + textCells + mediaCells;
-  }
 
   /** Frames fused per chunk in a video; 2 stands in for a Qwen-VL projector, 1 for one without temporal merge. */
   mockVideoFrameMerge = 2;
@@ -536,7 +659,7 @@ export class MockSessionContext implements SessionContext {
     // The kernel prices by laying the input out, so what prefill refuses cannot be priced either.
     const refusal = markerRefusal(prompt, inputs) ?? inputs.map(videoRefusal).find(Boolean);
     if (refusal) throw new Error(refusal);
-    return this._mockCost(sepTokens, prompt, inputs, this.mockImageCells) + (this.embeddings ? this.mockSpecialTokens : 0);
+    return this._mockLayout(sepTokens, prompt, inputs).tokensDecoded + (this.embeddings ? this.mockSpecialTokens : 0);
   }
 
   /** The model's own special tokens an embedding context frames an input with (BOS and EOS). */

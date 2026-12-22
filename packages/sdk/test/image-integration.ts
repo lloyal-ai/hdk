@@ -157,3 +157,18 @@ test('a tool result can carry a video', async () => {
   assert.equal(delta.prompt.split('<__media__>').length - 1, 1, 'one marker for the whole video');
   assert.ok(await deltaCells(ctx, delta) > 0);
 });
+
+test('a closed multimodal user turn omits system and generation prompts and ends with the template terminator', () => {
+  const closed = buildUserDeltaMultimodal(ctx, 'Look at this frame.', [image], {
+    closed: true,
+    system: 'SYSTEM_SHOULD_NOT_APPEAR',
+    enableThinking: false,
+  });
+  assert.ok(!closed.prompt.includes('SYSTEM_SHOULD_NOT_APPEAR'), 'closed turn carries no system block');
+  assert.ok(!closed.prompt.includes('<|im_start|>system'), 'closed turn renders no system role');
+  assert.ok(!closed.prompt.includes('<|im_start|>assistant'), 'closed turn has no generation prompt');
+  assert.ok(closed.prompt.trimEnd().endsWith('<|im_end|>'),
+    `closed turn ends with the template terminator: ${JSON.stringify(closed.prompt.slice(-40))}`);
+  assert.equal((closed.prompt.match(/<__media__>/g) ?? []).length, 1, 'one marker per input');
+  assert.ok(closed.sep.length > 0, 'turn separator still precedes the delta');
+});

@@ -115,6 +115,17 @@ export interface MultimodalDeltaOpts extends DeltaOpts {
   audioLimits?: AudioLimits;
 }
 
+/** The multimodal user-turn delta shares the user-turn options with the text path. */
+export interface UserMultimodalDeltaOpts extends MultimodalDeltaOpts {
+  tools?: string;
+  system?: string;
+  /**
+   * Render a closed user turn: no system block and no generation prompt. The
+   * prompt ends with the active model template's turn terminator.
+   */
+  closed?: boolean;
+}
+
 /**
  * Options common to all delta builders.
  *
@@ -143,6 +154,33 @@ export interface DeltaOpts {
   enableThinking?: boolean;
 }
 
+/** Options shared by both user-turn delta builders. */
+export interface UserDeltaOpts extends DeltaOpts {
+  tools?: string;
+  system?: string;
+  /** Render a closed user turn: no system block and no generation prompt. */
+  closed?: boolean;
+}
+
+/** One user-turn rendering rule: message shape and format options for open or closed turns. */
+function userTurnRequest(
+  userContent: string | Array<{ type: string; text: string }>,
+  systemContent: string,
+  opts: { tools?: string; enableThinking?: boolean; closed?: boolean },
+): { messagesJson: string; fmtOpts: Record<string, unknown> } {
+  const fmtOpts: Record<string, unknown> = {};
+  if (opts.tools) fmtOpts.tools = opts.tools;
+  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
+  const messages = opts.closed
+    ? [{ role: 'user', content: userContent }]
+    : [
+        { role: 'system', content: systemContent },
+        { role: 'user', content: userContent },
+      ];
+  if (opts.closed) fmtOpts.addGenerationPrompt = false;
+  return { messagesJson: JSON.stringify(messages), fmtOpts };
+}
+
 /**
  * Build a token delta for a user turn
  *
@@ -167,18 +205,13 @@ export interface DeltaOpts {
 export function buildUserDelta(
   ctx: SessionContext,
   content: string,
-  opts: { tools?: string; system?: string } & DeltaOpts = {}
+  opts: UserDeltaOpts = {}
 ): { tokens: number[]; generationPrompt: string } {
   const sep = ctx.getTurnSeparator();
-  const fmtOpts: Record<string, unknown> = {};
-  if (opts.tools) fmtOpts.tools = opts.tools;
-  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
-  const { prompt, generationPrompt } = ctx.formatChatSync(
-    JSON.stringify([{ role: 'system', content: opts.system ?? '' }, { role: 'user', content }]),
-    fmtOpts
-  );
+  const { messagesJson, fmtOpts } = userTurnRequest(content, opts.system ?? '', opts);
+  const { prompt, generationPrompt } = ctx.formatChatSync(messagesJson, fmtOpts);
   const delta = ctx.tokenizeSync(prompt, false);
-  return { tokens: [...sep, ...delta], generationPrompt };
+  return { tokens: [...sep, ...delta], generationPrompt: opts.closed ? '' : generationPrompt };
 }
 
 /**
@@ -201,23 +234,15 @@ export function buildUserDeltaMultimodal(
   ctx: SessionContext,
   content: string,
   inputs: readonly MultimodalInput[],
-  opts: { tools?: string; system?: string } & MultimodalDeltaOpts = {}
+  opts: UserMultimodalDeltaOpts = {}
 ): MultimodalDelta {
   const sep = ctx.getTurnSeparator();
-  const fmtOpts: Record<string, unknown> = {};
-  if (opts.tools) fmtOpts.tools = opts.tools;
-  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
   // Defanged even with zero inputs: this delta always lands via the
   // multimodal prefill, whose native splitter sees the whole prompt —
   // system content included.
   const userContent = mediaContent(defangMarker(content), inputs);
-  const { prompt } = ctx.formatChatSync(
-    JSON.stringify([
-      { role: 'system', content: defangMarker(opts.system ?? '') },
-      { role: 'user', content: userContent },
-    ]),
-    fmtOpts
-  );
+  const { messagesJson, fmtOpts } = userTurnRequest(userContent, defangMarker(opts.system ?? ''), opts);
+  const { prompt } = ctx.formatChatSync(messagesJson, fmtOpts);
   return multimodalDelta(sep, prompt, inputs, opts.audioLimits);
 }
 
