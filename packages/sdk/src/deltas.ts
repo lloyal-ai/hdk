@@ -115,16 +115,8 @@ export interface MultimodalDeltaOpts extends DeltaOpts {
   audioLimits?: AudioLimits;
 }
 
-/** The multimodal user-turn delta shares the user-turn options with the text path. */
-export interface UserMultimodalDeltaOpts extends MultimodalDeltaOpts {
-  tools?: string;
-  system?: string;
-  /**
-   * Render a closed user turn: no system block and no generation prompt. The
-   * prompt ends with the active model template's turn terminator.
-   */
-  closed?: boolean;
-}
+/** The multimodal user-turn delta extends both the multimodal and user-turn options. */
+export interface UserMultimodalDeltaOpts extends MultimodalDeltaOpts, UserDeltaOpts {}
 
 /**
  * Options common to all delta builders.
@@ -166,8 +158,8 @@ export interface UserDeltaOpts extends DeltaOpts {
 function userTurnRequest(
   userContent: string | Array<{ type: string; text: string }>,
   systemContent: string,
-  opts: { tools?: string; enableThinking?: boolean; closed?: boolean },
-): { messagesJson: string; fmtOpts: Record<string, unknown> } {
+  opts: UserDeltaOpts,
+): { messagesJson: string; fmtOpts: Record<string, unknown>; generationPrompt: (fromTemplate: string) => string } {
   const fmtOpts: Record<string, unknown> = {};
   if (opts.tools) fmtOpts.tools = opts.tools;
   if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
@@ -178,7 +170,11 @@ function userTurnRequest(
         { role: 'user', content: userContent },
       ];
   if (opts.closed) fmtOpts.addGenerationPrompt = false;
-  return { messagesJson: JSON.stringify(messages), fmtOpts };
+  return {
+    messagesJson: JSON.stringify(messages),
+    fmtOpts,
+    generationPrompt: (fromTemplate) => (opts.closed ? '' : fromTemplate),
+  };
 }
 
 /**
@@ -208,10 +204,13 @@ export function buildUserDelta(
   opts: UserDeltaOpts = {}
 ): { tokens: number[]; generationPrompt: string } {
   const sep = ctx.getTurnSeparator();
-  const { messagesJson, fmtOpts } = userTurnRequest(content, opts.system ?? '', opts);
-  const { prompt, generationPrompt } = ctx.formatChatSync(messagesJson, fmtOpts);
-  const delta = ctx.tokenizeSync(prompt, false);
-  return { tokens: [...sep, ...delta], generationPrompt: opts.closed ? '' : generationPrompt };
+  const request = userTurnRequest(content, opts.system ?? '', opts);
+  const formatted = ctx.formatChatSync(request.messagesJson, request.fmtOpts);
+  const delta = ctx.tokenizeSync(formatted.prompt, false);
+  return {
+    tokens: [...sep, ...delta],
+    generationPrompt: request.generationPrompt(formatted.generationPrompt),
+  };
 }
 
 /**
