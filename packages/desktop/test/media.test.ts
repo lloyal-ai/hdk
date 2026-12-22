@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   choice: 0,
   sources: [] as { id: string; name: string }[],
   sourcesTypes: [] as string[][],
+  thumbnailSizes: [] as { width: number; height: number }[],
   sourcesError: null as Error | null,
   frameOwners: new Map<unknown, unknown>(),
 }));
@@ -40,8 +41,9 @@ vi.mock('electron', () => ({
     },
   },
   desktopCapturer: {
-    getSources: (opts: { types: string[] }) => {
+    getSources: (opts: { types: string[]; thumbnailSize?: { width: number; height: number } }) => {
       state.sourcesTypes.push(opts.types);
+      if (opts.thumbnailSize) state.thumbnailSizes.push(opts.thumbnailSize);
       if (state.sourcesError) return Promise.reject(state.sourcesError);
       return Promise.resolve(state.sources);
     },
@@ -142,6 +144,7 @@ afterEach(() => {
   state.choice = 0;
   state.sources = [];
   state.sourcesTypes = [];
+  state.thumbnailSizes = [];
   state.sourcesError = null;
   state.frameOwners.clear();
 });
@@ -158,6 +161,8 @@ describe('allowMedia permission policy', () => {
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(true);
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'video', isMainFrame: true } as never)).toBe(true);
     expect(handlers.check!(ours, 'display-capture', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: false } as never)).toBe(false);
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'video', isMainFrame: false } as never)).toBe(false);
     expect(handlers.check!(theirs, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
     expect(handlers.check!(null, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
@@ -174,7 +179,7 @@ describe('allowMedia permission policy', () => {
     expect(screen).not.toHaveBeenCalled();
 
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['audio'], isMainFrame: false })).toBe(false);
-    expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(true);
     expect(await askPermission(handlers, ours, 'media', { mediaTypes: ['video', 'unknown'] })).toBe(false);
     expect(await askPermission(handlers, theirs, 'media', { mediaTypes: ['audio'] })).toBe(false);
     expect(await askPermission(handlers, ours, 'geolocation')).toBe(false);
@@ -262,6 +267,8 @@ describe('display capture policy and picker', () => {
     const frame = fakeFrame(ours);
     state.sources = [SCREEN_1];
     allowMicrophone(session, (c) => c === ours, async () => true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(false);
     expect(await askDisplay(handlers, { frame })).toEqual([{}]);
     expect(state.sourcesTypes).toEqual([]);
   });
@@ -277,6 +284,8 @@ describe('display capture policy and picker', () => {
 
     state.sources = [SCREEN_1];
     expect(await askDisplay(handlers, { frame })).toEqual([{ video: SCREEN_1 }]);
+    expect(state.thumbnailSizes.length).toBeGreaterThan(0);
+    expect(state.thumbnailSizes.every((size) => size.width === 0 && size.height === 0)).toBe(true);
 
     state.sources = [SCREEN_1, SCREEN_2];
     state.choice = 1;
@@ -309,6 +318,7 @@ describe('display capture policy and picker', () => {
     });
     expect(await askDisplay(handlers, { frame })).toEqual([{ video: state.sources[1] }]);
     expect(order).toEqual(['screen', 'screen2', 'pick:2']);
+    expect(state.thumbnailSizes).toEqual([]);
     expect(state.sourcesTypes.at(-1)).toEqual(['screen', 'window']);
   });
 });
