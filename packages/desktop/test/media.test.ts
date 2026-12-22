@@ -161,6 +161,8 @@ describe('allowMedia permission policy', () => {
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(true);
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'video', isMainFrame: true } as never)).toBe(true);
     expect(handlers.check!(ours, 'display-capture', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: false } as never)).toBe(false);
     expect(handlers.check!(ours, 'media', 'http://localhost:5173', { mediaType: 'video', isMainFrame: false } as never)).toBe(false);
     expect(handlers.check!(theirs, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
     expect(handlers.check!(null, 'media', 'http://localhost:5173', { mediaType: 'audio', isMainFrame: true } as never)).toBe(false);
@@ -265,6 +267,8 @@ describe('display capture policy and picker', () => {
     const frame = fakeFrame(ours);
     state.sources = [SCREEN_1];
     allowMicrophone(session, (c) => c === ours, async () => true);
+    expect(handlers.check!(ours, 'media', 'http://localhost:5173', { isMainFrame: true } as never)).toBe(false);
+    expect(await askPermission(handlers, ours, 'media', { mediaTypes: [] })).toBe(false);
     expect(await askDisplay(handlers, { frame })).toEqual([{}]);
     expect(state.sourcesTypes).toEqual([]);
   });
@@ -314,6 +318,7 @@ describe('display capture policy and picker', () => {
     });
     expect(await askDisplay(handlers, { frame })).toEqual([{ video: state.sources[1] }]);
     expect(order).toEqual(['screen', 'screen2', 'pick:2']);
+    expect(state.thumbnailSizes).toEqual([]);
     expect(state.sourcesTypes.at(-1)).toEqual(['screen', 'window']);
   });
 });

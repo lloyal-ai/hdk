@@ -387,7 +387,7 @@ export function installMediaPolicy(
 
           let sources: DesktopCapturerSource[];
           try {
-            sources = await electron.desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } });
+            sources = await electron.desktopCapturer.getSources({ types, ...(customPicker ? {} : { thumbnailSize: { width: 0, height: 0 } }) });
           } catch {
             if (!customScreen) await screenConsent(contents).catch(() => false);
             settle({});
