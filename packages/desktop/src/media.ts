@@ -255,6 +255,20 @@ export function installMediaPolicy(
     return entry;
   };
 
+  /** Audio and video media requests only; a request with no media type is not a media grant. */
+  const allowsMedia = (entry: MediaPolicy, request: { mediaType?: unknown; mediaTypes?: readonly string[] }): boolean => {
+    const types = new Set<string>();
+    if (typeof request.mediaType === 'string') types.add(request.mediaType);
+    for (const type of request.mediaTypes ?? []) types.add(type);
+    if (types.size === 0) return false;
+    return [...types].every((type) => type === 'audio' || (entry.video && type === 'video'));
+  };
+
+  /** Electron's getDisplayMedia asks `media` with no type before the display handler; recognize it as a display request. */
+  const isDisplayRequest = (permission: string, details: { mediaType?: unknown; mediaTypes?: readonly string[] }): boolean =>
+    permission === 'display-capture'
+    || (permission === 'media' && details.mediaType === undefined && (details.mediaTypes?.length ?? 0) === 0);
+
   const checkHandler: CheckHandler = (contents, permission, requestingOrigin, details) => {
     const req = normalizeRequest(
       details?.requestingUrl,
@@ -264,10 +278,9 @@ export function installMediaPolicy(
     );
     const entry = authorize(contents, req);
     if (!entry) return false;
-    if (permission === 'media') {
-      return details?.mediaType === 'audio' || (entry.video && details?.mediaType === 'video');
-    }
-    return entry.display && (permission as string) === 'display-capture';
+    if (isDisplayRequest(permission, { ...(details?.mediaType !== undefined ? { mediaType: details.mediaType } : {}) })) return entry.display === true;
+    if (permission === 'media') return allowsMedia(entry, { ...(details?.mediaType !== undefined ? { mediaType: details.mediaType } : {}) });
+    return false;
   };
 
   const requestHandler: RequestHandler = (contents, permission, callback, details) => {
@@ -294,12 +307,15 @@ export function installMediaPolicy(
     const initial = canGrant();
     if (!initial) { settle(false); return; }
 
+    if (isDisplayRequest(permission, d ?? {})) {
+      const current = canGrant();
+      settle(current !== undefined && current.display === true);
+      return;
+    }
+
     if (permission === 'media') {
       const types = new Set(d?.mediaTypes ?? []);
-      if (types.size === 0) { settle(false); return; }
-      for (const type of types) {
-        if (type !== 'audio' && !(initial.video && type === 'video')) { settle(false); return; }
-      }
+      if (!allowsMedia(initial, { mediaTypes: [...types] })) { settle(false); return; }
       (async () => {
         const forMic = canGrant();
         if (!forMic) return false;
@@ -312,13 +328,6 @@ export function installMediaPolicy(
         (granted) => settle(granted === true && canGrant() !== undefined),
         () => settle(false),
       );
-      return;
-    }
-
-    if (permission === 'display-capture' && initial.display) {
-      // The display-media handler owns screen consent and the picker; this permission only
-      // authorizes the owned main frame to reach it.
-      settle(canGrant() !== undefined);
       return;
     }
 
@@ -378,7 +387,7 @@ export function installMediaPolicy(
 
           let sources: DesktopCapturerSource[];
           try {
-            sources = await electron.desktopCapturer.getSources({ types });
+            sources = await electron.desktopCapturer.getSources({ types, thumbnailSize: { width: 0, height: 0 } });
           } catch {
             if (!customScreen) await screenConsent(contents).catch(() => false);
             settle({});
