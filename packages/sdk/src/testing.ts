@@ -644,7 +644,7 @@ export class MockSessionContext implements SessionContext {
     for (let i = 0; i < handles.length; i++) {
       // Per-entry failure, the property the native worker guarantees: a bad
       // image reports on ITS OWN result and the cohort keeps going.
-      const failure = inputs[i].map(videoRefusal).find(Boolean) ?? this.mockMultimodalError?.(prompts[i], inputs[i]) ?? null;
+      const failure = markerRefusal(prompts[i], inputs[i]) ?? inputs[i].map(videoRefusal).find(Boolean) ?? this.mockMultimodalError?.(prompts[i], inputs[i]) ?? null;
       if (failure) {
         const f = typeof failure === 'string' ? { message: failure } : failure;
         const failed = this._branches.get(handles[i]);

@@ -163,6 +163,26 @@ describe('Branch evict / ledger / revision', () => {
     expect(ctx.cellsUsed).toBe(0);
   });
 
+  it('refuses unmatched media markers before charging or recording media', async () => {
+    const { ctx, parent } = rig();
+    const before = [ctx.cellsUsed, parent.position, parent.revision, parent.ledger];
+    const [tooMany] = await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [`one ${MEDIA_MARKER} two ${MEDIA_MARKER}`], [[new Uint8Array([1])]],
+    );
+    expect(tooMany.error).toMatch(/marker count \(2\) does not match media count \(1\)/);
+    expect(tooMany.tokensDecoded).toBe(0);
+    expect(tooMany.positionAdvance).toBe(0);
+    const [tooFew] = await ctx._storePrefillMultimodal(
+      [parent.handle], [[]], [MEDIA_MARKER], [
+        [new Uint8Array([1]), new Uint8Array([2])],
+      ],
+    );
+    expect(tooFew.error).toMatch(/marker count \(1\) does not match media count \(2\)/);
+    expect([ctx.cellsUsed, parent.position, parent.revision, parent.ledger]).toEqual(before);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
   it('returns native defaults for disposed branches and suppresses whole-stream ledgers', async () => {
     const { ctx, parent } = rig();
     await parent.prefill([1, 2]);
