@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/host",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "engines": {
     "node": ">=24"
   },
@@ -42,7 +42,7 @@
     "effection": "^4.2.0"
   },
   "devDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.2.0",
+    "@lloyal-labs/lloyal.node": "^4.3.0",
     "@lloyal-labs/sdk": "^5.2.0"
   },
   "files": [

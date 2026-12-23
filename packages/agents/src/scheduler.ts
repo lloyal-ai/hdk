@@ -226,13 +226,14 @@ export class DefaultScheduler implements Scheduler {
     for (let i = 0; i < pending.spine.length; i++) {
       const req = pending.spine[i]!;
       if (req.discarded) continue;
+      const cost = mutationCells(req);
       let admit = true;
       if (req.kind === 'evict') {
         if (topologyMoved || spineIsHeld) admit = false;
       } else if (req.rail === 'token') {
-        if (req.cells > headroom) admit = false;
+        if (cost > headroom) admit = false;
       } else {
-        if (topologyMoved || spineIsHeld || req.cells === undefined || req.cells > headroom || sequences < 1) admit = false;
+        if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
       }
       if (!admit) {
         for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
@@ -242,9 +243,8 @@ export class DefaultScheduler implements Scheduler {
       if (req.kind === 'evict') {
         topologyMoved = true;
       } else if (req.rail === 'token') {
-        headroom -= req.cells; room -= req.cells; spent += req.cells;
+        headroom -= cost; room -= cost; spent += cost;
       } else {
-        const cost = req.cells!;
         headroom -= cost; room -= cost; spent += cost; sequences -= 1; topologyMoved = true;
       }
     }
@@ -338,7 +338,7 @@ export class DefaultScheduler implements Scheduler {
     const reactivating = S.prefills.length > 0 || S.spawns.length > 0;
     const owed = owedParents(pending.spawns);
     const reclaiming = state.agents.some(a => reclaimable(a, owed));
-    const progress = reactivating || reclaiming || S.decode.length > 0
+    const progress = reactivating || reclaiming || S.spine.length > 0 || S.decode.length > 0
       || S.dispatch.length > 0 || state.inflight.size > 0 || remaining.retries.length > 0 || S.abandoned.length > 0
       || S.drops.length > 0 || S.finishes.length > 0;
     if (deferred.length > 0 && !progress) {

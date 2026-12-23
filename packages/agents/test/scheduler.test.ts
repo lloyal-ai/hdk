@@ -529,4 +529,17 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.drops.map(d => [d.agent.id, d.reason])).toEqual([[7, 'user_cancel']]);
     expect(S.halts).toEqual([a]);
   });
+
+  it('counts an admitted spine mutation as progress so a following queued mutation is carried, not rejected', () => {
+    const eviction = (p0: number) => ({
+      kind: 'evict' as const, p0, p1: p0 + 1,
+      resolve: () => {}, reject: () => {}, discarded: false,
+    });
+    const first = eviction(2);
+    const second = eviction(8);
+    const S = scheduler().schedule(state([], 8000, {}, { spine: [first, second] }), quiet);
+    expect(S.spine).toEqual([first]);
+    expect(S.remaining.spine).toEqual([second]);
+    expect(S.rejectedSpine).toEqual([]);
+  });
 });

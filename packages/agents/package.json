@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/lloyal-agents",
-  "version": "8.4.0",
+  "version": "8.4.1",
   "engines": {
     "node": ">=24"
   },
@@ -36,7 +36,7 @@
   },
   "dependencies": {
     "@lloyal-labs/media": "^0.5.0",
-    "@lloyal-labs/sdk": "^5.2.0",
+    "@lloyal-labs/sdk": "^5.4.0",
     "effection": "^4.2.0",
     "eta": "^4.5.1"
   },

@@ -1,4 +1,4 @@
-import { call, spawn, scoped } from 'effection';
+import { call, ensure, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
@@ -396,26 +396,30 @@ export class Executor {
    *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
   private *appendSpineMedia(req: Extract<SpineAppendRequest, { rail: 'media' }>): Operation<void> {
     const d = this.d;
-    let carrier: Branch | null = null;
-    try {
-      carrier = d.spine.forkSync();
-      const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
-      if (result?.error) {
-        const err = new Error(result.error);
-        if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
-        throw err;
+    yield* scoped(function* () {
+      let carrier: Branch | null = null;
+      try {
+        carrier = d.spine.forkSync();
+        yield* ensure(() => {
+          if (carrier && !carrier.disposed) carrier.pruneSync();
+        });
+        const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
+        if (result?.error) {
+          const err = new Error(result.error);
+          if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
+          throw err;
+        }
+        const before = d.spine.position;
+        d.spine.fastForwardSync(carrier);
+        const moved = d.spine.position - before;
+        req.resolve(moved);
+        d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
+      } catch (err) {
+        const e = toError(err);
+        req.reject(e);
+        d.emit.trace({ kind: 'closedTurnFailed', cells: req.cells ?? 0, reason: e.message });
       }
-      const before = d.spine.position;
-      d.spine.fastForwardSync(carrier);
-      const moved = d.spine.position - before;
-      req.resolve(moved);
-      d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
-    } catch (err) {
-      if (carrier && !carrier.disposed) carrier.pruneSync();
-      const e = toError(err);
-      req.reject(e);
-      d.emit.trace({ kind: 'closedTurnFailed', cells: req.cells ?? 0, reason: e.message });
-    }
+    });
   }
 
   /** Exact media-span eviction; the native contract owns the refusal reason. */

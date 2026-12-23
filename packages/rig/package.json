@@ -1,6 +1,6 @@
 {
   "name": "@lloyal-labs/rig",
-  "version": "8.3.0",
+  "version": "8.3.1",
   "engines": {
     "node": ">=24"
   },
@@ -51,8 +51,8 @@
     "@lloyal-labs/channel-verify": "^0.3.1",
     "@lloyal-labs/host": "^0.6.0",
     "@lloyal-labs/lloyal-agents": "^8.0.0",
-    "@lloyal-labs/media": "^0.5.0",
-    "@lloyal-labs/sdk": "^5.3.0",
+    "@lloyal-labs/media": "^0.5.1",
+    "@lloyal-labs/sdk": "^5.4.0",
     "@mozilla/readability": "^0.6.0",
     "effection": "^4.2.0",
     "ignore": "^7.0.5",
@@ -64,7 +64,7 @@
     "zod": "^4.6.5"
   },
   "peerDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.2.0",
+    "@lloyal-labs/lloyal.node": "^4.3.0",
     "onnxruntime-node": "^1.31.1",
     "sherpa-onnx-node": "^2.0.3"
   },

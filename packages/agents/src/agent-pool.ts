@@ -2,7 +2,7 @@ import { resource, ensure, createSignal, createChannel, createQueue, spawn, each
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
 import { buildTurnDelta, buildUserDeltaMultimodal } from '@lloyal-labs/sdk';
-import type { MultimodalInput } from '@lloyal-labs/sdk';
+import type { AudioLimits, MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
 import { availableAssets } from './available';
@@ -22,7 +22,7 @@ import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, emptyPending,
 } from './state';
 import type { PoolContext } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -340,11 +340,14 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[]) {
+      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
-        const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], { closed: true });
+        const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], {
+          closed: true,
+          ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
+        });
         return yield* action<number>((resolve, reject) => {
-          const req = { kind: 'append', rail: 'media', delta, resolve, reject, discarded: false } as { kind: 'append'; rail: 'media'; delta: ReturnType<typeof buildUserDeltaMultimodal>; cells?: number; resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean };
+          const req: Extract<SpineAppendRequest, { rail: 'media' }> = { kind: 'append', rail: 'media', delta, resolve, reject, discarded: false };
           pending.spine.push(req);
           wake.add();
           return () => { req.discarded = true; };
