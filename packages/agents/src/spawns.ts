@@ -38,6 +38,24 @@ export class ExtensionRefused extends Error {
   }
 }
 
+/** A closed multimodal turn the spine had no room for (or the spine topology was held) once nothing could
+ *  free it. Nothing was prefilled. Thrown from `PoolContext.appendClosedTurnToSpine`. */
+export class ClosedTurnRefused extends Error {
+  constructor(readonly cells: number) {
+    super(`useAgentPool: cannot fit closed multimodal spine turn (${cells} cells) — nothing left to free KV`);
+    this.name = 'ClosedTurnRefused';
+  }
+}
+
+/** An eviction the spine topology never released, or that the native contract refused. Thrown from
+ *  `PoolContext.evictMedia`; a refused admission has prefilled nothing and removed nothing. */
+export class EvictionRefused extends Error {
+  constructor(readonly reason: 'spine_held' | string, message = `useAgentPool: spine eviction refused: ${reason}`) {
+    super(message);
+    this.name = 'EvictionRefused';
+  }
+}
+
 /** A branch the spine did not take, and why. Thrown from `PoolContext.fastForwardSpine`; nothing was changed,
  *  so the agent and its branch are as they were and the orchestrator decides what becomes of them. */
 export class FastForwardRefused extends Error {

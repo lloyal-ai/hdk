@@ -27,6 +27,18 @@ async function jpeg(canvas: HTMLCanvasElement | OffscreenCanvas): Promise<Uint8A
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/** One encoding operation for a group of canvases, optionally with its detail canvas, in parallel. */
+async function encodeGroup(
+  items: readonly { canvas: HTMLCanvasElement | OffscreenCanvas; tMs: number }[],
+  detail?: HTMLCanvasElement | OffscreenCanvas,
+): Promise<{ frames: SampledFrame[]; detail?: Uint8Array }> {
+  const [frames, encodedDetail] = await Promise.all([
+    Promise.all(items.map(async (item): Promise<SampledFrame> => ({ bytes: await jpeg(item.canvas), tMs: item.tMs }))),
+    detail ? jpeg(detail) : Promise.resolve(undefined),
+  ]);
+  return { frames, ...(encodedDetail ? { detail: encodedDetail } : {}) };
+}
+
 /** Whether a decode failed because the platform's decoder refused the stream, rather than the file or the caller. */
 const platformRefused = (e: unknown): boolean => e instanceof DOMException && e.name === 'EncodingError';
 
@@ -250,7 +262,9 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       resized = (group.length > 0 && (group[0]!.width !== size.width || group[0]!.height !== size.height))
         || (baseline !== undefined && (baseline.width !== size.width || baseline.height !== size.height));
       canvas = new OffscreenCanvas(size.width, size.height);
-      const context = canvas.getContext('2d')!;
+      // Only the gated coarse canvas is read back for luma; a CPU-backed canvas avoids a GPU readback stall while
+      // a shared screen changes. Detail canvases are encoded only and keep the default backing.
+      const context = canvas.getContext('2d', policy.mode.kind === 'gated' ? { willReadFrequently: true } : undefined)!;
       context.drawImage(frame, 0, 0, size.width, size.height);
       if (policy.mode.kind === 'gated') luma = lumaFromRgba(context.getImageData(0, 0, size.width, size.height).data);
       const positionInGroup = resized ? 1 : group.length + 1;
@@ -276,14 +290,12 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       group = [];
       if (policy.mode.kind !== 'gated' || baseline === undefined || sending.some((item) => item.passed)) {
         const changedPixels = policy.mode.kind === 'gated' && baseline !== undefined ? Math.max(...sending.map((item) => item.changedPixels)) : undefined;
-        const frames: SampledFrame[] = [];
-        for (const item of sending) frames.push({ bytes: await jpeg(item.canvas), tMs: item.tMs });
         const latest = sending.at(-1)!;
-        const encodedDetail = policy.detailEdgePx !== undefined ? await jpeg(latest.detail!) : undefined;
+        const encoded = await encodeGroup(sending, policy.detailEdgePx !== undefined ? latest.detail : undefined);
         if (!policy.signal?.aborted) {
           yield {
-            frames,
-            ...(encodedDetail ? { detail: encodedDetail } : {}),
+            frames: encoded.frames,
+            ...(encoded.detail ? { detail: encoded.detail } : {}),
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
@@ -292,9 +304,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     }
   }
   if (policy.flushPartial && group.length > 0) {
-    const frames: SampledFrame[] = [];
-    for (const item of group) frames.push({ bytes: await jpeg(item.canvas), tMs: item.tMs });
-    yield { frames };
+    yield { frames: (await encodeGroup(group)).frames };
   }
 }
 

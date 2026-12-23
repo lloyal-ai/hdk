@@ -48,7 +48,7 @@ export type { VideoGateProfile } from './video-gate';
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
 // stamps, mixes and cuts, written once against it. The page's decoder is in `./client`.
 export {
-  clipDurationMs, clipEndSample, fitEdge, frameTimes, pcm16Wav, prepareVideo, quietestCut, sampleFrames,
+  clipDurationMs, clipEndSample, fitEdge, frameTimes, pcm16Wav, prepareVideo, quietChunks, quietestCut, sampleFrames,
   SoundtrackCutter, soundtrackDecimation, soundtrackWindowMs, soundtrackWindows,
 } from './clip';
 export type { ClipDecoder, DecodedSound, PreparedVideo, PrepareProgress, SampledFrame, ShownFrame, SoundtrackWindow } from './clip';

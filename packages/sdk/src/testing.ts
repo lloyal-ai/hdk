@@ -58,6 +58,7 @@ import type {
   AudioLimits,
   BranchLedgerRecord,
 } from './types.js';
+import { ledgerLiveCells } from './ledger.js';
 import { Branch } from './Branch.js';
 import { BranchStore } from './BranchStore.js';
 import { Session } from './Session.js';
@@ -337,7 +338,7 @@ export class MockSessionContext implements SessionContext {
     if (!b || b.disposed) return;
     // Refund what this branch charged, derived from the same ledger cost
     // calculation evict uses (positions + media rows - evictions above fork).
-    const unique = this._mockLedgerLiveCells(b, b.forkHead, b.position);
+    const unique = ledgerLiveCells(b.ledger, b.forkHead, b.position, b.floor);
     this.cellsUsed = Math.max(0, this.cellsUsed - unique);
     this._disposeBranch(handle);
   }
@@ -372,48 +373,6 @@ export class MockSessionContext implements SessionContext {
     a!.turn = p!.turn ? { ...p!.turn, inherited: false } : undefined;
     a!.revision++;
     this._disposeBranch(childHandle);
-  }
-
-  /** Mirror the kernel's ledger cost for [p0, p1) on this mock branch. */
-  private _mockLedgerLiveCells(b: BranchState, p0: number, p1: number): number {
-    if (p1 <= p0) return 0;
-    const media = b.ledger.filter((r) => r.kind === 'media');
-    const evicted = b.ledger
-      .filter((r) => r.kind === 'evicted' && r.p1 > r.p0)
-      .map((r) => [r.p0, r.p1] as [number, number])
-      .sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-    const merged: Array<[number, number]> = [];
-    for (const [a, z] of evicted) {
-      if (merged.length > 0 && a <= merged[merged.length - 1][1]) {
-        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], z);
-      } else {
-        merged.push([a, z]);
-      }
-    }
-    const costWithoutEvictions = (a: number, z: number): number => {
-      const lo = Math.max(a, b.floor);
-      const hi = z;
-      if (hi <= lo) return 0;
-      let cost = hi - lo;
-      for (const rec of media) {
-        const s = Math.max(lo, rec.p0);
-        const e = Math.min(hi, rec.p1);
-        if (e <= s || rec.runs.length === 0) continue;
-        cost -= e - s;
-        for (const run of rec.runs) {
-          if (run.position >= s && run.position < e) cost += run.cells;
-        }
-      }
-      return cost;
-    };
-    let total = costWithoutEvictions(p0, p1);
-    for (const [a, z] of merged) {
-      const s = Math.max(a, p0);
-      const e = Math.min(z, p1);
-      if (e <= s) continue;
-      total = Math.max(0, total - costWithoutEvictions(s, e));
-    }
-    return total;
   }
 
   /** One layout for both a mock multimodal prefill's charge and its ledger records. */
@@ -495,7 +454,7 @@ export class MockSessionContext implements SessionContext {
       if (child && child.forkHead > p0) refuse('a live child shares cells in the range');
     }
     if (p1 > b!.maxPosition) refuse('range reaches the tail of the sequence');
-    const cost = this._mockLedgerLiveCells(b!, p0, p1);
+    const cost = ledgerLiveCells(b!.ledger, p0, p1, b!.floor);
     this.cellsUsed = Math.max(0, this.cellsUsed - cost);
     b!.ledger.push({ kind: 'evicted', p0, p1, runs: [] });
     b!.revision++;
@@ -519,6 +478,13 @@ export class MockSessionContext implements SessionContext {
       const child = this._branches.get(h);
       return child && !child.disposed;
     });
+  }
+
+  /** The live cells this branch's ledger charges for [p0, p1), above its floor. */
+  _branchLiveCells(handle: number, p0 = 0, p1?: number): number {
+    const b = this._branches.get(handle);
+    if (!b || b.disposed) return 0;
+    return ledgerLiveCells(b.ledger, p0, p1 ?? b.position, b.floor);
   }
 
   // ── Scripted turns ───────────────────────────────────────────
@@ -872,7 +838,7 @@ export class MockSessionContext implements SessionContext {
     winner.forkHead = 0;
     winner.children.clear();
     winner.revision++;
-    this.cellsUsed = this._mockLedgerLiveCells(winner, winner.floor, winner.position);
+    this.cellsUsed = ledgerLiveCells(winner.ledger, winner.floor, winner.position, winner.floor);
   }
   /** Vacant sequences: the budget less the live branches; unbudgeted ⇒ effectively unbounded. */
   _storeAvailable(): number { return this.nSeqMax === undefined ? Number.MAX_SAFE_INTEGER : Math.max(0, this.nSeqMax - this._live()); }

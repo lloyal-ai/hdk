@@ -169,6 +169,9 @@ export class Agent {
   /** Parent branch handle — trace metadata for UI tree reconstruction */
   readonly parentId: number;
 
+  /** The parent spine's revision when this agent forked from it (stale-parent guard). */
+  readonly forkRevision: number;
+
   /** The KV sequence this agent owns */
   readonly branch: Branch;
 
@@ -297,6 +300,8 @@ export class Agent {
     prompt?: string;
     /** Optional non-enforcing ability label — see {@link assignedAbility}. */
     assignedAbility?: string | null;
+    /** The parent branch's revision at fork time; absent for hand-built test agents. */
+    forkRevision?: number;
     /** The clock `startedAt` stamps through — the pool passes its run clock
      *  (wall time minus paused spans) so time budgets never count a pause.
      *  @default performance.now */
@@ -310,6 +315,7 @@ export class Agent {
     this.prompt = opts.prompt ?? '';
     this.parent = opts.parent ?? null;
     this.assignedAbility = opts.assignedAbility ?? null;
+    this.forkRevision = opts.forkRevision ?? 0;
     this._clock = opts.clock ?? (() => performance.now());
   }
 

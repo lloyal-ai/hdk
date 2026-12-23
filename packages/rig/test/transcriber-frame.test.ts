@@ -14,6 +14,7 @@ function engine() {
   const live: LiveFrame = {
     sampleRate: 1000,
     window: 100,
+    maxReadSamples: 15_000,
     quietSeconds: 0.2,
     detect: () => (window) => window[0] !== 0,
     *read(samples, bias) {
@@ -96,6 +97,24 @@ describe('listening live, from the frame', () => {
     });
     expect(readings.map((reading) => reading.text)).toEqual(['200 samples, biased to lloyal', '300 samples, biased to lloyal']);
     expect(log).toEqual(['start 200', 'settled 200', 'start 300', 'settled 300']);
+  });
+
+  it('bounds a long live reading into recognizer chunks, cutting in the quiet tail where one exists', async () => {
+    const { transcriber, log } = engine();
+    const readings = await run(function* () {
+      const live = yield* transcriber.live!.listen();
+      // 16 s of speech at 1 kHz, with a quiet tail before the 15 s cap.
+      const track = new Float32Array(16_000).fill(1);
+      track.fill(0, 14_800, 15_000);
+      for (let at = 0; at < track.length; at += 100) live.hear(track.subarray(at, at + 100));
+      return yield* live.read(0, 16_000);
+    });
+    const starts = log.filter((line) => line.startsWith('start ')).map((line) => Number(line.slice(6)));
+    expect(starts.length).toBeGreaterThan(1);
+    expect(Math.max(...starts)).toBeLessThanOrEqual(15_000);
+    expect(starts.reduce((a, b) => a + b, 0)).toBe(16_000);
+    expect(starts[0]).toBe(14_820);
+    expect(readings.text).toBe('14820 samples 1180 samples');
   });
 
   it('hands over the sound it holds between two positions, as it reads it, and nothing it was not handed', async () => {
