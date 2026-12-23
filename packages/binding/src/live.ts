@@ -1,4 +1,4 @@
-import { asAttachment, timelineRefusal } from '@lloyal-labs/media';
+import { asAttachment, frameGroupRefusal } from '@lloyal-labs/media';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
 import type { BiasMechanism } from './voice';
@@ -184,7 +184,7 @@ const isTrackKind = (value: unknown): boolean => value === undefined || value ==
 const isVideoSource = (value: unknown): boolean => value === undefined || value === 'screen' || value === 'camera';
 /** Frame times must form a video timeline: whole milliseconds, strictly increasing. */
 const isTimes = (value: unknown, length: number): value is number[] =>
-  Array.isArray(value) && value.length === length && value.length > 0 && timelineRefusal(value) === undefined;
+  frameGroupRefusal(length, value) === undefined;
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {

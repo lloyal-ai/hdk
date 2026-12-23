@@ -15,7 +15,7 @@ import { AUDIO_MEDIA_TYPE, inspectPcmWav, recordingOf } from './audio';
 import type { AudioAdmission } from './audio';
 import { readBlob } from './store';
 import type { AttachmentStore } from './store';
-import { storedAsset } from './asset';
+import { assetFrom, storedAsset } from './asset';
 import { imageSize, PROJECTOR_FORMATS, VIDEO_CONTAINER_TYPES, sniffMediaType } from './media-type';
 import { asTranscript, asVideoMeta, followOneAnother, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE, withinClip } from './video-format';
 import type { Transcript, VideoMeta, VideoSampling } from './video-format';
@@ -55,11 +55,20 @@ export function markInterval(frameTimesMs: readonly number[], sampling: Pick<Vid
   return sampling.timestampIntervalMs > 0 ? Math.max(sampling.timestampIntervalMs, 2 * widestGap) : 0;
 }
 
+/** Why a frame group is not one root per whole-millisecond time, or undefined when it is. */
+export function frameGroupRefusal(rootCount: number, times: unknown): string | undefined {
+  if (!Number.isSafeInteger(rootCount) || rootCount <= 0 || !Array.isArray(times) || times.length !== rootCount) {
+    return 'one time per root (and at least one)';
+  }
+  return timelineRefusal(times);
+}
+
 /** The one representation an admitted image root carries, or a refusal naming the frame. */
 function checkFrameRoot(store: AttachmentStore, root: Attachment, index: number): { rep: Descriptor } | { refused: string } {
   const manifest = store.getManifest(root.digest);
   const reps = manifest ? representationsOf(manifest) : [];
-  if (reps.length !== 1 || !PROJECTOR_FORMATS.includes(reps[0].mediaType)) {
+  const asset = manifest ? assetFrom(manifest) : null;
+  if (!manifest || asset?.kind !== 'image' || reps.length !== 1 || !PROJECTOR_FORMATS.includes(reps[0].mediaType)) {
     return { refused: `frame ${index} is not an image root in this store` };
   }
   return { rep: reps[0] };
@@ -262,15 +271,22 @@ export function videoInput(
     throw new Error('videoInput: one time per frame (and at least one)');
   }
   const origin = opts.originMs ?? 0;
+  if (!isMs(origin)) throw new RangeError('videoInput: originMs must be a nonnegative safe integer');
+  const interval = opts.timestampIntervalMs ?? 0;
+  if (!isMs(interval)) throw new RangeError('videoInput: timestampIntervalMs must be a nonnegative safe integer');
   const relative = timestampsMs.map((t) => t - origin);
   const refused = timelineRefusal(relative);
   if (refused) throw new Error(`videoInput: ${refused}`);
+  const notes = (opts.notes ?? []).map((note) => ({ atMs: note.atMs - origin, text: note.text }));
+  for (const note of notes) {
+    if (!isMs(note.atMs)) throw new RangeError('videoInput: note times must be nonnegative safe integers after origin rebasing');
+  }
   return {
     kind: 'video',
     frames: [...frames],
     timestampsMs: relative,
-    timestampIntervalMs: opts.timestampIntervalMs ?? 0,
-    ...(opts.notes && opts.notes.length > 0 ? { notes: opts.notes.map((note) => ({ atMs: note.atMs - origin, text: note.text })) } : {}),
+    timestampIntervalMs: interval,
+    ...(notes.length > 0 ? { notes } : {}),
   };
 }
 

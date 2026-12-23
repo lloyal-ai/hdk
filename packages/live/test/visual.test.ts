@@ -29,7 +29,7 @@ const snapshotOf = (roots: readonly Attachment[], detail: Attachment): Perceptio
   window: { startMs: 0, endMs: 2_000 },
   observations: [{
     id: 'obs-1', source: 'screen', track: 'screen', timeMs: 1_000, endMs: 1_100,
-    timesMs: [1_000, 1_100], roots, detail,
+    timesMs: roots.map((_, i) => 1_000 + i * 100), roots, detail,
   }],
   transcripts: [],
   moments: [],
@@ -59,6 +59,13 @@ describe('prepareSnapshot', () => {
     const missing = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'c'.repeat(64)}`, size: 1 })!;
     expect(() => prepareSnapshot(store, snapshotOf([missing], detail))).toThrow();
     expect(() => prepareSnapshot(store, snapshotOf(roots, missing))).toThrow();
+  });
+
+  it('rejects surplus timestamps even on a single-frame observation', () => {
+    const { store, roots, detail } = storeAndRoots();
+    const bad = snapshotOf([roots[0]!], detail);
+    const surplus = { ...bad, observations: [{ ...bad.observations[0]!, timesMs: [1_000, 1_100] }] };
+    expect(() => prepareSnapshot(store, surplus)).toThrow(/one time per root/);
   });
 });
 

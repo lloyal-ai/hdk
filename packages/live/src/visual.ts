@@ -11,7 +11,7 @@
 import type { Operation } from 'effection';
 import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
-import { attachmentId, checkVideoFrames, materializeImages, videoInput } from '@lloyal-labs/media';
+import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { LivePerception } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
@@ -36,6 +36,8 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
   const roots: Attachment[] = [];
   const detailIds: string[] = [];
   for (const observation of snapshot.observations) {
+    const groupRefusal = frameGroupRefusal(observation.roots.length, observation.timesMs);
+    if (groupRefusal) throw new Error(`live visual: ${observation.id} ${groupRefusal}`);
     const checked = checkVideoFrames(store, observation.roots.map((root, i) => ({ root, tMs: observation.timesMs[i]! })));
     if ('refused' in checked) throw new Error(`live visual: ${observation.id} ${checked.refused}`);
     const frameInputs = materializeImages(store, observation.roots);

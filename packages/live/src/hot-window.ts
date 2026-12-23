@@ -3,7 +3,7 @@
  * snapshot projection. The stream owns source/track lifecycle and fact publication.
  */
 import type { LiveFrames, LiveHeard } from '@lloyal-labs/binding';
-import { attachmentId, timelineRefusal } from '@lloyal-labs/media';
+import { attachmentId, frameGroupRefusal } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 
 /** A track-local offset in milliseconds converted to the stream clock. */
@@ -92,6 +92,11 @@ export interface HotWindowOptions {
   slots?: number;
 }
 
+/** Inclusive overlap of two time spans. */
+export function spansOverlap(a0: number, a1: number, b0: number, b1: number): boolean {
+  return a0 <= b1 && a1 >= b0;
+}
+
 const copyObservation = (o: FrameObservation): FrameObservation => ({
   ...o,
   timesMs: [...o.timesMs],
@@ -134,10 +139,7 @@ export class HotWindow {
 
   /** Record one gated video frame group (already validated/admitted at live ingress). */
   observeFrames(source: string, group: FrameGroupInput, startedAtMs = 0, track = source): FrameObservation {
-    if (group.roots.length === 0 || group.times.length !== group.roots.length) {
-      throw new Error('HotWindow.observeFrames: one time per root (and at least one)');
-    }
-    const refused = timelineRefusal([...group.times]);
+    const refused = frameGroupRefusal(group.roots.length, group.times);
     if (refused) throw new Error(`HotWindow.observeFrames: ${refused}`);
     const timesMs = group.times.map((t) => trackStreamTime(startedAtMs, t));
     const observation: FrameObservation = {
@@ -266,7 +268,7 @@ export class HotWindow {
     chosen.sort(compareFrameObservations);
     const selected = chosen.slice(-slots).map(copyObservation);
     const transcripts = this.transcripts
-      .filter((t) => t.startMs <= window.endMs && t.endMs >= window.startMs)
+      .filter((t) => spansOverlap(t.startMs, t.endMs, window.startMs, window.endMs))
       .map((t) => ({ ...t }));
     const moments: MomentView[] = selected.map((o) => ({
       id: `moment-${o.id}`,
@@ -275,7 +277,7 @@ export class HotWindow {
       t1: o.endMs,
       frameIds: [o.id],
       detailIds: [attachmentId(o.detail)],
-      transcripts: transcripts.filter((t) => t.startMs <= Math.max(window.endMs, o.endMs) && t.endMs >= window.startMs),
+      transcripts: transcripts.filter((t) => spansOverlap(t.startMs, t.endMs, o.timeMs, o.endMs)),
     }));
     return {
       source: source ?? current?.source ?? selected[0]?.source ?? '',
