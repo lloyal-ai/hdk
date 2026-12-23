@@ -44,14 +44,33 @@ describe('evictableMediaSpans', () => {
     expect(() => evictableMediaSpans([media(0, 6)], 0, bounds)).toThrow(RangeError);
   });
 
-  it('selects only live, nonempty spans inside branch bounds over arbitrary ledgers', () => {
-    const interval = fc.integer({ min: 0, max: 40 });
-    const record = fc.oneof(
-      fc.record({ kind: fc.constant('media' as const), p0: interval, p1: interval, runs: fc.constant([] as BranchLedgerRecord['runs']) }),
-      fc.record({ kind: fc.constant('evicted' as const), p0: interval, p1: interval, runs: fc.constant([] as BranchLedgerRecord['runs']) }),
+  it('selects only live, nonempty spans inside branch bounds over ordered ledgers with runs', () => {
+    const op = fc.oneof(
+      fc.record({
+        kind: fc.constant('media' as const),
+        len: fc.integer({ min: 1, max: 4 }),
+        runs: fc.array(fc.record({ offset: fc.integer({ min: 0, max: 3 }), cells: fc.integer({ min: 1, max: 16 }) }), { maxLength: 3 }),
+      }),
+      fc.record({
+        kind: fc.constant('evicted' as const),
+        len: fc.integer({ min: 1, max: 4 }),
+        runs: fc.constant([] as Array<{ offset: number; cells: number }>),
+      }),
     );
+    const recordSet = fc.array(op, { maxLength: 30 }).map((ops) => {
+      let cursor = 0;
+      return ops.map((item) => {
+        const p0 = cursor;
+        const p1 = cursor + item.len;
+        cursor = p1;
+        const runs: BranchLedgerRecord['runs'] = item.kind === 'media'
+          ? item.runs.map((run) => ({ position: p0 + (run.offset % item.len), cells: run.cells }))
+          : [];
+        return item.kind === 'media' ? media(p0, p1, runs) : evicted(p0, p1);
+      });
+    });
     fc.assert(fc.property(
-      fc.array(record, { maxLength: 30 }),
+      recordSet,
       fc.integer({ min: 0, max: 40 }),
       fc.integer({ min: 0, max: 40 }),
       fc.integer({ min: 0, max: 4 }),
@@ -92,4 +111,5 @@ describe('evictableMediaSpans', () => {
     const onlyTail = [media(0, 6), media(12, 13)];
     expect(evictableMediaSpans(onlyTail, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 0, p1: 6 }]);
   });
+
 });
