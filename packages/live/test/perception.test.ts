@@ -15,8 +15,8 @@ function streamOf(
   active: Record<string, { source: string; startedAt: number; sampleRate: number }>,
 ) {
   const queue = createQueue<LiveFact, void>();
-  const videoTracks = new Map(Object.entries(active));
-  const trackMap = new Map(Object.entries(tracks));
+  const videoTracks = new Map(Object.entries(active).map(([name, info]) => [name, { ...info, track: name }]));
+  const trackMap = new Map(Object.entries(tracks).map(([name, info]) => [name, { ...info, track: name }]));
   const facts = { next: queue.next } as unknown as Parameters<typeof openLivePerception>[1];
   const stream = { tracks: trackMap, videoTracks: () => [...videoTracks.values()] } as unknown as LiveStream;
   return { stream, facts, videoTracks, emit(fact: LiveFact) { queue.add(fact); } };
@@ -114,6 +114,25 @@ describe('LivePerception', () => {
       yield* flush();
       expect(p.observedThrough('camera', 'camera')).toBe(-Infinity);
       expect(p.current('camera')).toBeUndefined();
+    });
+  });
+
+  it('excludes groups crossing the utterance cutoff and competes ring entries with retained frames', async () => {
+    const h = streamOf(
+      { camera: { source: 'camera', startedAt: 0, sampleRate: 16_000 }, screen: { source: 'screen', startedAt: 5_000, sampleRate: 16_000 } },
+      { camera: { source: 'camera', startedAt: 0, sampleRate: 16_000 }, screen: { source: 'screen', startedAt: 5_000, sampleRate: 16_000 } },
+    );
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts, { maxObservations: 1 });
+      // Newer screen frame is retained; delayed older camera frame enters ring.
+      h.emit({ type: 'frames', track: 'screen', roots: [root('screen')], times: [0], detail: root('screen-detail') } as LiveFact);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('camera')], times: [0], detail: root('camera-detail') } as LiveFact);
+      yield* flush(); yield* flush();
+      expect(p.snapshotForUtterance({ startMs: 5_000, endMs: 6_000 })?.observations.map((o) => o.track)).toEqual(['screen']);
+      // Group starting before cutoff and ending after cutoff is not eligible.
+      h.emit({ type: 'frames', track: 'camera', roots: [root('late-1'), root('late-2')], times: [5_900, 6_200], detail: root('late-detail') } as LiveFact);
+      yield* flush(); yield* flush();
+      expect(p.snapshotForUtterance({ startMs: 5_000, endMs: 6_000 })?.observations.map((o) => o.track)).toEqual(['screen']);
     });
   });
 });

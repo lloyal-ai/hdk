@@ -11,7 +11,7 @@ describe('evictableMediaSpans', () => {
     const ledger = [media(0, 6), media(6, 12), evicted(0, 4), media(12, 18)];
     expect(evictableMediaSpans(ledger, 2, { ownedFrom: 0, tail: 18 })).toEqual([{ p0: 4, p1: 6 }]);
     expect(evictableMediaSpans(ledger, 1, { ownedFrom: 6, tail: 18 })).toEqual([{ p0: 6, p1: 12 }]);
-    expect(evictableMediaSpans(ledger, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 4, p1: 6 }]);
+    expect(evictableMediaSpans(ledger, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 4, p1: 6 }, { p0: 6, p1: 12 }]);
   });
 
   it('does not select a fully evicted record again', () => {
@@ -82,5 +82,14 @@ describe('evictableMediaSpans', () => {
         }
       },
     ), { numRuns: 150 });
+  });
+
+  it('counts a newest record with only protected-tail live cells before clipping its span', () => {
+    const ledger = [media(0, 6), media(6, 12), media(12, 18)];
+    // tail 12 protects the cell at position 12; the newest record is still counted for keep=1.
+    expect(evictableMediaSpans(ledger, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 0, p1: 6 }, { p0: 6, p1: 12 }]);
+    // A record whose only live cell is the protected tail at 12 is counted but yields no evictable span.
+    const onlyTail = [media(0, 6), media(12, 13)];
+    expect(evictableMediaSpans(onlyTail, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 0, p1: 6 }]);
   });
 });

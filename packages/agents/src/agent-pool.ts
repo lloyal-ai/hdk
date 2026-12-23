@@ -360,7 +360,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         return yield* action<number>((resolve, reject) => {
           const req: Extract<SpineAppendRequest, { rail: 'media' }> = {
             kind: 'append', rail: 'media', delta, resolve, reject, discarded: false,
-            ...(opts?.attachments ? { attachments: opts.attachments } : {}),
+            ...(opts?.attachments ? { attachments: [...opts.attachments] } : {}),
           };
           pending.spine.push(req);
           wake.add();

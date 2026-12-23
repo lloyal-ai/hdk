@@ -78,12 +78,7 @@ export class LivePerception extends HotWindow {
     if (opts.source !== undefined || opts.track !== undefined) return super.snapshotForUtterance(opts);
     const active = this.stream.videoTracks();
     const activeTracks = new Set(active.map((t) => t.track));
-    let current = newestFrame(this.recentObservations().filter((o) => activeTracks.has(o.track) && o.timeMs <= opts.endMs));
-    if (!current) {
-      current = newestFrame(active
-        .map((track) => this.current(track.source ?? track.track, track.track))
-        .filter((o): o is FrameObservation => o !== undefined && o.timeMs <= opts.endMs));
-    }
+    const current = newestFrame(this.eligibleFrames(opts.endMs, (o) => activeTracks.has(o.track)));
     if (!current) return undefined;
     return super.snapshotForUtterance({ ...opts, source: current.source, track: current.track });
   }

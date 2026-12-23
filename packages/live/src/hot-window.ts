@@ -218,6 +218,15 @@ export class HotWindow {
     }
   }
 
+  /** Newest eligible frames at or before a cutoff, competing ring entries with retained fallbacks. */
+  protected eligibleFrames(endMs: number, accept?: (observation: FrameObservation) => boolean): FrameObservation[] {
+    const eligible = new Map<string, FrameObservation>();
+    for (const o of [...this.observations, ...this.lastByTrack.values(), ...this.lastBySource.values()]) {
+      if (o.endMs <= endMs && (!accept || accept(o))) eligible.set(o.id, o);
+    }
+    return [...eligible.values()];
+  }
+
   /** Last known frame for a source, or for one track generation when named. */
   current(source: string, track?: string): FrameObservation | undefined {
     const last = track === undefined ? this.lastBySource.get(source) : this.lastByTrack.get(track);
@@ -250,15 +259,8 @@ export class HotWindow {
       (source === undefined || o.source === source)
       && (track === undefined || o.track === track);
     const inWindow = this.observations.filter((o) => belongs(o)
-      && o.timeMs <= window.endMs && o.endMs >= window.startMs);
-    const eligible = new Map<string, FrameObservation>();
-    for (const o of this.observations) if (belongs(o) && o.timeMs <= window.endMs) eligible.set(o.id, o);
-    const retained = [
-      ...(track !== undefined ? [this.lastByTrack.get(track)] : []),
-      ...(source !== undefined ? [this.lastBySource.get(source)] : [...this.lastByTrack.values()]),
-    ].filter((o): o is FrameObservation => o !== undefined && belongs(o) && o.timeMs <= window.endMs);
-    for (const o of retained) eligible.set(o.id, o);
-    const current = newestFrame(eligible.values());
+      && o.endMs <= window.endMs && o.endMs >= window.startMs);
+    const current = newestFrame(this.eligibleFrames(window.endMs, belongs));
     const chosen = [...inWindow];
     if (current && !chosen.some((o) => o.id === current.id)) chosen.push(current);
     chosen.sort(compareFrameObservations);

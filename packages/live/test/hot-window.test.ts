@@ -117,4 +117,15 @@ describe('HotWindow bounds and retention', () => {
       },
     ), { numRuns: 100 });
   });
+
+  it('excludes frame groups that cross the utterance cutoff and never selects future groups as current', () => {
+    const w = new HotWindow({ maxObservations: 4 });
+    w.observeFrames('screen', frame([1_000, 1_200]), 0, 'screen');
+    w.observeFrames('camera', frame([5_000, 5_200]), 0, 'camera');
+    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 5_000, endMs: 5_100 });
+    expect(snap?.observations).toEqual([]);
+    expect(snap?.current).toBeUndefined();
+    const before = w.snapshotForUtterance({ source: 'screen', startMs: 1_000, endMs: 1_200 });
+    expect(before?.observations.map((o) => o.id)).toHaveLength(1);
+  });
 });

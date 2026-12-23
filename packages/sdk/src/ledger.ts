@@ -110,19 +110,28 @@ export function evictableMediaSpans(
     }
     return ranges;
   };
-  const live = ledger
+  // Count live records through maxPosition inclusive so a newest record whose only live cells are at the
+  // protected tail still consumes its retention slot. Emitted spans are clipped to the native limit and
+  // rechecked for live cells; a position interval with runs contributes cells only at its charged run
+  // positions, so a residual range with no such run must neither consume a retention slot nor be emitted.
+  const countTail = bounds.tail + 1;
+  const liveRecords = ledger
     .filter((r) => r.kind === 'media' && r.p1 > r.p0)
-    .map((r) => subtract(r.p0, r.p1)
-      .map(([lo, hi]) => [Math.max(lo, bounds.ownedFrom), Math.min(hi, bounds.tail)] as [number, number])
-      .filter(([lo, hi]) => hi > lo)
-      // A position interval with runs contributes cells only at its charged run positions. A residual
-      // range containing no such run (all runs were already evicted) holds no live cells and must not
-      // consume a retention slot.
-      .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi)))
-    .filter((ranges) => ranges.length > 0);
-  const selected = live
-    .slice(0, Math.max(0, live.length - keep))
-    .flatMap((ranges) => ranges)
+    .map((r) => {
+      const counted = subtract(r.p0, r.p1)
+        .map(([lo, hi]) => [Math.max(lo, bounds.ownedFrom), Math.min(hi, countTail)] as [number, number])
+        .filter(([lo, hi]) => hi > lo)
+        .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi));
+      const evictable = counted
+        .map(([lo, hi]) => [lo, Math.min(hi, bounds.tail)] as [number, number])
+        .filter(([lo, hi]) => hi > lo)
+        .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi));
+      return { counted, evictable };
+    })
+    .filter((record) => record.counted.length > 0);
+  const selected = liveRecords
+    .slice(0, Math.max(0, liveRecords.length - keep))
+    .flatMap((record) => record.evictable)
     .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const mergedSelected: Array<[number, number]> = [];
   for (const [p0, p1] of selected) {
