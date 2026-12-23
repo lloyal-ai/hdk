@@ -36,9 +36,9 @@ export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO
 // A video: frames composed by the host into one attachment, its transcript
 // beside them, its timeline in the config slot.
 export {
-  checkVideoFrames, composeVideo, durationRefusal, frameRootRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
+  checkVideoFrames, composeVideo, durationRefusal, frameRootRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoInput, videoWindow,
 } from './video';
-export type { VideoFramesCheck, VideoInput } from './video';
+export type { VideoFramesCheck, VideoInput, VideoInputOptions } from './video';
 // What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
 export { asTranscript, asVideoMeta, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';

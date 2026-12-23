@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { run } from 'effection';
+import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
+import type { PoolContext } from '@lloyal-labs/lloyal-agents';
+import { attachmentId, asAttachment } from '@lloyal-labs/media';
+import type { Attachment } from '@lloyal-labs/media';
+import { FileAttachmentStore } from '@lloyal-labs/media/node';
+import { liveVisualAttention, prepareSnapshot } from '../src/visual';
+import type { PerceptionSnapshot } from '../src/hot-window';
+
+const folders: string[] = [];
+afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
+
+const png = (): Uint8Array => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+function storeAndRoots(): { store: FileAttachmentStore; roots: Attachment[]; detail: Attachment } {
+  const folder = mkdtempSync(join(tmpdir(), 'live-visual-'));
+  folders.push(folder);
+  const store = new FileAttachmentStore(folder);
+  const image = (): Attachment => store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+  return { store, roots: [image(), image()], detail: image() };
+}
+
+const snapshotOf = (roots: readonly Attachment[], detail: Attachment): PerceptionSnapshot => ({
+  source: 'screen',
+  window: { startMs: 0, endMs: 2_000 },
+  observations: [{
+    id: 'obs-1', source: 'screen', track: 'screen', timeMs: 1_000, endMs: 1_100,
+    timesMs: [1_000, 1_100], roots, detail,
+  }],
+  transcripts: [],
+  moments: [],
+});
+
+describe('prepareSnapshot', () => {
+  it('materializes a frame group as one relative-timeline video input', () => {
+    const { store, roots, detail } = storeAndRoots();
+    const prepared = prepareSnapshot(store, snapshotOf(roots, detail));
+    expect(prepared.inputs).toHaveLength(1);
+    expect(prepared.inputs[0]).toMatchObject({ kind: 'video', timestampsMs: [0, 100], timestampIntervalMs: 0 });
+    expect(prepared.inputs[0]).toHaveProperty('frames');
+    expect(prepared.roots).toEqual([...roots, detail]);
+    expect(prepared.detailIds).toEqual([attachmentId(detail)]);
+  });
+
+  it('keeps a single frame as a plain image input', () => {
+    const { store, roots, detail } = storeAndRoots();
+    const prepared = prepareSnapshot(store, snapshotOf([roots[0]!], detail));
+    expect(prepared.inputs).toHaveLength(1);
+    expect(prepared.inputs[0]).toBeInstanceOf(Uint8Array);
+    expect(prepared.roots).toEqual([roots[0]!, detail]);
+  });
+
+  it('throws when a root or detail root was not in the store', () => {
+    const { store, roots, detail } = storeAndRoots();
+    const missing = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'c'.repeat(64)}`, size: 1 })!;
+    expect(() => prepareSnapshot(store, snapshotOf([missing], detail))).toThrow();
+    expect(() => prepareSnapshot(store, snapshotOf(roots, missing))).toThrow();
+  });
+});
+
+describe('liveVisualAttention', () => {
+  it('returns admitted/refused/empty outcomes and stages only on success', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const staged: unknown[] = [];
+    let refuse = false;
+    const pool = {
+      *appendClosedTurnToSpine() {
+        if (refuse) throw new ClosedTurnRefused(10);
+        return 4;
+      },
+      stage(value: unknown) { staged.push(value); },
+    } as unknown as PoolContext;
+
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store });
+      const admitted = yield* visual.admitSnapshot(snapshotOf(roots, detail), 'a frame');
+      expect(admitted.kind).toBe('admitted');
+      if (admitted.kind === 'admitted') {
+        expect(admitted.moved).toBe(4);
+        expect(admitted.roots).toEqual([...roots, detail]);
+      }
+      expect(staged).toHaveLength(1);
+      expect((yield* visual.admitSnapshot(undefined, 'nothing')).kind).toBe('empty');
+      refuse = true;
+      const refused = yield* visual.admitSnapshot(snapshotOf(roots, detail), 'a frame');
+      expect(refused.kind).toBe('refused');
+      expect(staged).toHaveLength(1);
+    });
+  });
+});

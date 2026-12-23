@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDeltaMultimodal } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDeltaMultimodal, evictableMediaSpans } from '@lloyal-labs/sdk';
 import type { AudioLimits, MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
@@ -16,7 +16,7 @@ import { Applier } from './apply';
 import { Executor, priceSpawn, pruneAll, discardFork, measureCells, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
 import { makePermits } from './combinators';
 import type { PricedSpawn } from './execute';
-import { SpawnLedger } from './spawns';
+import { SpawnLedger, EvictionRefused } from './spawns';
 import type { SpawnEntry } from './spawns';
 import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
@@ -280,6 +280,16 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const fastForward = (agent: Agent, into: FastForwardRequest['into']): Operation<number> =>
       decide<number>(agent, (resolve, reject) => ({ fate: 'keep', agent, into, resolve, reject, discarded: false }));
 
+    function* evictMedia(p0: number, p1: number): Operation<number> {
+      if (closed) throw new Error('useAgentPool: the pool has closed');
+      return yield* action<number>((resolve, reject) => {
+        const req = { kind: 'evict' as const, p0, p1, resolve, reject, discarded: false };
+        pending.spine.push(req);
+        wake.add();
+        return () => { req.discarded = true; };
+      });
+    }
+
     // ── PoolContext — the orchestrator's API ─────────────────────
     const poolContext: PoolContext = {
       spine,
@@ -355,13 +365,26 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       },
 
       *evictMedia(p0, p1) {
+        return yield* evictMedia(p0, p1);
+      },
+
+      *evictOldMedia(keep) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
-        return yield* action<number>((resolve, reject) => {
-          const req = { kind: 'evict' as const, p0, p1, resolve, reject, discarded: false };
-          pending.spine.push(req);
-          wake.add();
-          return () => { req.discarded = true; };
-        });
+        const evicted: { p0: number; p1: number; cells: number }[] = [];
+        const refused: { p0: number; p1: number; reason: string }[] = [];
+        for (const span of evictableMediaSpans(spine.ledger, keep, {
+          ownedFrom: Math.max(spine.forkHead, spine.floor),
+          tail: spine.position,
+        })) {
+          try {
+            const cells = yield* evictMedia(span.p0, span.p1);
+            evicted.push({ ...span, cells });
+          } catch (error) {
+            if (!(error instanceof EvictionRefused)) throw error;
+            refused.push({ ...span, reason: error.reason });
+          }
+        }
+        return { evicted, refused };
       },
 
       *fastForwardSpine(agent) {

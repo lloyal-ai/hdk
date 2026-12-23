@@ -238,6 +238,42 @@ async function storedContainer(store: AttachmentStore, digest: string): Promise<
 const noteOf = (firstFrameMs: number) => (segment: Transcript['segments'][number]): { atMs: number; text: string } =>
   ({ atMs: Math.max(segment.endMs, firstFrameMs), text: ` Speech: "${segment.text}"` });
 
+
+/** Options for constructing a video projector input from frames already in memory. */
+export interface VideoInputOptions {
+  /** Origin subtracted from the supplied times, e.g. the observation's first frame time. */
+  originMs?: number;
+  /** Interval for time marks; 0 (default) writes none. */
+  timestampIntervalMs?: number;
+  notes?: readonly { atMs: number; text: string }[];
+}
+
+/**
+ * Construct the projector's one video input from frames and their absolute
+ * stream/sample times. Media owns the shape and the relative timeline rule;
+ * callers supply the frames, times and origin.
+ */
+export function videoInput(
+  frames: readonly Uint8Array[],
+  timestampsMs: readonly number[],
+  opts: VideoInputOptions = {},
+): VideoInput {
+  if (frames.length === 0 || frames.length !== timestampsMs.length) {
+    throw new Error('videoInput: one time per frame (and at least one)');
+  }
+  const origin = opts.originMs ?? 0;
+  const relative = timestampsMs.map((t) => t - origin);
+  const refused = timelineRefusal(relative);
+  if (refused) throw new Error(`videoInput: ${refused}`);
+  return {
+    kind: 'video',
+    frames: [...frames],
+    timestampsMs: relative,
+    timestampIntervalMs: opts.timestampIntervalMs ?? 0,
+    ...(opts.notes && opts.notes.length > 0 ? { notes: opts.notes.map((note) => ({ atMs: note.atMs - origin, text: note.text })) } : {}),
+  };
+}
+
 /**
  * Resolve a video root to the input the projector takes, every blob verified.
  *
@@ -250,13 +286,11 @@ const noteOf = (firstFrameMs: number) => (segment: Transcript['segments'][number
 export function resolveVideo(store: AttachmentStore, root: Attachment): VideoInput {
   const { meta, reps, transcript, read } = storedVideo(store, root, 'resolveVideo');
   const notes = transcript?.segments.filter(s => s.text.trim().length > 0).map(noteOf(meta.frames[0].tMs)) ?? [];
-  return {
-    kind: 'video',
-    frames: meta.frames.map(f => read(reps[f.frame], 'frame')),
-    timestampsMs: meta.frames.map(f => f.tMs),
-    timestampIntervalMs: meta.sampling.timestampIntervalMs,
-    ...(notes.length > 0 ? { notes } : {}),
-  };
+  return videoInput(
+    meta.frames.map(f => read(reps[f.frame], 'frame')),
+    meta.frames.map(f => f.tMs),
+    { timestampIntervalMs: meta.sampling.timestampIntervalMs, notes },
+  );
 }
 
 /**

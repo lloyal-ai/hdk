@@ -188,4 +188,31 @@ describe('video tracks and frames on a stream', () => {
     };
     expect(closed.retained.map((track) => track.track)).toEqual(['user']);
   });
+
+  it('exposes active videoTracks derived from stream track state beside the harness record', async () => {
+    const { store, image, detail } = storeHolding();
+    const harnessFacts: LiveFact[] = [];
+    let streamRef: LiveStream | undefined;
+    await session({
+      speech: false, vision: SIGHT, attachments: store,
+      options: { *join(stream) {
+        streamRef = stream;
+        for (const fact of yield* each(stream.facts)) {
+          harnessFacts.push(fact);
+          yield* each.next();
+        }
+      } },
+    }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(CAMERA);
+      for (let i = 0; i < 100 && !streamRef?.videoTracks().some((track) => track.track === 'camera'); i++) yield* sleep(1);
+      expect(streamRef?.videoTracks().map((track) => track.track)).toEqual(['camera']);
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [0], detail });
+      for (let i = 0; i < 100 && !harnessFacts.some((fact) => fact.type === 'frames'); i++) yield* sleep(1);
+      view.say({ type: 'end', track: 'camera' });
+      for (let i = 0; i < 100 && !harnessFacts.some((fact) => fact.type === 'end'); i++) yield* sleep(1);
+      expect(streamRef?.videoTracks()).toHaveLength(0);
+    });
+    expect(harnessFacts.map((fact) => fact.type)).toEqual(['track', 'frames', 'end']);
+  });
 });

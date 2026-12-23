@@ -65,6 +65,13 @@ export interface SpawnSpec {
   enableThinking?: boolean;
 }
 
+
+/** Outcome of one ring cleanup over the spine's live media spans. */
+export interface MediaEvictionOutcome {
+  evicted: readonly { p0: number; p1: number; cells: number }[];
+  refused: readonly { p0: number; p1: number; reason: string }[];
+}
+
 /**
  * Orchestrator-facing API surface exposed by {@link useAgentPool}.
  *
@@ -114,6 +121,13 @@ export interface PoolContext {
    * error when the native contract refuses the span. Nothing is removed on refusal.
    */
   evictMedia(p0: number, p1: number): Operation<number>;
+
+  /**
+   * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
+   * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
+   * eviction lane. Per-span refusals are returned as outcomes; pool-closed errors propagate.
+   */
+  evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so

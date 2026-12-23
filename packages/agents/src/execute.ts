@@ -21,7 +21,7 @@ import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
-import { FastForwardRefused } from './spawns';
+import { EvictionRefused, FastForwardRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';
@@ -430,7 +430,7 @@ export class Executor {
       d.spine.evictSync(req.p0, req.p1);
     } catch (err) {
       const e = toError(err);
-      req.reject(e);
+      req.reject(new EvictionRefused(e.message, e.message));
       d.emit.trace({ kind: 'spineEvictRefused', p0: req.p0, p1: req.p1, reason: e.message });
       return;
     }
