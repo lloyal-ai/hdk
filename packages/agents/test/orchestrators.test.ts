@@ -18,7 +18,7 @@ import { run, sleep, call } from 'effection';
 import type { Operation } from 'effection';
 import type { Branch } from '@lloyal-labs/sdk';
 import { dag, type DAGNode, type SpawnSpec } from '../src/orchestrators';
-import type { PoolContext } from '../src/orchestrators';
+import type { MediaEvictionOutcome, PoolContext } from '../src/orchestrators';
 import type { Agent } from '../src/Agent';
 
 interface MockAgent {
@@ -94,6 +94,10 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
 
     *evictMedia(): Operation<number> {
       return 0;
+    },
+
+    *evictOldMedia(): Operation<MediaEvictionOutcome> {
+      return { evicted: [], refused: [] };
     },
 
     *fastForwardSpine(_agent: Agent): Operation<number> {

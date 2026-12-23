@@ -12,7 +12,7 @@ import { asAttachment } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import type { LiveCommandsOptions } from '../src/commands';
-import type { LiveFact } from '../src/stream';
+import type { LiveFact, LiveStream } from '../src/stream';
 import { has, listeningTranscriber, session } from './harness';
 import type { Session } from './harness';
 
