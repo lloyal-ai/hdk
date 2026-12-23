@@ -42,7 +42,7 @@
     "effection": "^4.2.0"
   },
   "devDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.3.0",
+    "@lloyal-labs/lloyal.node": "^4.4.0",
     "@lloyal-labs/sdk": "^5.2.0"
   },
   "files": [

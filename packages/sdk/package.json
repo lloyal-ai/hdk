@@ -60,10 +60,10 @@
     "LICENSE-FAQ.md"
   ],
   "devDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.3.0"
+    "@lloyal-labs/lloyal.node": "^4.4.0"
   },
   "peerDependencies": {
-    "@lloyal-labs/lloyal.node": "^4.3.0"
+    "@lloyal-labs/lloyal.node": "^4.4.0"
   },
   "peerDependenciesMeta": {
     "@lloyal-labs/lloyal.node": {
