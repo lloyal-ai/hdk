@@ -1,6 +1,6 @@
 import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { Branch } from '@lloyal-labs/sdk';
+import type { Branch, MultimodalInput } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
@@ -95,6 +95,33 @@ export interface PoolContext {
    * {@link ExtensionRefused} once nothing can — the spine is never handed a delta that does not fit.
    */
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
+
+  /**
+   * Append a closed multimodal user turn to the spine as context (no system block, no generation prompt).
+   * Priced at observe, admitted after items against headroom and one sequence, and deferred while a
+   * keepable child, pending spawn naming the spine, live check fork or heal holds it. Prefilled on a carrier
+   * fork via the settle media rail and fast-forwarded onto the spine in one step; a failed prefill prunes
+   * the carrier and leaves the spine untouched. Resolves with positions moved.
+   */
+  /**
+   * Append a closed multimodal user turn to the spine, on the pool's one spine-mutation lane. It is priced
+   * against headroom, takes one sequence, and is deferred while spine topology is held (a keepable agent branch,
+   * a spawn naming the spine, or an active heal). Refused with `ClosedTurnRefused` when nothing can free it;
+   * a failed carrier prefill leaves the spine untouched.
+   */
+  appendClosedTurnToSpine(content: string, inputs: readonly MultimodalInput[]): Operation<number>;
+
+  /**
+   * Request eviction of one exact media span from the spine. Run in takeIn after fast-forwards, only when
+   * the spine has no keepable child, no pending spawn naming it and no live check fork; resolves with cells
+   * freed. The branch's own topology and ledger still enforce the native eviction rules.
+   */
+  /**
+   * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Deferred while spine
+   * topology is held; refused with `EvictionRefused` when it can never be admitted, or with the SDK's typed
+   * `BranchEvictRefused` when the native contract refuses the span. Nothing is removed on refusal.
+   */
+  evictMedia(p0: number, p1: number): Operation<number>;
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so

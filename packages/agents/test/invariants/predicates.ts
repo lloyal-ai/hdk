@@ -397,9 +397,9 @@ export function I42_noLeakedBranches(run: PoolRun): PredicateResult {
   if (live.length > 0) {
     return fail('I42', `${live.length} branch(es) still live at pool end besides the root: ${live.join(', ')}`);
   }
-  const rootPosition = run.ctx.positionOf(run.rootHandle);
-  if (run.ctx.cellsUsed !== rootPosition) {
-    return fail('I42', `cellsUsed is ${run.ctx.cellsUsed} at pool end, the root alone holds ${rootPosition}`);
+  const expected = run.ctx._branchLiveCells(run.rootHandle, 0, run.ctx.positionOf(run.rootHandle));
+  if (run.ctx.cellsUsed !== expected) {
+    return fail('I42', `cellsUsed is ${run.ctx.cellsUsed} at pool end, the root alone holds ${expected}`);
   }
   return ok();
 }

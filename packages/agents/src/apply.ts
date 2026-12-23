@@ -16,7 +16,7 @@ import {
   type PrefillOutcome, type Ladder, type DropReason, type SettleFailure,
   alive, classifyRc, isFatalRc, spawnCells, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
 } from './state';
-import { ExtensionRefused, SpawnRefused } from './spawns';
+import { ClosedTurnRefused, EvictionRefused, ExtensionRefused, SpawnRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { PressureThresholds } from './types';
 
@@ -83,10 +83,19 @@ export class Applier {
       this.d.pending.items.push({ kind: 'toolResult', rail: 'token', agent: r.agent, tokens, toolName: r.tc.name, callId: r.callId, args: r.tc.arguments, result });
     }
     this.refuseSpawns(S.refusedSpawns);
-    for (const e of S.rejectedExtends) {
-      if (e.discarded) continue;
-      this.d.emit.trace({ kind: 'extensionRefused', userContent: e.userContent, tokens: e.tokens.length });
-      e.reject(new ExtensionRefused(e.tokens.length));
+    for (const m of S.rejectedSpine) {
+      if (m.discarded) continue;
+      if (m.kind === 'evict') {
+        this.d.emit.trace({ kind: 'spineEvictRefused', p0: m.p0, p1: m.p1, reason: 'spine_held' });
+        m.reject(new EvictionRefused('spine_held'));
+      } else if (m.rail === 'token') {
+        this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
+        m.reject(new ExtensionRefused(m.tokens.length));
+      } else {
+        const cells = m.cells ?? 0;
+        this.d.emit.trace({ kind: 'closedTurnRefused', cells });
+        m.reject(new ClosedTurnRefused(cells));
+      }
     }
   }
 
@@ -441,7 +450,8 @@ export class Applier {
       // runs at the next observe); a branch already gone gives a position no
       // parent can be at, and the forge stands the heal down.
       const forkHead = a.branch.disposed ? -1 : a.forkHead;
-      a.heal = { records, history, forkHead, of: a.id, ...(o.rc !== undefined ? { rc: o.rc } : {}), attempt };
+      const forkRevision = a.branch.disposed ? -1 : a.forkRevision;
+      a.heal = { records, history, forkHead, forkRevision, of: a.id, ...(o.rc !== undefined ? { rc: o.rc } : {}), attempt };
     }
   }
 

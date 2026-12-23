@@ -301,13 +301,14 @@ describe('DefaultScheduler.schedule', () => {
   });
 
   it('a deferred extend is carried on the same progress rule, and rejected when nothing can make progress', () => {
-    const ext = { tokens: Array(5000).fill(1), userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const tokens = Array(5000).fill(1);
+    const ext = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
     const inflight = agent(3, 'awaiting_tool');
-    let S = scheduler().schedule(state([inflight], 1000, { inflight: new Set([3]) }, { extends: [ext] }), quiet);
-    expect(S.remaining.extends).toEqual([ext]);
-    expect(S.rejectedExtends).toEqual([]);
-    S = scheduler().schedule(state([], 1000, {}, { extends: [ext] }), quiet);
-    expect(S.rejectedExtends).toEqual([ext]);
+    let S = scheduler().schedule(state([inflight], 1000, { inflight: new Set([3]) }, { spine: [ext] }), quiet);
+    expect(S.remaining.spine).toEqual([ext]);
+    expect(S.rejectedSpine).toEqual([]);
+    S = scheduler().schedule(state([], 1000, {}, { spine: [ext] }), quiet);
+    expect(S.rejectedSpine).toEqual([ext]);
   });
 
   it('an extracting agent is finished when the room above the floor is gone, not only when its budget is spent', () => {
@@ -437,19 +438,21 @@ describe('DefaultScheduler.schedule', () => {
 
   it('an extend larger than headroom is carried, not admitted', () => {
     const a = agent(1);
-    const req = { tokens: Array(9000).fill(1), userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
-    const S = scheduler().schedule(state([a], 8000, {}, { extends: [req] }), quiet);
-    expect(S.extends).toEqual([]);
-    expect(S.remaining.extends).toEqual([req]);
+    const tokens = Array(9000).fill(1);
+    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const S = scheduler().schedule(state([a], 8000, {}, { spine: [req] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.remaining.spine).toEqual([req]);
     expect(S.decode).toEqual([a]);
   });
 
   it('an extend that can never fit — nothing decoding, nothing re-activating — is rejected, not parked forever', () => {
-    const req = { tokens: Array(9000).fill(1), userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
-    const S = scheduler().schedule(state([], 8000, {}, { extends: [req] }), quiet);
-    expect(S.extends).toEqual([]);
-    expect(S.remaining.extends).toEqual([]);
-    expect(S.rejectedExtends).toEqual([req]);
+    const tokens = Array(9000).fill(1);
+    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.remaining.spine).toEqual([]);
+    expect(S.rejectedSpine).toEqual([req]);
   });
 
   it('queued work belongs to an agent still awaiting it: a cancelled owner from an earlier tick gets no dispatch, no retry, no item', () => {

@@ -28,8 +28,8 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type ExtendRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases } from './state';
+  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type SpineEvictRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -42,7 +42,7 @@ import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from 
  * the single-fiber invariant is a property of the module, not of vigilance.
  *
  * {@link Executor.run} runs a {@link Schedule} in one fixed order:
- * halts → admitted prefills → tool dispatch → spawns/extends → sampling
+ * halts → admitted prefills → tool dispatch → spawns → spine mutations → sampling
  * → the batched commit. Prefills complete before any agent samples.
  */
 
@@ -149,10 +149,10 @@ export function* priceSpawn(task: AgentTaskSpec, ctx: SessionContext, enableThin
  */
 export function forkSpawn(req: SpawnRequest, clock: () => number): Agent {
   const { parent, task } = req;
-  if (req.replay && (parent.disposed || parent.position !== req.replay.forkHead)) {
+  if (req.replay && (parent.disposed || parentChanged(parent, req.replay.forkHead, req.replay.forkRevision))) {
     throw new LineageLost(parent.disposed
       ? 'the original\'s parent is gone'
-      : `the original's parent has moved (forked at ${req.replay.forkHead}, now at ${parent.position})`);
+      : `the original's parent has moved (forked at ${req.replay.forkHead} rev ${req.replay.forkRevision}, now at ${parent.position} rev ${parent.revision})`);
   }
   const branch = parent.forkSync();
   let fork: Branch | null = null;
@@ -168,6 +168,7 @@ export function forkSpawn(req: SpawnRequest, clock: () => number): Agent {
   const agent = new Agent({
     id: branch.handle, parentId: parent.handle, branch, parent: req.caller,
     task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null, clock,
+    forkRevision: parent.revision,
   });
   agent.fork = fork;
   return agent;
@@ -267,8 +268,10 @@ export class Executor {
     // 2. Tool dispatch — inline on this fiber, fan-out on a child.
     for (const req of S.dispatch) yield* this.dispatch(req);
 
-    // 3. Spawns (heals among them) and extends: one batched prefill onto forks and the spine.
+    // 3. Spawns (heals among them), then the one ordered spine-mutation pass.
     const born = yield* this.spawn(S, out);
+    if (out.fatal) return out;
+    yield* this.spineMutations(S.spine, out);
     if (out.fatal) return out;
 
     // 4. Sampling — the scheduled decode set, in roster order. Agents that
@@ -340,6 +343,97 @@ export class Executor {
       for (const { agent, sample } of samples) d.emit.trace({ kind: 'sampled', agent, ...sample, written: written.has(agent) });
     }
     return out;
+  }
+
+  /** Install every admitted spine mutation in request order: token appends on the spine directly, media
+   *  appends through an isolated carrier fork, and exact evictions through the typed native contract. */
+  private *spineMutations(reqs: readonly SpineMutation[], out: Outputs): Operation<void> {
+    const d = this.d;
+    let i = 0;
+    while (i < reqs.length) {
+      const req = reqs[i]!;
+      if (req.discarded) { i++; continue; }
+      if (req.kind === 'evict') {
+        yield* this.evictMutation(req);
+        i++;
+        continue;
+      }
+      if (req.rail === 'media') {
+        yield* this.appendSpineMedia(req);
+        i++;
+        continue;
+      }
+      // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
+      const batch: Extract<SpineAppendRequest, { rail: 'token' }>[] = [];
+      while (i < reqs.length) {
+        const next = reqs[i]!;
+        if (next.kind !== 'append' || next.rail !== 'token') break;
+        if (!next.discarded) batch.push(next);
+        i++;
+      }
+      if (batch.length === 0) continue;
+      const tokens = batch.flatMap((m) => m.tokens);
+      const before = d.spine.position;
+      try {
+        yield* prefill(d.store, [[d.spine, tokens]]);
+      } catch (err) {
+        const e = toError(err);
+        for (const m of batch) m.reject(e);
+        out.fatal = { err };
+        return;
+      }
+      let positionAfter = before;
+      for (const m of batch) {
+        positionAfter += m.tokens.length;
+        d.emit.trace({ kind: 'extended', userContent: m.userContent, assistantContent: m.assistantContent,
+          deltaTokens: m.tokens.length, positionAfter });
+        m.resolve(m.tokens.length);
+      }
+    }
+  }
+
+  /** Media append: fork a carrier so a failed multimodal prefill never poisons the spine, prefill it, then
+   *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
+  private *appendSpineMedia(req: Extract<SpineAppendRequest, { rail: 'media' }>): Operation<void> {
+    const d = this.d;
+    let carrier: Branch | null = null;
+    try {
+      carrier = d.spine.forkSync();
+      const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
+      if (result?.error) {
+        const err = new Error(result.error);
+        if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
+        throw err;
+      }
+      const before = d.spine.position;
+      d.spine.fastForwardSync(carrier);
+      const moved = d.spine.position - before;
+      req.resolve(moved);
+      d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
+    } catch (err) {
+      if (carrier && !carrier.disposed) carrier.pruneSync();
+      const e = toError(err);
+      req.reject(e);
+      d.emit.trace({ kind: 'closedTurnFailed', cells: req.cells ?? 0, reason: e.message });
+    }
+  }
+
+  /** Exact media-span eviction; the native contract owns the refusal reason. */
+  private *evictMutation(req: SpineEvictRequest): Operation<void> {
+    const d = this.d;
+    const before = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
+    try {
+      d.spine.evictSync(req.p0, req.p1);
+    } catch (err) {
+      const e = toError(err);
+      req.reject(e);
+      d.emit.trace({ kind: 'spineEvictRefused', p0: req.p0, p1: req.p1, reason: e.message });
+      return;
+    }
+    const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
+    const cells = Math.max(0, before - after);
+    req.resolve(cells);
+    d.emit.trace({ kind: 'spineEvicted', p0: req.p0, p1: req.p1, cells, positionAfter: d.spine.position });
   }
 
   /** Abort an agent's in-flight fan-out tool. Its in-flight mark goes with the halt: a child halted before its
@@ -486,7 +580,7 @@ export class Executor {
   private *spawn(S: Schedule, out: Outputs): Operation<Agent[]> {
     const d = this.d;
     const born: Agent[] = [];
-    if (S.spawns.length === 0 && S.extends.length === 0) return born;
+    if (S.spawns.length === 0) return born;
 
     // Fork the admitted requests. Every fork made here is the pool's (`d.forged`)
     // until it enters the roster: the prefill is a native call the loop suspends
@@ -513,37 +607,23 @@ export class Executor {
         // A heal whose parent is gone or has moved stands down: the original's failure stands.
         if (req.replay && err instanceof LineageLost) { d.spawns.healStoodDown(d.spawns.at(req.index)); left.add(req); continue; }
         // Any other throw is the run's, and this request's own.
-        this.failSpawnBatch(batch(), forked, S.extends, err, new Set([req]));
+        this.failSpawnBatch(batch(), forked, err, new Set([req]));
         out.fatal = { err };
         return born;
       }
     }
 
-    // One batch never carries a handle twice (`require_distinct_handles`), so
-    // every admitted extend rides as ONE pair on the spine, in request order.
-    const extendTokens = S.extends.flatMap(e => e.tokens);
-    const pairs: [Branch, number[]][] = [
-      ...[...forked].map(([req, a]) => [a.working, req.suffixTokens] as [Branch, number[]]),
-      ...(extendTokens.length > 0 ? [[d.spine, extendTokens] as [Branch, number[]]] : []),
-    ];
+    // One batch never carries a handle twice (`require_distinct_handles`), so one pair per admitted fork.
+    const pairs: [Branch, number[]][] = [...forked].map(([req, a]) => [a.working, req.suffixTokens] as [Branch, number[]]);
     try {
       if (pairs.length > 0) yield* prefill(d.store, pairs);
     } catch (err) {
       // The batch's own prefill failed: every request in it was being seated by that call.
-      this.failSpawnBatch(batch(), forked, S.extends, err, new Set(batch()));
+      this.failSpawnBatch(batch(), forked, err, new Set(batch()));
       out.fatal = { err };
       return born;
     }
 
-    // Each request is answered with its own delta; its record carries the
-    // spine position as of ITS landing, the pair having advanced in order.
-    let positionAfter = d.spine.position - extendTokens.length;
-    for (const e of S.extends) {
-      positionAfter += e.tokens.length;
-      d.emit.trace({ kind: 'extended', userContent: e.userContent, assistantContent: e.assistantContent,
-        deltaTokens: e.tokens.length, positionAfter });
-      e.resolve(e.tokens.length);
-    }
     const landing = [...forked];
     for (const [i, [req, a]] of landing.entries()) {
       const entry = d.spawns.at(req.index);
@@ -570,7 +650,7 @@ export class Executor {
           // A fatal failure in the replay is the run's: the pool closes partial, and the forks
           // not yet landed go back with their requests told why. The replacement itself stays in
           // the roster for teardown; it has no entry of its own.
-          this.failSpawnBatch(landing.slice(i + 1).map(([r]) => r), forked, [], err, new Set());
+          this.failSpawnBatch(landing.slice(i + 1).map(([r]) => r), forked, err, new Set());
           out.fatal = { err };
           return born;
         }
@@ -588,16 +668,15 @@ export class Executor {
 
   /**
    * The batch did not seat, and nothing in it may outlive the throw: the forks go back (their KV
-   * leases with them), the extends and the waiters hear why, heals stand down, and the ledger reads
+   * leases with them), the waiters hear why, heals stand down, and the ledger reads
    * `spawn_error` for a request whose own seating threw and `withdrawn` for a sibling it took down.
    */
   private failSpawnBatch(
-    requests: readonly SpawnRequest[], forked: ReadonlyMap<SpawnRequest, Agent>, extends_: readonly ExtendRequest[],
+    requests: readonly SpawnRequest[], forked: ReadonlyMap<SpawnRequest, Agent>,
     err: unknown, errored: ReadonlySet<SpawnRequest>,
   ): void {
     const d = this.d;
     const e = toError(err);
-    for (const x of extends_) x.reject(e);
     for (const req of requests) {
       const agent = forked.get(req);
       if (agent) discardFork(d.forged, agent);
@@ -923,7 +1002,7 @@ export class Executor {
     // A keep takes the fork into the branch, so only what forks from the fork holds it; the spine takes both.
     if (into === 'branch') return forkHeld(a, owed) ? 'retained' : null;
     if (retained(a, owed)) return 'retained';
-    if (a.forkHead !== this.d.spine.position) return 'spine_moved';
+    if (parentChanged(this.d.spine, a.forkHead, a.forkRevision)) return 'spine_moved';
     return null;
   }
 

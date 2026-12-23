@@ -115,10 +115,14 @@ export function extractSpineCheckpoint(
   opts: { poolTraceId?: number } = {},
 ): BranchCheckpoint {
   const seed = extractSpineSeed(events);
+  const inPool = (e: TraceEvent): boolean => opts.poolTraceId == null || e.parentTraceId === opts.poolTraceId;
+  if (events.some((e) => inPool(e) && (e.type === 'spine:closedTurn' || e.type === 'spine:evict'))) {
+    throw new Error('extractSpineCheckpoint: the spine contains media intake or eviction; media-bearing spines cannot be rebuilt from a text checkpoint');
+  }
   const turns: BranchCheckpoint['turns'] = [];
   for (const e of events) {
     if (e.type !== 'spine:extend' && e.type !== 'spine:fastForward') continue;
-    if (opts.poolTraceId != null && e.parentTraceId !== opts.poolTraceId) continue;
+    if (!inPool(e)) continue;
     turns.push(e.type === 'spine:extend'
       ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
       : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) });

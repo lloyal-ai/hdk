@@ -97,6 +97,11 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
+  | { kind: 'closedTurn'; cells: number; positionAfter: number }
+  | { kind: 'closedTurnRefused'; cells: number }
+  | { kind: 'closedTurnFailed'; cells: number; reason: string }
+  | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
+  | { kind: 'spineEvictRefused'; p0: number; p1: number; reason: string }
   /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
   | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
   | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
@@ -289,6 +294,16 @@ export function project(t: Transition): Emission[] {
       return [{ trace: { type: 'spine:extend', userContent: t.userContent, assistantContent: t.assistantContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
+    case 'closedTurn':
+      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter } }];
+    case 'closedTurnRefused':
+      return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells } }];
+    case 'closedTurnFailed':
+      return [{ trace: { type: 'spine:closedTurnFailed', cells: t.cells, reason: t.reason } }];
+    case 'spineEvicted':
+      return [{ trace: { type: 'spine:evict', p0: t.p0, p1: t.p1, cells: t.cells, positionAfter: t.positionAfter } }];
+    case 'spineEvictRefused':
+      return [{ trace: { type: 'spine:evictRefused', p0: t.p0, p1: t.p1, reason: t.reason } }];
     case 'fastForwarded':
       return [{ trace: {
         type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,

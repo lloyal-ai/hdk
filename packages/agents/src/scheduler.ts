@@ -8,9 +8,9 @@ import type { Tool } from './Tool';
 import { decideBeforeAdmit, type Frame } from './hooks';
 import { type ContextPressure } from './pressure';
 import {
-  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type ExtendRequest,
+  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches,
+  leases, keepsStretches, mutationCells, spineHeld,
 } from './state';
 
 /**
@@ -51,6 +51,8 @@ export interface SchedulerOptions {
   terminalToolName?: string;
   /** How many agents the pool seats at once; spawns beyond it wait in request order. Absent: unbounded. */
   capacity?: number;
+  /** The pool's spine branch handle; used by the shared spine-held topology gate for multimodal appends/evictions. */
+  spineHandle?: number;
 }
 
 export interface Scheduler {
@@ -122,7 +124,7 @@ export class DefaultScheduler implements Scheduler {
     const remaining: Pending = emptyPending();
     const S: Schedule = {
       hold: false, halts: [], drops: [], finishes: [],
-      spawns: [], refusedSpawns: [], extends: [], rejectedExtends: [],
+      spawns: [], refusedSpawns: [], spine: [], rejectedSpine: [],
       prefills: [], stall: [], abandoned: [], dispatch: [], decode: [], waits: [],
       pressure: P0, alive: 0, remaining, mode: this.opts.recovery, roster: state.agents, close: false,
     };
@@ -183,20 +185,6 @@ export class DefaultScheduler implements Scheduler {
       if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); continue; }
       S.spawns.push(req); headroom -= cost; room -= cost; spent += cost; sequences -= leases(req); seated++;
     }
-    // An extend is admitted like everything else: against headroom. The spine
-    // is the one branch that cannot be pruned and replayed, so it is never
-    // handed a prefill on faith — `decode_scatter` moves the books per chunk
-    // and an overflow would leave it half-advanced.
-    const deferredExtends: ExtendRequest[] = [];
-    for (const e of pending.extends) {
-      if (e.discarded) continue;
-      if (e.tokens.length <= headroom) {
-        S.extends.push(e); headroom -= e.tokens.length; room -= e.tokens.length; spent += e.tokens.length;
-      } else {
-        deferredExtends.push(e);
-      }
-    }
-
     // A serial report already DECODING (active) blocks the next; one that is
     // merely awaiting its turn is the candidate this pass admits.
     let serialInFlight = state.agents.some(a => a.extracting && a.recoverySerial && a.status === 'active');
@@ -224,6 +212,41 @@ export class DefaultScheduler implements Scheduler {
       const budget = a.extracting ? room : headroom;
       if (cost > budget) { deferred.push(it); continue; }
       S.prefills.push(it); headroom -= cost; room -= cost; spent += cells;
+    }
+    // Spine mutations: one ordered lane for text extends, closed multimodal appends and media evictions.
+    // Token appends write a direct suffix and are priced against headroom. Media appends take one sequence
+    // and, like evictions, need the spine topology free (`spineHeld`); at most one topology-changing mutation
+    // is admitted per tick so a carrier fork/eviction never sees another one's landing. A deferred mutation
+    // stops the lane so request order is preserved.
+    const spineHandle = this.opts.spineHandle;
+    const deferredSpine: SpineMutation[] = [];
+    const spineIsHeld = spineHandle !== undefined
+      && spineHeld(state.agents, [...pending.spawns, ...S.spawns], spineHandle);
+    let topologyMoved = false;
+    for (let i = 0; i < pending.spine.length; i++) {
+      const req = pending.spine[i]!;
+      if (req.discarded) continue;
+      let admit = true;
+      if (req.kind === 'evict') {
+        if (topologyMoved || spineIsHeld) admit = false;
+      } else if (req.rail === 'token') {
+        if (req.cells > headroom) admit = false;
+      } else {
+        if (topologyMoved || spineIsHeld || req.cells === undefined || req.cells > headroom || sequences < 1) admit = false;
+      }
+      if (!admit) {
+        for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
+        break;
+      }
+      S.spine.push(req);
+      if (req.kind === 'evict') {
+        topologyMoved = true;
+      } else if (req.rail === 'token') {
+        headroom -= req.cells; room -= req.cells; spent += req.cells;
+      } else {
+        const cost = req.cells!;
+        headroom -= cost; room -= cost; spent += cost; sequences -= 1; topologyMoved = true;
+      }
     }
     // The post-admission value every produce-phase decision reads.
     const Pd = P0.minus(spent);
@@ -357,13 +380,13 @@ export class DefaultScheduler implements Scheduler {
     } else {
       remaining.items.push(...deferred);
     }
-    // A deferred extend waits on the same rule — and on the stall-break's own
+    // A deferred spine mutation waits on the same rule — and on the stall-break's own
     // decisions, which become prunes or replacement items next tick — and is
     // rejected once nothing can make progress, so the orchestrator hears why
     // instead of hanging.
-    if (deferredExtends.length > 0) {
-      if (progress || S.stall.length > 0) remaining.extends.push(...deferredExtends);
-      else S.rejectedExtends.push(...deferredExtends);
+    if (deferredSpine.length > 0) {
+      if (progress || S.stall.length > 0) remaining.spine.push(...deferredSpine);
+      else S.rejectedSpine.push(...deferredSpine);
     }
     // A waiting spawn follows the same rule, in request order: carried while the
     // pool can still free what it lacks — an agent finishing gives back its
@@ -380,8 +403,8 @@ export class DefaultScheduler implements Scheduler {
     //    IS final — there is nothing left to sweep.
     const allIdle = state.agents.every(a => a.status === 'idle' || a.status === 'disposed');
     const nothingWaiting =
-      remaining.items.length === 0 && remaining.retries.length === 0 && remaining.extends.length === 0 && remaining.spawns.length === 0 &&
-      S.prefills.length === 0 && S.spawns.length === 0 && S.extends.length === 0 &&
+      remaining.items.length === 0 && remaining.retries.length === 0 && remaining.spine.length === 0 && remaining.spawns.length === 0 &&
+      S.prefills.length === 0 && S.spawns.length === 0 && S.spine.length === 0 && S.rejectedSpine.length === 0 &&
       S.dispatch.length === 0 && S.decode.length === 0 &&
       S.drops.length === 0 && S.stall.length === 0 && S.finishes.length === 0 && S.abandoned.length === 0 &&
       state.inflight.size === 0;

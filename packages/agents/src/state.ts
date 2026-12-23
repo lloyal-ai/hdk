@@ -106,8 +106,9 @@ export interface SpawnReplay {
    *  receipt ledger matches the KV the steps replay. The replay restores content,
    *  not history; without this a healed read tool re-delivers what its branch holds. */
   history: readonly ToolHistoryEntry[];
-  /** The parent's position at the original's fork — the replacement forks there or the heal stands down. */
+  /** The parent's position and revision at the original's fork — the replacement forks there or the heal stands down. */
   forkHead: number;
+  forkRevision: number;
 }
 
 /** Why a spawn was not seated. */
@@ -118,10 +119,11 @@ export interface RefusedSpawn { req: SpawnRequest; reason: SpawnRefusal; detail?
 /** What a heal hands to the pool to forge its replacement from. */
 export interface Lineage {
   records: readonly AgentTurnRecord[];
-  /** The parent's position at the original's fork — the replacement forks the
-   *  same parent (the spec's, or the spine) at exactly this position, or the
-   *  heal stands down: the records carry only what came after the fork. */
+  /** The parent's position and revision at the original's fork — the replacement
+   *  forks the same parent (the spec's, or the spine) at exactly this state, or
+   *  the heal stands down: the records carry only what came after the fork. */
   forkHead: number;
+  forkRevision: number;
   /** The original's attended tool history — carried onto the replacement (see {@link SpawnReplay.history}). */
   history: readonly ToolHistoryEntry[];
   of: number; rc?: number; attempt: number;
@@ -133,10 +135,39 @@ export function spawnCells(req: SpawnRequest): number {
   return req.suffixTokens.length + (req.replay?.cells ?? 0);
 }
 
-/** An orchestrator's `extendSpine`, prefilled onto the spine with the spawns. */
-export interface ExtendRequest {
-  tokens: number[]; userContent: string; assistantContent: string;
-  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+/**
+ * One request that changes the spine, in the order the orchestrator asked:
+ * an append (text extend or closed multimodal user turn) or an eviction of an
+ * exact media span. One queue, one Schedule lane, one executor pass — who may
+ * move the spine and how it is priced/refused is not split by mutation kind.
+ */
+export type SpineAppendRequest =
+  | {
+      kind: 'append'; rail: 'token';
+      tokens: number[]; userContent: string; assistantContent: string;
+      /** Cells this delta costs (the token count); filled at request creation. */
+      cells: number;
+      resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+    }
+  | {
+      kind: 'append'; rail: 'media';
+      delta: MultimodalDelta;
+      /** Cells the delta will cost; measured on the pool loop before admission. */
+      cells?: number;
+      resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean;
+    };
+
+export interface SpineEvictRequest {
+  kind: 'evict';
+  p0: number; p1: number;
+  resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
+}
+
+export type SpineMutation = SpineAppendRequest | SpineEvictRequest;
+
+/** What admission spends on a spine mutation: an append's cells, or nothing for an eviction. */
+export function mutationCells(m: SpineMutation): number {
+  return m.kind === 'evict' ? 0 : m.rail === 'token' ? m.tokens.length : (m.cells ?? Infinity);
 }
 
 /** Why the spine did not take an agent's branch: the wire union is the vocabulary. */
@@ -183,11 +214,12 @@ export interface Pending {
   retries: RetryPark[];
   dispatches: DispatchRequest[];
   spawns: SpawnRequest[];
-  extends: ExtendRequest[];
+  /** Spine appends and evictions, in request order. */
+  spine: SpineMutation[];
 }
 
 export function emptyPending(): Pending {
-  return { items: [], retries: [], dispatches: [], spawns: [], extends: [] };
+  return { items: [], retries: [], dispatches: [], spawns: [], spine: [] };
 }
 
 // ── The tick's inputs and outputs ───────────────────────────────
@@ -269,10 +301,10 @@ export interface Schedule {
   spawns: SpawnRequest[];
   /** Spawns that can never be seated: nothing alive or prunable is left to free what they need. */
   refusedSpawns: RefusedSpawn[];
-  /** Extends admitted against headroom; they land as ONE pair on the spine. */
-  extends: ExtendRequest[];
-  /** Extends that can never fit: nothing alive or prunable is left to free KV. */
-  rejectedExtends: ExtendRequest[];
+  /** Spine appends and evictions admitted this tick, in request order. */
+  spine: SpineMutation[];
+  /** Spine mutations that can never be admitted: no capacity, no sequence, or topology held. */
+  rejectedSpine: SpineMutation[];
   /** Admitted items, in admission order. */
   prefills: PrefillItem[];
   /** Stall-break outcomes for items that could not be admitted, in item order. */
@@ -399,6 +431,25 @@ export function forkHeld(a: Agent, owed: ReadonlySet<number>): boolean {
  *  agent's, freed with it, and retains nothing. */
 export function dependents(a: Agent): number {
   return a.branch.children.filter((handle) => handle !== a.fork?.handle).length;
+}
+
+/** Whether the parent moved from the fork point a request/heal was made at. */
+export function parentChanged(parent: { position: number; revision: number }, forkHead: number, forkRevision: number): boolean {
+  return parent.position !== forkHead || parent.revision !== forkRevision;
+}
+
+/**
+ * Whether live work still holds the spine for a topology-changing mutation
+ * (multimodal append via carrier fast-forward, or media eviction): a keepable
+ * agent branch forked from the spine (at any status — an idle branch can still
+ * be fast-forwarded), an active heal, or a spawn waiting/admitted to fork from
+ * the spine. Token extends write a direct suffix on the spine and are not held
+ * by this rule; they share the mutation queue but not the topology gate.
+ */
+export function spineHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number, except?: Agent): boolean {
+  return agents.some((a) => a !== except && a.parentId === spineHandle && !a.branch.disposed && !a.pruneRequested)
+    || agents.some((a) => a.heal !== null)
+    || spawning.some((r) => !r.discarded && r.parent.handle === spineHandle);
 }
 
 export function alive(a: Agent): boolean {

@@ -1,7 +1,8 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDeltaMultimodal } from '@lloyal-labs/sdk';
+import type { MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
 import { availableAssets } from './available';
@@ -12,7 +13,7 @@ import { ContextPressure } from './pressure';
 import { Emitter } from './emit';
 import { DefaultScheduler } from './scheduler';
 import { Applier } from './apply';
-import { Executor, priceSpawn, pruneAll, discardFork, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
+import { Executor, priceSpawn, pruneAll, discardFork, measureCells, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
 import { makePermits } from './combinators';
 import type { PricedSpawn } from './execute';
 import { SpawnLedger } from './spawns';
@@ -27,7 +28,7 @@ import type { PoolContext } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
 
 export { ContextPressure } from './pressure';
-export { ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
+export { ClosedTurnRefused, EvictionRefused, ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
 
 /** The grammar that forces a recovery output to be a valid call to the pool's
  *  TERMINAL tool. `toolChoice: 'auto'` — the root rule is the bare call;
@@ -231,6 +232,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       recoveryBudget: policy.recoveryBudget,
       terminalToolName,
       capacity: opts.capacity,
+      spineHandle: spine.handle,
     }, ctx, tools, frame);
     /**
      * The one way a spawn request is priced: its format, its suffix and, for a
@@ -248,7 +250,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       if (closed) throw new Error('useAgentPool: the pool has closed');
       const priced = yield* priceSpawn(task, ctx, thinking);
       if (!lineage || !replay) return priced;
-      return { ...priced, replay: { ...replay, records: lineage.records, of: lineage.of, rc: lineage.rc, attempt: lineage.attempt, history: lineage.history, forkHead: lineage.forkHead } };
+      return { ...priced, replay: { ...replay, records: lineage.records, of: lineage.of, rc: lineage.rc, attempt: lineage.attempt, history: lineage.history, forkHead: lineage.forkHead, forkRevision: lineage.forkRevision } };
     }
 
     const applier = new Applier({
@@ -331,8 +333,29 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         if (!assistantContent) return 0;
         const tokens = buildTurnDelta(ctx, userContent, assistantContent);
         return yield* action<number>((resolve, reject) => {
-          const req = { tokens, userContent, assistantContent, resolve, reject, discarded: false };
-          pending.extends.push(req);
+          const req = { kind: 'append' as const, rail: 'token' as const, tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, discarded: false };
+          pending.spine.push(req);
+          wake.add();
+          return () => { req.discarded = true; };
+        });
+      },
+
+      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[]) {
+        if (closed) throw new Error('useAgentPool: the pool has closed');
+        const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], { closed: true });
+        return yield* action<number>((resolve, reject) => {
+          const req = { kind: 'append', rail: 'media', delta, resolve, reject, discarded: false } as { kind: 'append'; rail: 'media'; delta: ReturnType<typeof buildUserDeltaMultimodal>; cells?: number; resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean };
+          pending.spine.push(req);
+          wake.add();
+          return () => { req.discarded = true; };
+        });
+      },
+
+      *evictMedia(p0, p1) {
+        if (closed) throw new Error('useAgentPool: the pool has closed');
+        return yield* action<number>((resolve, reject) => {
+          const req = { kind: 'evict' as const, p0, p1, resolve, reject, discarded: false };
+          pending.spine.push(req);
           wake.add();
           return () => { req.discarded = true; };
         });
@@ -439,6 +462,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
          *  dropped at intake. */
         const takeIn = function* (): Operation<void> {
           for (const req of fates.splice(0)) yield* executor.decide(req);
+          for (const req of pending.spine) {
+            if (req.discarded || req.kind !== 'append' || req.rail !== 'media' || req.cells !== undefined) continue;
+            try { req.cells = yield* measureCells(ctx, req.delta); }
+            catch (err) { req.reject(err instanceof Error ? err : new Error(String(err))); req.discarded = true; }
+          }
           for (const c of completed.splice(0)) yield* executor.intake(c);
         };
 
@@ -539,7 +567,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           // record happens inside a tick that ran something, or comes with
           // `wake.add()`. Counting pending work here made a carried item spin
           // the loop at full speed for as long as a sibling's tool was in flight.
-          const ran = S.prefills.length + S.spawns.length + S.extends.length
+          const ran = S.prefills.length + S.spawns.length + S.spine.length
             + S.dispatch.length + S.decode.length + S.drops.length + S.finishes.length
             + S.halts.length + S.stall.length + S.abandoned.length;
           idleTicks = ran === 0 ? idleTicks + 1 : 0;

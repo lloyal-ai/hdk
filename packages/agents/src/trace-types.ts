@@ -374,6 +374,17 @@ export interface TraceVocabulary {
     userContent: string;
     tokens: number;
   }
+  /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
+  'spine:closedTurn': { cells: number; positionAfter: number }
+  /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
+  'spine:closedTurnRefused': { cells: number }
+  /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the
+   *  spine left untouched. */
+  'spine:closedTurnFailed': { cells: number; reason: string }
+  /** One exact media span evicted from the spine. */
+  'spine:evict': { p0: number; p1: number; cells: number; positionAfter: number }
+  /** An eviction request the pool or native contract refused; nothing was removed. */
+  'spine:evictRefused': { p0: number; p1: number; reason: string }
 
   // ── Spine fast-forward ───────────────────────
   // Emitted by PoolContext.fastForwardSpine when the spine keeps an agent's

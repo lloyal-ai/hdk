@@ -88,6 +88,14 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
       return 0;
     },
 
+    *appendClosedTurnToSpine(): Operation<number> {
+      return 0;
+    },
+
+    *evictMedia(): Operation<number> {
+      return 0;
+    },
+
     *fastForwardSpine(_agent: Agent): Operation<number> {
       return 0;
     },
