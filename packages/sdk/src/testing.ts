@@ -270,7 +270,7 @@ export class MockSessionContext implements SessionContext {
       children: new Set(),
       disposed: false,
       ledger: [],
-      maxPosition: position - 1,
+      maxPosition: -1,
       revision: 0,
       forkRevision: 0,
       poisoned: false,
@@ -772,7 +772,8 @@ export class MockSessionContext implements SessionContext {
   }
 
   _branchMaxPosition(handle: number): number {
-    return this._branches.get(handle)?.maxPosition ?? -1;
+    const branch = this._branches.get(handle);
+    return branch && !branch.disposed ? branch.maxPosition : -1;
   }
 
   _branchGetPerplexity(_handle: number): number { return 1.0; }
