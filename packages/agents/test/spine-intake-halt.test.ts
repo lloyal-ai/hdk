@@ -31,14 +31,16 @@ describe('closed-turn spine intake under halt', () => {
     const origPrefill = ctx._storePrefillMultimodal.bind(ctx);
     let heldOnce = false;
     ctx._storePrefillMultimodal = async (handles, sepTokens, prompts, inputs, audioLimits): Promise<never[]> => {
-      if (!heldOnce) {
+      const held = !heldOnce;
+      if (held) {
         heldOnce = true;
         order.push('prefill:started');
         markStarted();
         await prefillGate;
-        order.push('prefill:settled');
       }
-      return origPrefill(handles, sepTokens, prompts, inputs, audioLimits) as Promise<never[]>;
+      const result = await origPrefill(handles, sepTokens, prompts, inputs, audioLimits);
+      if (held) order.push('prefill:settled');
+      return result as never;
     };
     const origPrune = ctx._branchPrune.bind(ctx);
     ctx._branchPrune = (handle: number): void => {
