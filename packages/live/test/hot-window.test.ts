@@ -128,4 +128,32 @@ describe('HotWindow bounds and retention', () => {
     const before = w.snapshotForUtterance({ source: 'screen', startMs: 1_000, endMs: 1_200 });
     expect(before?.observations.map((o) => o.id)).toHaveLength(1);
   });
+
+  it('attributes transcripts only to the moment whose own span they overlap', () => {
+    const w = new HotWindow({ maxObservations: 4, lookbackMs: 5_000 });
+    w.observeFrames('camera', frame([4_000]), 0, 'camera');
+    w.observeFrames('camera', frame([7_000, 8_000]), 0, 'camera');
+    w.observeHeard({ id: 'early', text: 'before both', startSample: 0, endSample: 1_000, sampleRate: 1_000, startedAt: 0 });
+    w.observeHeard({ id: 'between', text: 'between them', startSample: 6_000, endSample: 7_000, sampleRate: 1_000, startedAt: 0 });
+    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 8_000, endMs: 8_500, lookbackMs: 8_000 });
+    const first = snap!.moments.find((m) => m.t0 === 4_000)!;
+    const second = snap!.moments.find((m) => m.t0 === 7_000)!;
+    expect(first.transcripts).toEqual([]);
+    expect(second.transcripts.map((t) => t.id)).toEqual(['between']);
+    expect(snap!.transcripts.map((t) => t.id)).toEqual(['early', 'between']);
+  });
+
+  it('drops all fallback and watermark state when many track generations end', () => {
+    const w = new HotWindow({ maxObservations: 2 });
+    for (let i = 0; i < 200; i++) {
+      w.observeFrames('camera', frame([i * 100]), 0, `camera-${i}`);
+      w.forgetTrack(`camera-${i}`);
+      expect(w.current('camera', `camera-${i}`)).toBeUndefined();
+      expect(w.observedThrough('camera', `camera-${i}`)).toBe(-Infinity);
+    }
+    expect(w.current('camera')).toBeUndefined();
+    expect(w.observedThrough('camera')).toBe(-Infinity);
+    expect(w.recentObservations().length).toBeLessThanOrEqual(2);
+  });
+
 });
