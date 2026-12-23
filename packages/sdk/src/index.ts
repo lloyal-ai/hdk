@@ -7,7 +7,7 @@ export type { RerankOpts, RerankTruncation, RerankInstruction } from './Rerank';
 export { buildUserDelta, buildUserDeltaMultimodal, buildAssistantDelta, buildToolResultDelta,
          buildToolResultDeltaMultimodal, buildTurnDelta, mediaContent, deltaCells,
          MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta } from './deltas';
-export type { DeltaOpts, MultimodalDeltaOpts, MultimodalDelta } from './deltas';
+export type { DeltaOpts, UserDeltaOpts, MultimodalDeltaOpts, UserMultimodalDeltaOpts, MultimodalDelta } from './deltas';
 
 // ── Enums + constants ────────────────────────────────────────
 export { PoolingType, CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, ReasoningFormat, GrammarTriggerType, decodeErrorOf } from './types';
@@ -34,6 +34,8 @@ export type {
   AdvancedSamplingParams,
   SamplingParams,
   SessionContext,
+  BranchLedgerRun,
+  BranchLedgerRecord,
   MultimodalInput, VideoNote, AudioLimits, MultimodalPrefillResult, DecodeError,
   Produced,
   RerankOptions,

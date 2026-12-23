@@ -23,7 +23,8 @@ describe('mock video', () => {
     const ctx = new MockSessionContext();
     const one = await ctx._cellsMultimodal([], MEDIA_MARKER, [new Uint8Array([1])]);
     const clip = await ctx._cellsMultimodal([], MEDIA_MARKER, [video(16)]);
-    expect(clip - one).toBe(8 * ctx.mockImageCells);
+    const generatedText = Math.ceil('Video:'.length / 4) + Math.ceil('[0m0.00s]'.length / 4);
+    expect(clip - one).toBe(8 * ctx.mockImageCells + generatedText);
   });
 
   it('prices a transcript as the text it is: a spoken clip costs more than the same frames in silence', async () => {

@@ -1,4 +1,4 @@
-import type { SessionContext, SamplingParams, Produced, GrammarTrigger, GrammarOrder, MultimodalPrefillResult, MultimodalInput, AudioLimits } from './types';
+import type { SessionContext, SamplingParams, Produced, GrammarTrigger, GrammarOrder, MultimodalPrefillResult, MultimodalInput, AudioLimits, BranchLedgerRecord } from './types';
 import { GrammarTriggerType } from './types';
 import { splitCompleteUtf8, concatBytes } from './utf8';
 
@@ -391,6 +391,30 @@ export class Branch {
     this._ctx._branchFastForward(this._handle, child._handle);
     this._held = child._held;
     child._disposed = true;
+  }
+
+  /**
+   * Evict a live interior range from this branch's KV cache (sync).
+   *
+   * Removes only cells this branch owns above its fork/floor boundary, never a
+   * tail cell or a range shared with a live child. The exact charge is read
+   * from the branch ledger; refusals change nothing and throw.
+   */
+  evictSync(p0: number, p1: number): void {
+    this._ensureNotDisposed();
+    this._ctx._branchEvict(this._handle, p0, p1);
+  }
+
+  /** Current branch revision: increments on every state change a fork or fast-forward observes. */
+  get revision(): number {
+    this._ensureNotDisposed();
+    return this._ctx._branchRevision(this._handle);
+  }
+
+  /** Current immutable KV ledger records, oldest to newest. */
+  get ledger(): BranchLedgerRecord[] {
+    this._ensureNotDisposed();
+    return this._ctx._branchLedger(this._handle);
   }
 
   /**

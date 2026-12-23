@@ -115,6 +115,9 @@ export interface MultimodalDeltaOpts extends DeltaOpts {
   audioLimits?: AudioLimits;
 }
 
+/** The multimodal user-turn delta extends both the multimodal and user-turn options. */
+export interface UserMultimodalDeltaOpts extends MultimodalDeltaOpts, UserDeltaOpts {}
+
 /**
  * Options common to all delta builders.
  *
@@ -143,6 +146,40 @@ export interface DeltaOpts {
   enableThinking?: boolean;
 }
 
+/** Options shared by both user-turn delta builders. */
+export interface UserDeltaOpts extends DeltaOpts {
+  tools?: string;
+  system?: string;
+  /** Render a closed user turn: ignore system content, suppress the template's default system block, and omit the generation prompt. */
+  closed?: boolean;
+}
+
+/** One user-turn rendering rule: message shape and format options for open or closed turns. */
+function userTurnRequest(
+  userContent: string | Array<{ type: string; text: string }>,
+  systemContent: string,
+  opts: UserDeltaOpts,
+): { messagesJson: string; fmtOpts: Record<string, unknown>; generationPrompt: (fromTemplate: string) => string } {
+  const fmtOpts: Record<string, unknown> = {};
+  if (opts.tools) fmtOpts.tools = opts.tools;
+  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
+  // A closed turn keeps the leading empty system message on purpose: templates
+  // such as Qwen2.5 inject a default system block when the system message is
+  // absent, while liblloyal strips an empty system prefix. Ignoring opts.system
+  // and preserving that message suppresses the default without hardcoding a
+  // model-specific format.
+  const messages = [
+    { role: 'system', content: opts.closed ? '' : systemContent },
+    { role: 'user', content: userContent },
+  ];
+  if (opts.closed) fmtOpts.addGenerationPrompt = false;
+  return {
+    messagesJson: JSON.stringify(messages),
+    fmtOpts,
+    generationPrompt: (fromTemplate) => (opts.closed ? '' : fromTemplate),
+  };
+}
+
 /**
  * Build a token delta for a user turn
  *
@@ -167,18 +204,16 @@ export interface DeltaOpts {
 export function buildUserDelta(
   ctx: SessionContext,
   content: string,
-  opts: { tools?: string; system?: string } & DeltaOpts = {}
+  opts: UserDeltaOpts = {}
 ): { tokens: number[]; generationPrompt: string } {
   const sep = ctx.getTurnSeparator();
-  const fmtOpts: Record<string, unknown> = {};
-  if (opts.tools) fmtOpts.tools = opts.tools;
-  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
-  const { prompt, generationPrompt } = ctx.formatChatSync(
-    JSON.stringify([{ role: 'system', content: opts.system ?? '' }, { role: 'user', content }]),
-    fmtOpts
-  );
-  const delta = ctx.tokenizeSync(prompt, false);
-  return { tokens: [...sep, ...delta], generationPrompt };
+  const request = userTurnRequest(content, opts.system ?? '', opts);
+  const formatted = ctx.formatChatSync(request.messagesJson, request.fmtOpts);
+  const delta = ctx.tokenizeSync(formatted.prompt, false);
+  return {
+    tokens: [...sep, ...delta],
+    generationPrompt: request.generationPrompt(formatted.generationPrompt),
+  };
 }
 
 /**
@@ -201,23 +236,15 @@ export function buildUserDeltaMultimodal(
   ctx: SessionContext,
   content: string,
   inputs: readonly MultimodalInput[],
-  opts: { tools?: string; system?: string } & MultimodalDeltaOpts = {}
+  opts: UserMultimodalDeltaOpts = {}
 ): MultimodalDelta {
   const sep = ctx.getTurnSeparator();
-  const fmtOpts: Record<string, unknown> = {};
-  if (opts.tools) fmtOpts.tools = opts.tools;
-  if (opts.enableThinking !== undefined) fmtOpts.enableThinking = opts.enableThinking;
   // Defanged even with zero inputs: this delta always lands via the
   // multimodal prefill, whose native splitter sees the whole prompt —
   // system content included.
   const userContent = mediaContent(defangMarker(content), inputs);
-  const { prompt } = ctx.formatChatSync(
-    JSON.stringify([
-      { role: 'system', content: defangMarker(opts.system ?? '') },
-      { role: 'user', content: userContent },
-    ]),
-    fmtOpts
-  );
+  const { messagesJson, fmtOpts } = userTurnRequest(userContent, defangMarker(opts.system ?? ''), opts);
+  const { prompt } = ctx.formatChatSync(messagesJson, fmtOpts);
   return multimodalDelta(sep, prompt, inputs, opts.audioLimits);
 }
 
