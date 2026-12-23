@@ -216,8 +216,9 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
-  it('stages attachments when a canceled caller was waiting on carrier prefill', async () => {
+  it('stages the original attachments when a canceled caller was waiting on carrier prefill', async () => {
     const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 1 })!;
+    const attachments = [root];
     let seen: readonly Attachment[] = [];
     class Probe extends Tool<Record<string, never>> {
       readonly name = 'probe';
@@ -246,9 +247,10 @@ describe('spine closed multimodal intake and media eviction', () => {
       },
       orchestrate: function* (ctx: PoolContext): Operation<void> {
         const append = yield* spawn(function* () {
-          try { yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments: [root] }); } catch { /* canceled */ }
+          try { yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments }); } catch { /* canceled */ }
         });
         yield* call(() => prefillStarted);
+        attachments.length = 0;
         yield* append.halt();
         release();
         yield* sleep(5);
