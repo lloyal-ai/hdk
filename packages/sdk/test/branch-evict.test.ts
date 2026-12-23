@@ -90,7 +90,7 @@ describe('Branch evict / ledger / revision', () => {
     const media = parent.ledger.filter((x) => x.kind === 'media');
     expect(media).toHaveLength(3);
     expect(media.map((m) => m.runs[0].cells)).toEqual([ctx.mockImageCells, ctx.mockImageCells, ctx.mockImageCells]);
-    expect(media[1].p0 - media[0].p0).toBe(ctx.mockImagePositions);
+    expect(media[1].p0 - media[0].p0).toBe(ctx.mockImagePositions + Math.ceil('[0m0.00s]'.length / 4));
 
     const before = ctx.cellsUsed;
     parent.evictSync(media[0].p0, media[0].p0 + 1);
@@ -148,6 +148,36 @@ describe('Branch evict / ledger / revision', () => {
     expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
     parent.pruneSync();
     expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('counts the generated Video header and timestamp so a lone video frame is interior', async () => {
+    const { ctx, parent } = rig();
+    await ctx._storePrefillMultimodal([parent.handle], [[]], [MEDIA_MARKER], [[video(1)]]);
+    const media = parent.ledger.find((x) => x.kind === 'media')!;
+    expect(media.p0).toBe(Math.ceil('Video:'.length / 4));
+
+    const before = ctx.cellsUsed;
+    parent.evictSync(media.p0, media.p0 + 1);
+    expect(ctx.cellsUsed).toBe(before - ctx.mockImageCells);
+    parent.pruneSync();
+    expect(ctx.cellsUsed).toBe(0);
+  });
+
+  it('returns native defaults for disposed branches and suppresses whole-stream ledgers', async () => {
+    const { ctx, parent } = rig();
+    await parent.prefill([1, 2]);
+    const loser = await parent.fork();
+    await loser.prefill([3]);
+    ctx._storeRetainOnly(loser.handle);
+    expect(ctx._branchRevision(parent.handle)).toBe(0);
+    expect(ctx._branchLedger(parent.handle)).toEqual([]);
+
+    const whole = new MockSessionContext({ nCtx: 4096, embeddings: true });
+    const h = whole._branchCreate(0);
+    await whole._storePrefillMultimodal([h], [[]], [`look ${MEDIA_MARKER}`], [[new Uint8Array([1])]]);
+    expect(whole._branchLedger(h)).toEqual([]);
+    whole._branchPrune(h);
+    expect(whole.cellsUsed).toBe(0);
   });
 
   it('treats an M-RoPE image at the tail as the tail cell, not position-1', async () => {

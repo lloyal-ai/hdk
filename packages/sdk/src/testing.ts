@@ -77,6 +77,14 @@ function mockTextCells(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+/** mtmd's timestamp text: "[<minutes>m<seconds>s]", in float32 like `timestamp_text`. */
+function mockVideoTimestampText(ms: number): string {
+  const elapsed = Math.fround(Math.fround(Math.fround(ms) / 1000));
+  const minutes = Math.trunc(Math.fround(elapsed / 60));
+  const seconds = Math.fround(elapsed - Math.fround(minutes * 60));
+  return `[${minutes}m${seconds.toFixed(2)}s]`;
+}
+
 /** The kernel's refusal for a video it cannot lay out, or null. Same words as `MtmdSource`. */
 function videoRefusal(input: MultimodalInput): string | null {
   if (input instanceof Uint8Array || input.kind !== 'video') return null;
@@ -494,12 +502,14 @@ export class MockSessionContext implements SessionContext {
   }
 
   _branchRevision(handle: number): number {
-    return this._branches.get(handle)?.revision ?? 0;
+    const b = this._branches.get(handle);
+    return b && !b.disposed ? b.revision : 0;
   }
 
   _branchLedger(handle: number): BranchLedgerRecord[] {
     const b = this._branches.get(handle);
-    return b ? copyLedger(b.ledger) : [];
+    if (!b || b.disposed || this.embeddings) return [];
+    return copyLedger(b.ledger);
   }
 
   _branchChildren(handle: number): number[] {
@@ -705,6 +715,8 @@ export class MockSessionContext implements SessionContext {
       return [{ kind: 'rows', cells: this.mockImageCells, positions: this.mockImagePositions }];
     }
     const segments: Array<{ kind: 'rows' | 'text'; cells: number; positions: number }> = [];
+    // mtmd's video_layout always emits the "Video:" header before the frames.
+    mockTextCells('Video:') > 0 && segments.push({ kind: 'text', cells: mockTextCells('Video:'), positions: mockTextCells('Video:') });
     const notes = [...(input.notes ?? [])].sort((a, b) => a.atMs - b.atMs);
     let nextNote = 0;
     const notesUntil = (stop: (note: { atMs: number }) => boolean): string => {
@@ -731,7 +743,7 @@ export class MockSessionContext implements SessionContext {
       const t = input.timestampsMs[i];
       if (nextTimestamp !== null && t >= nextTimestamp) {
         flushFrames();
-        pushText(notesUntil((note) => note.atMs <= t));
+        pushText(mockVideoTimestampText(t) + notesUntil((note) => note.atMs <= t));
         nextTimestamp = nextTimestamp > Number.MAX_SAFE_INTEGER - interval ? null : nextTimestamp + interval;
       }
     }
