@@ -446,10 +446,10 @@ export function parentChanged(parent: { position: number; revision: number }, fo
  * the spine. Token extends write a direct suffix on the spine and are not held
  * by this rule; they share the mutation queue but not the topology gate.
  */
-export function spineHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number, except?: Agent): boolean {
-  return agents.some((a) => a !== except && a.parentId === spineHandle && !a.branch.disposed && !a.pruneRequested)
+export function spineHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number): boolean {
+  return agents.some((a) => a.parentId === spineHandle && !a.branch.disposed && !a.pruneRequested)
     || agents.some((a) => a.heal !== null)
-    || spawning.some((r) => !r.discarded && r.parent.handle === spineHandle);
+    || owedParents(spawning).has(spineHandle);
 }
 
 export function alive(a: Agent): boolean {

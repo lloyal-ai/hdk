@@ -137,4 +137,17 @@ describe('spine closed multimodal intake and media eviction', () => {
     ] as never;
     expect(() => extractSpineCheckpoint(events)).toThrow(/media intake or eviction/);
   });
+
+  it('forwards bounded audio limits so audio inputs reach closed-turn admission', async () => {
+    const audio = new Uint8Array([1, 2, 3, 4]);
+    let moved = 0;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      moved = yield* ctx.appendClosedTurnToSpine('listen to this', [{ kind: 'audio', bytes: audio }], {
+        audioLimits: { maxBytes: 1024, maxSamples: 16_000 },
+      });
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(moved).toBeGreaterThan(0);
+    expect(run.ctx.multimodalPrefills[0].audioLimits[0]).toEqual({ maxBytes: 1024, maxSamples: 16_000 });
+  });
 });
