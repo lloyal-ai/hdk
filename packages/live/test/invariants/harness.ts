@@ -53,7 +53,7 @@ export interface StreamRunSpec {
   admissibleDigests?: Iterable<string>;
   options?: Omit<LiveCommandsOptions, 'wire' | 'join'>;
   /** Harness body run on the joined stream; its `facts` subscription is teed after recording. */
-  join?: (stream: LiveStream, context?: LiveJoinContext) => Operation<void>;
+  join?: (stream: LiveStream, context: LiveJoinContext) => Operation<void>;
   /** View and command-wire script run against the single opened stream. */
   drive: (d: StreamDriver) => Operation<void>;
 }
