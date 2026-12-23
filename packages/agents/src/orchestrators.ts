@@ -120,7 +120,8 @@ export interface PoolContext {
   /**
    * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
    * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
-   * eviction lane. Per-span refusals are returned as outcomes; pool-closed errors propagate.
+   * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,
+   * and pool-closed errors propagate.
    */
   evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
 
@@ -182,6 +183,8 @@ export interface PoolContext {
  */
 export type Orchestrator = (ctx: PoolContext) => Operation<void>;
 
+export type { MediaEvictionOutcome };
+
 // ── Factories ──────────────────────────────────────────────────
 
 /**
@@ -214,8 +217,6 @@ export interface ParallelOptions {
  *
  * @category Agents
  */
-export type { MediaEvictionOutcome };
-
 export const parallel = (tasks: SpawnSpec[], opts: ParallelOptions = {}): Orchestrator =>
   function* (ctx) {
     yield* all(tasks.map((t, i) => (function* (): Operation<void> {

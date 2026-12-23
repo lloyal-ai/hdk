@@ -199,19 +199,22 @@ export class HotWindow {
 
   /** Drop retained fallback and watermark state for an ended track generation. */
   forgetTrack(track: string): void {
+    const ended = this.lastByTrack.get(track);
     this.lastByTrack.delete(track);
     this.observedThroughByTrack.delete(track);
-    for (const [source, last] of [...this.lastBySource]) {
-      if (last.track !== track) continue;
+    const sources = new Set<string>();
+    if (ended) sources.add(ended.source);
+    for (const last of this.lastBySource.values()) if (last.track === track) sources.add(last.source);
+    for (const source of sources) {
       const remaining = [...this.lastByTrack.values()].filter((o) => o.source === source);
       const newest = newestFrame(remaining);
-      if (newest) {
-        this.lastBySource.set(source, newest);
-        this.observedThroughBySource.set(source, Math.max(...remaining.map((o) => o.endMs)));
-      } else {
-        this.lastBySource.delete(source);
-        this.observedThroughBySource.delete(source);
-      }
+      if (newest) this.lastBySource.set(source, newest);
+      else this.lastBySource.delete(source);
+      const watermark = remaining.length > 0
+        ? Math.max(...remaining.map((o) => this.observedThroughByTrack.get(o.track) ?? o.endMs))
+        : -Infinity;
+      if (Number.isFinite(watermark)) this.observedThroughBySource.set(source, watermark);
+      else this.observedThroughBySource.delete(source);
     }
   }
 

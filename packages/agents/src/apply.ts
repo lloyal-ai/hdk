@@ -89,7 +89,7 @@ export class Applier {
         this.d.emit.trace({ kind: 'spineEvictRefused', p0: m.p0, p1: m.p1, reason: 'spine_held' });
         m.reject(new EvictionRefused('spine_held'));
       } else if (m.kind === 'evictOld') {
-        m.resolve({ evicted: [], refused: [] });
+        m.reject(new EvictionRefused('spine_held'));
       } else if (m.rail === 'token') {
         this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
         m.reject(new ExtensionRefused(m.tokens.length));
