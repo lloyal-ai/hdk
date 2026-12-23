@@ -75,6 +75,8 @@ const QUIET_SECONDS = 0.2;
 const SPEECH_SECONDS = 0.25;
 /** The longest the detector lets one stretch of speech run before it cuts it, and how much sound it keeps. */
 const LONGEST_SPEECH_SECONDS = 120;
+/** How much sound one transducer read may receive: its encoder's memory grows with input length. */
+const MAX_READ_SECONDS = 15;
 
 /**
  * What each transcription family is, in the engine's terms: its configuration, and whether it can be biased. One
@@ -149,6 +151,7 @@ export function createSherpaTranscriber(
       : {
         sampleRate: SAMPLE_RATE,
         window: DETECTOR_WINDOW,
+        maxReadSamples: MAX_READ_SECONDS * SAMPLE_RATE,
         quietSeconds: QUIET_SECONDS,
         detect() {
           const vad = new Vad({

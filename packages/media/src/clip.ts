@@ -97,6 +97,26 @@ export function quietestCut(samples: Float32Array, rate: number, target: number,
   return best;
 }
 
+/**
+ * Split a mono stretch into chunks no longer than `maxSamples`, cutting longer stretches at the quietest point near
+ * the cap (within `slackSamples`) so a word is not split where quiet exists. The final chunk is the remainder.
+ */
+export function* quietChunks(
+  samples: Float32Array,
+  rate: number,
+  maxSamples: number,
+  slackSamples: number,
+): Generator<Float32Array> {
+  let at = 0;
+  while (at < samples.length) {
+    const remaining = samples.length - at;
+    const slice = samples.subarray(at, at + Math.min(maxSamples, remaining));
+    const cut = remaining > maxSamples ? Math.max(1, quietestCut(slice, rate, maxSamples, slackSamples)) : slice.length;
+    yield slice.subarray(0, cut);
+    at += cut;
+  }
+}
+
 /** Mono PCM16 WAV of these samples, the form a recording is admitted in. */
 export function pcm16Wav(samples: Float32Array, rate: number): Uint8Array {
   const bytes = new Uint8Array(44 + samples.length * 2);

@@ -14,7 +14,7 @@
  */
 import { call } from 'effection';
 import type { Operation } from 'effection';
-import { audioAdmission, resolveAudio } from '@lloyal-labs/media';
+import { audioAdmission, quietChunks, resolveAudio } from '@lloyal-labs/media';
 import type { AdmittedAudio, AudioAdmission } from '@lloyal-labs/media';
 import { Attachments, makePermits } from '@lloyal-labs/lloyal-agents';
 import type { Permits } from '@lloyal-labs/lloyal-agents';
@@ -47,6 +47,8 @@ export interface LiveFrame {
   readonly sampleRate: number;
   /** How much sound its detector judges at a time, in samples. */
   readonly window: number;
+  /** The longest sound one recognizer read may receive, in samples. */
+  readonly maxReadSamples: number;
   /** How long quiet lasts before its detector says speech has stopped. The frame places the stop where the quiet
    *  began. */
   readonly quietSeconds: number;
@@ -127,7 +129,19 @@ function* listeningWith(frame: LiveFrame, line: Permits, bias: TranscriptBias | 
       unjudged = sound.slice(at);
       return found;
     },
-    read: (startSample, endSample) => line.hold(() => frame.read(track.between(startSample, endSample), bias)),
+    read: (startSample, endSample) => line.hold(function* () {
+      const held = track.between(startSample, endSample);
+      const parts: string[] = [];
+      let language: string | undefined;
+      const slack = Math.floor(0.5 * frame.sampleRate);
+      for (const chunk of quietChunks(held, frame.sampleRate, frame.maxReadSamples, slack)) {
+        const read = yield* frame.read(chunk, bias);
+        const words = read.text.trim();
+        if (words !== '') parts.push(words);
+        if (read.language && language === undefined) language = read.language;
+      }
+      return { text: parts.join(' '), ...(language ? { language } : {}) };
+    }),
     sound: (startSample, endSample) => track.between(startSample, endSample),
   };
 }
