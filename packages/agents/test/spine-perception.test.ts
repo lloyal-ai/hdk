@@ -4,12 +4,18 @@
  * The pool owns topology and branch/KV mechanics; it never learns live://, speech, or trigger policy.
  */
 import { describe, it, expect } from 'vitest';
+import { call, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
 import { runPool, STOP } from './invariants/harness';
 import type { PoolContext } from '../src/orchestrators';
 import type { AgentPolicy } from '../src/AgentPolicy';
 import { extractSpineCheckpoint } from '../src/replay';
 import { I42_noLeakedBranches, formatResult } from './invariants/predicates';
+import { Tool } from '../src/Tool';
+import type { JsonSchema, ToolContext } from '../src/types';
+import { asAttachment } from '@lloyal-labs/media';
+import type { Attachment } from '@lloyal-labs/media';
+import { callsOnce } from './helpers/lifecycle';
 
 const policy: AgentPolicy = {
   onProduced: (_a, parsed) => parsed.toolCalls.length > 0
@@ -149,5 +155,107 @@ describe('spine closed multimodal intake and media eviction', () => {
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(moved).toBeGreaterThan(0);
     expect(run.ctx.multimodalPrefills[0].audioLimits[0]).toEqual({ maxBytes: 1024, maxSamples: 16_000 });
+  });
+
+  it('stages closed-turn attachments atomically with the spine commit', async () => {
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 1 })!;
+    let seen: readonly Attachment[] = [];
+    class Probe extends Tool<Record<string, never>> {
+      readonly name = 'probe';
+      readonly description = 'read available attachments';
+      readonly parameters: JsonSchema = { type: 'object', properties: {} };
+      *execute(_args: Record<string, never>, context?: ToolContext): Operation<unknown> {
+        seen = context?.attachments ?? [];
+        return { ok: true };
+      }
+    }
+    const probePolicy = callsOnce('idle');
+    const run = await runPool({
+      scripts: [{ tokens: [STOP] }, { tokens: [1, STOP], toolCall: { name: 'probe', arguments: '{}' } }],
+      policy: probePolicy,
+      tools: new Map<string, Tool>([['probe', new Probe()]]),
+      orchestrate: function* (ctx: PoolContext): Operation<void> {
+        yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments: [root] });
+        const agent = yield* ctx.spawn({ content: 'probe', systemPrompt: 'probe' });
+        yield* ctx.waitFor(agent);
+      },
+    });
+    expect(seen.map((a) => a.digest)).toEqual([root.digest]);
+  });
+
+  it('selects old media after earlier queued spine mutations and validates keep', async () => {
+    let cleanup: { evicted: readonly { p0: number; p1: number; cells: number }[]; refused: readonly { p0: number; p1: number; reason: string }[] } | undefined;
+    let invalid: unknown;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      try { yield* ctx.evictOldMedia(-1); } catch (error) { invalid = error; }
+      const append = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('a frame', [image]); });
+      const evict = yield* spawn(function* () { cleanup = yield* ctx.evictOldMedia(0); });
+      yield* append;
+      yield* evict;
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(invalid).toBeInstanceOf(RangeError);
+    expect(cleanup?.evicted.length).toBeGreaterThan(0);
+    const closed = run.traceEvents.findIndex((e) => e.type === 'spine:closedTurn');
+    const evicted = run.traceEvents.findIndex((e) => e.type === 'spine:evict');
+    expect(closed).toBeGreaterThanOrEqual(0);
+    expect(evicted).toBeGreaterThan(closed);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
+  it('respects native maxPosition tail clipping for old-media eviction', async () => {
+    let cleanup: { evicted: readonly { p0: number; p1: number; cells: number }[]; refused: readonly { p0: number; p1: number; reason: string }[] } | undefined;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      yield* ctx.appendClosedTurnToSpine('tail at the end', [image]);
+      cleanup = yield* ctx.evictOldMedia(0);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(cleanup).toBeDefined();
+    expect(cleanup!.refused.every((r) => !/tail/.test(r.reason))).toBe(true);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
+  it('stages attachments when a canceled caller was waiting on carrier prefill', async () => {
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 1 })!;
+    let seen: readonly Attachment[] = [];
+    class Probe extends Tool<Record<string, never>> {
+      readonly name = 'probe';
+      readonly description = 'read available attachments';
+      readonly parameters: JsonSchema = { type: 'object', properties: {} };
+      *execute(_args: Record<string, never>, context?: ToolContext): Operation<unknown> {
+        seen = context?.attachments ?? [];
+        return { ok: true };
+      }
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const prefillStarted = new Promise<void>((resolve) => { started = resolve; });
+    const run = await runPool({
+      scripts: [{ tokens: [STOP] }, { tokens: [1, STOP], toolCall: { name: 'probe', arguments: '{}' } }],
+      policy: callsOnce('idle'),
+      tools: new Map<string, Tool>([['probe', new Probe()]]),
+      instrument: (ctx) => {
+        const orig = ctx._storePrefillMultimodal.bind(ctx);
+        let held = false;
+        ctx._storePrefillMultimodal = async (handles, sep, prompts, inputs, limits) => {
+          if (!held) { held = true; started(); await gate; }
+          return orig(handles, sep, prompts, inputs, limits);
+        };
+      },
+      orchestrate: function* (ctx: PoolContext): Operation<void> {
+        const append = yield* spawn(function* () {
+          try { yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments: [root] }); } catch { /* canceled */ }
+        });
+        yield* call(() => prefillStarted);
+        yield* append.halt();
+        release();
+        yield* sleep(5);
+        const agent = yield* ctx.spawn({ content: 'probe', systemPrompt: 'probe' });
+        yield* ctx.waitFor(agent);
+      },
+    });
+    expect(run.error).toBeUndefined();
+    expect(seen.map((a) => a.digest)).toEqual([root.digest]);
   });
 });

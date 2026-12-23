@@ -10,7 +10,7 @@ import { type ContextPressure } from './pressure';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches, mutationCells, spineHeld,
+  leases, keepsStretches, mutationCells, spineHeld, isEvictionMutation,
 } from './state';
 
 /**
@@ -228,7 +228,7 @@ export class DefaultScheduler implements Scheduler {
       if (req.discarded) continue;
       const cost = mutationCells(req);
       let admit = true;
-      if (req.kind === 'evict') {
+      if (isEvictionMutation(req)) {
         if (topologyMoved || spineIsHeld) admit = false;
       } else if (req.rail === 'token') {
         if (cost > headroom) admit = false;
@@ -240,7 +240,7 @@ export class DefaultScheduler implements Scheduler {
         break;
       }
       S.spine.push(req);
-      if (req.kind === 'evict') {
+      if (isEvictionMutation(req)) {
         topologyMoved = true;
       } else if (req.rail === 'token') {
         headroom -= cost; room -= cost; spent += cost;

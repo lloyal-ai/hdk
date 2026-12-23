@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDeltaMultimodal, evictableMediaSpans } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDeltaMultimodal, assertEvictionKeep } from '@lloyal-labs/sdk';
 import type { AudioLimits, MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
@@ -16,15 +16,16 @@ import { Applier } from './apply';
 import { Executor, priceSpawn, pruneAll, discardFork, measureCells, DEFAULT_MAX_CONCURRENT_TOOLS } from './execute';
 import { makePermits } from './combinators';
 import type { PricedSpawn } from './execute';
-import { SpawnLedger, EvictionRefused } from './spawns';
+import { SpawnLedger } from './spawns';
 import type { SpawnEntry } from './spawns';
 import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
+import type { Attachment } from '@lloyal-labs/media';
 import {
   type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, emptyPending,
 } from './state';
-import type { PoolContext } from './orchestrators';
+import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
 
 export { ContextPressure } from './pressure';
@@ -350,14 +351,17 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits }) {
+      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[] }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], {
           closed: true,
           ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
         });
         return yield* action<number>((resolve, reject) => {
-          const req: Extract<SpineAppendRequest, { rail: 'media' }> = { kind: 'append', rail: 'media', delta, resolve, reject, discarded: false };
+          const req: Extract<SpineAppendRequest, { rail: 'media' }> = {
+            kind: 'append', rail: 'media', delta, resolve, reject, discarded: false,
+            ...(opts?.attachments ? { attachments: opts.attachments } : {}),
+          };
           pending.spine.push(req);
           wake.add();
           return () => { req.discarded = true; };
@@ -370,21 +374,13 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
       *evictOldMedia(keep) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
-        const evicted: { p0: number; p1: number; cells: number }[] = [];
-        const refused: { p0: number; p1: number; reason: string }[] = [];
-        for (const span of evictableMediaSpans(spine.ledger, keep, {
-          ownedFrom: Math.max(spine.forkHead, spine.floor),
-          tail: spine.position,
-        })) {
-          try {
-            const cells = yield* evictMedia(span.p0, span.p1);
-            evicted.push({ ...span, cells });
-          } catch (error) {
-            if (!(error instanceof EvictionRefused)) throw error;
-            refused.push({ ...span, reason: error.reason });
-          }
-        }
-        return { evicted, refused };
+        assertEvictionKeep(keep);
+        return yield* action<MediaEvictionOutcome>((resolve, reject) => {
+          const req = { kind: 'evictOld' as const, keep, resolve, reject, discarded: false };
+          pending.spine.push(req);
+          wake.add();
+          return () => { req.discarded = true; };
+        });
       },
 
       *fastForwardSpine(agent) {

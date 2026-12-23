@@ -60,6 +60,11 @@ export interface MediaEvictionSpan {
   p1: number;
 }
 
+/** Validate a media-eviction retention count; owned here with the selection rule. */
+export function assertEvictionKeep(keep: number): void {
+  if (!Number.isSafeInteger(keep) || keep < 0) throw new RangeError('evictableMediaSpans: keep must be a nonnegative safe integer');
+}
+
 /** The branch-owned range eviction may touch: at/above `ownedFrom`, before/at `tail`. */
 export interface MediaEvictionBounds {
   ownedFrom: number;
@@ -77,15 +82,29 @@ export function evictableMediaSpans(
   keep: number,
   bounds: MediaEvictionBounds,
 ): MediaEvictionSpan[] {
+  assertEvictionKeep(keep);
+  if (!Number.isSafeInteger(bounds.ownedFrom) || bounds.ownedFrom < 0) throw new RangeError('evictableMediaSpans: ownedFrom must be a nonnegative safe integer');
+  if (!Number.isSafeInteger(bounds.tail)) throw new RangeError('evictableMediaSpans: tail must be a safe integer');
   const evicted = mergedEvictedRanges(ledger);
   const subtract = (p0: number, p1: number): Array<[number, number]> => {
+    // Merged intervals are sorted and disjoint: find the first that ends after p0 and walk only the
+    // intervals intersecting [p0, p1), instead of rescanning all history for every media record.
+    let lo = 0;
+    let hi = evicted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (evicted[mid]![1] <= p0) lo = mid + 1;
+      else hi = mid;
+    }
     let ranges: Array<[number, number]> = [[p0, p1]];
-    for (const [a, z] of evicted) {
-      ranges = ranges.flatMap(([lo, hi]): Array<[number, number]> => {
-        if (z <= lo || a >= hi) return [[lo, hi]];
+    for (let i = lo; i < evicted.length; i++) {
+      const [a, z] = evicted[i]!;
+      if (a >= p1) break;
+      ranges = ranges.flatMap(([s, e]): Array<[number, number]> => {
+        if (z <= s || a >= e) return [[s, e]];
         const out: Array<[number, number]> = [];
-        if (lo < a) out.push([lo, a]);
-        if (z < hi) out.push([z, hi]);
+        if (s < a) out.push([s, a]);
+        if (z < e) out.push([z, e]);
         return out;
       });
     }
@@ -95,9 +114,21 @@ export function evictableMediaSpans(
     .filter((r) => r.kind === 'media' && r.p1 > r.p0)
     .map((r) => subtract(r.p0, r.p1)
       .map(([lo, hi]) => [Math.max(lo, bounds.ownedFrom), Math.min(hi, bounds.tail)] as [number, number])
-      .filter(([lo, hi]) => hi > lo))
+      .filter(([lo, hi]) => hi > lo)
+      // A position interval with runs contributes cells only at its charged run positions. A residual
+      // range containing no such run (all runs were already evicted) holds no live cells and must not
+      // consume a retention slot.
+      .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi)))
     .filter((ranges) => ranges.length > 0);
-  return live
+  const selected = live
     .slice(0, Math.max(0, live.length - keep))
-    .flatMap((ranges) => ranges.map(([p0, p1]) => ({ p0, p1 })));
+    .flatMap((ranges) => ranges)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const mergedSelected: Array<[number, number]> = [];
+  for (const [p0, p1] of selected) {
+    const last = mergedSelected[mergedSelected.length - 1];
+    if (last && p0 < last[1]) last[1] = Math.max(last[1], p1);
+    else mergedSelected.push([p0, p1]);
+  }
+  return mergedSelected.map(([p0, p1]) => ({ p0, p1 }));
 }

@@ -96,4 +96,24 @@ describe('LivePerception', () => {
       expect(p.utteranceWindow({ track: 'missing', startSample: 0, endSample: 0 })).toBeUndefined();
     });
   });
+
+  it('forgets ended track generations and chooses newest frames by stream time', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('newer')], times: [2_000], detail: root('newer-detail') } as LiveFact);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('older')], times: [1_000], detail: root('older-detail') } as LiveFact);
+      yield* flush();
+      yield* flush();
+      expect(p.current('camera')?.timeMs).toBe(2_000);
+      expect(p.snapshotForUtterance({ startMs: 0, endMs: 2_500 })?.current?.timeMs).toBe(2_000);
+      expect(p.observedThrough('camera', 'camera')).toBe(2_000);
+      h.videoTracks.delete('camera');
+      h.emit({ type: 'end', track: 'camera' } as LiveFact);
+      yield* flush();
+      expect(p.observedThrough('camera', 'camera')).toBe(-Infinity);
+      expect(p.current('camera')).toBeUndefined();
+    });
+  });
 });

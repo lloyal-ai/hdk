@@ -1653,6 +1653,7 @@ export interface SessionContext {
 
   /** @internal */
   _branchGetPosition(handle: number): number;
+  _branchMaxPosition(handle: number): number;
 
   /** @internal */
   _branchGetPerplexity(handle: number): number;

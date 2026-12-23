@@ -28,7 +28,7 @@ export type { AttachmentStore } from './store';
 export { assetFrom, assetNeeds, readAsset } from './asset';
 export type { Asset, AssetManifest } from './asset';
 
-export { materialize, NoContentIngress } from './ingress';
+export { materialize, materializeImages, NoContentIngress } from './ingress';
 export type { ContentIngress, MaterializeOpts, PreparedContent, ProjectorInput } from './ingress';
 
 export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO_CONTAINER_TYPES } from './media-type';

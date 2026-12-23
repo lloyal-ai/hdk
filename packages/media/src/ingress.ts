@@ -7,7 +7,7 @@
  */
 import { representationsOf } from './attachment';
 import { PROJECTOR_FORMATS } from './media-type';
-import { resolveSoundtrack, resolveVideo } from './video';
+import { frameRootRefusal, resolveSoundtrack, resolveVideo } from './video';
 import { VIDEO_CONFIG_TYPE } from './video-format';
 import { AUDIO_CONFIG_TYPE, resolveAudio } from './audio';
 import type { AudioAdmission } from './audio';
@@ -97,6 +97,19 @@ export function materialize(
     inputs.push(...own);
   }
   return { attachments: roots, inputs, skipped };
+}
+
+/** Materialize roots that must each be one projector image, returning their bytes. */
+export function materializeImages(store: AttachmentStore, roots: readonly Attachment[]): Uint8Array[] {
+  for (const root of roots) {
+    const refused = frameRootRefusal(store, root);
+    if (refused) throw new Error(`materializeImages: ${refused}`);
+  }
+  const prepared = materialize(store, roots);
+  if (prepared.inputs.length !== roots.length || !prepared.inputs.every((input): input is Uint8Array => input instanceof Uint8Array)) {
+    throw new Error('materializeImages: each root must materialize to exactly one image byte array');
+  }
+  return prepared.inputs as Uint8Array[];
 }
 
 /** What one root gives the projector, by what kind of attachment it is. */

@@ -3,7 +3,7 @@ import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
-  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells,
+  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans,
 } from '@lloyal-labs/sdk';
 import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } from '@lloyal-labs/media';
 import { waitUntilSettled } from './combinators';
@@ -28,7 +28,7 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type SpineEvictRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
   classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
@@ -358,6 +358,11 @@ export class Executor {
         i++;
         continue;
       }
+      if (req.kind === 'evictOld') {
+        yield* this.evictOldMutation(req);
+        i++;
+        continue;
+      }
       if (req.rail === 'media') {
         yield* this.appendSpineMedia(req);
         i++;
@@ -412,6 +417,7 @@ export class Executor {
         const before = d.spine.position;
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
+        if (req.attachments && req.attachments.length > 0) d.available.admit(req.attachments);
         req.resolve(moved);
         d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
       } catch (err) {
@@ -422,22 +428,45 @@ export class Executor {
     });
   }
 
-  /** Exact media-span eviction; the native contract owns the refusal reason. */
-  private *evictMutation(req: SpineEvictRequest): Operation<void> {
+  /** Evict one exact live span and report its cells, or the native refusal reason. */
+  private *evictSpan(p0: number, p1: number): Operation<{ ok: true; cells: number } | { ok: false; reason: string }> {
     const d = this.d;
     const before = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     try {
-      d.spine.evictSync(req.p0, req.p1);
+      d.spine.evictSync(p0, p1);
     } catch (err) {
-      const e = toError(err);
-      req.reject(new EvictionRefused(e.message, e.message));
-      d.emit.trace({ kind: 'spineEvictRefused', p0: req.p0, p1: req.p1, reason: e.message });
-      return;
+      const reason = toError(err).message;
+      d.emit.trace({ kind: 'spineEvictRefused', p0, p1, reason });
+      return { ok: false, reason };
     }
     const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     const cells = Math.max(0, before - after);
-    req.resolve(cells);
-    d.emit.trace({ kind: 'spineEvicted', p0: req.p0, p1: req.p1, cells, positionAfter: d.spine.position });
+    d.emit.trace({ kind: 'spineEvicted', p0, p1, cells, positionAfter: d.spine.position });
+    return { ok: true, cells };
+  }
+
+  /** Exact media-span eviction; the native contract owns the refusal reason. */
+  private *evictMutation(req: SpineEvictRequest): Operation<void> {
+    const result = yield* this.evictSpan(req.p0, req.p1);
+    if (result.ok) req.resolve(result.cells);
+    else req.reject(new EvictionRefused(result.reason, result.reason));
+  }
+
+  /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
+  private *evictOldMutation(req: SpineEvictOldRequest): Operation<void> {
+    const d = this.d;
+    const spans = evictableMediaSpans(d.spine.ledger, req.keep, {
+      ownedFrom: Math.max(d.spine.forkHead, d.spine.floor),
+      tail: d.spine.maxPosition,
+    });
+    const evicted: { p0: number; p1: number; cells: number }[] = [];
+    const refused: { p0: number; p1: number; reason: string }[] = [];
+    for (const span of spans) {
+      const result = yield* this.evictSpan(span.p0, span.p1);
+      if (result.ok) evicted.push({ ...span, cells: result.cells });
+      else refused.push({ ...span, reason: result.reason });
+    }
+    req.resolve({ evicted, refused });
   }
 
   /** Abort an agent's in-flight fan-out tool. Its in-flight mark goes with the halt: a child halted before its

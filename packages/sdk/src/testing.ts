@@ -771,6 +771,10 @@ export class MockSessionContext implements SessionContext {
     return this._branches.get(handle)?.position ?? 0;
   }
 
+  _branchMaxPosition(handle: number): number {
+    return this._branches.get(handle)?.maxPosition ?? -1;
+  }
+
   _branchGetPerplexity(_handle: number): number { return 1.0; }
   _branchGetSamplingPerplexity(_handle: number): number { return 1.0; }
   _branchModelEntropy(_handle: number, _base?: string): number { return 0.5; }

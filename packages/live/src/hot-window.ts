@@ -16,6 +16,24 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
   return trackStreamTime(track.startedAt, (sample / track.sampleRate) * 1000);
 }
 
+/** Stream-time order for observations: time first, stable id tie-break. */
+export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
+  return a.timeMs - b.timeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** The newest observation by stream time, or undefined. */
+export function newestFrame(observations: Iterable<FrameObservation>): FrameObservation | undefined {
+  let newest: FrameObservation | undefined;
+  for (const observation of observations) {
+    if (!newest || compareFrameObservations(observation, newest) >= 0) newest = observation;
+  }
+  return newest;
+}
+
+function assertSlots(slots: number, label: string): void {
+  if (!Number.isSafeInteger(slots) || slots < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
+}
+
 export type FrameGroupInput = Omit<LiveFrames, 'type' | 'track'>;
 export type HeardInput = Pick<LiveHeard, 'id' | 'text' | 'startSample' | 'endSample' | 'language'> & {
   sampleRate: number;
@@ -98,10 +116,18 @@ export class HotWindow {
   protected readonly onTranscript?: (transcript: TranscriptObservation) => void;
 
   constructor(opts: HotWindowOptions & { onObservation?: (observation: FrameObservation) => void; onTranscript?: (transcript: TranscriptObservation) => void } = {}) {
-    this.maxObservations = opts.maxObservations ?? 24;
-    this.maxTranscripts = opts.maxTranscripts ?? 64;
-    this.defaultLookbackMs = opts.lookbackMs ?? 2_000;
-    this.defaultSlots = opts.slots ?? 6;
+    const maxObservations = opts.maxObservations ?? 24;
+    const maxTranscripts = opts.maxTranscripts ?? 64;
+    const defaultLookbackMs = opts.lookbackMs ?? 2_000;
+    const defaultSlots = opts.slots ?? 6;
+    if (!Number.isSafeInteger(maxObservations) || maxObservations < 0) throw new RangeError('HotWindow: maxObservations must be a nonnegative safe integer');
+    if (!Number.isSafeInteger(maxTranscripts) || maxTranscripts < 0) throw new RangeError('HotWindow: maxTranscripts must be a nonnegative safe integer');
+    if (!Number.isFinite(defaultLookbackMs) || defaultLookbackMs < 0) throw new RangeError('HotWindow: lookbackMs must be a nonnegative finite number');
+    assertSlots(defaultSlots, 'HotWindow');
+    this.maxObservations = maxObservations;
+    this.maxTranscripts = maxTranscripts;
+    this.defaultLookbackMs = defaultLookbackMs;
+    this.defaultSlots = defaultSlots;
     this.onObservation = opts.onObservation;
     this.onTranscript = opts.onTranscript;
   }
@@ -127,8 +153,10 @@ export class HotWindow {
     };
     this.observations.push(observation);
     while (this.observations.length > this.maxObservations) this.observations.shift();
-    this.lastBySource.set(source, observation);
-    this.lastByTrack.set(track, observation);
+    const prevSource = this.lastBySource.get(source);
+    if (!prevSource || compareFrameObservations(observation, prevSource) >= 0) this.lastBySource.set(source, observation);
+    const prevTrack = this.lastByTrack.get(track);
+    if (!prevTrack || compareFrameObservations(observation, prevTrack) >= 0) this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
     const copy = copyObservation(observation);
@@ -169,6 +197,24 @@ export class HotWindow {
     return this.transcripts.map((t) => ({ ...t }));
   }
 
+  /** Drop retained fallback and watermark state for an ended track generation. */
+  forgetTrack(track: string): void {
+    this.lastByTrack.delete(track);
+    this.observedThroughByTrack.delete(track);
+    for (const [source, last] of [...this.lastBySource]) {
+      if (last.track !== track) continue;
+      const remaining = [...this.lastByTrack.values()].filter((o) => o.source === source);
+      const newest = newestFrame(remaining);
+      if (newest) {
+        this.lastBySource.set(source, newest);
+        this.observedThroughBySource.set(source, Math.max(...remaining.map((o) => o.endMs)));
+      } else {
+        this.lastBySource.delete(source);
+        this.observedThroughBySource.delete(source);
+      }
+    }
+  }
+
   /** Last known frame for a source, or for one track generation when named. */
   current(source: string, track?: string): FrameObservation | undefined {
     const last = track === undefined ? this.lastBySource.get(source) : this.lastByTrack.get(track);
@@ -193,7 +239,7 @@ export class HotWindow {
   }): PerceptionSnapshot | undefined {
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
-    if (!Number.isInteger(slots) || slots < 1) throw new Error('HotWindow.snapshotForUtterance: slots must be a positive integer');
+    assertSlots(slots, 'HotWindow.snapshotForUtterance');
     const window = { startMs: opts.startMs - lookbackMs, endMs: opts.endMs };
     const source = opts.source;
     const track = opts.track;
@@ -202,14 +248,17 @@ export class HotWindow {
       && (track === undefined || o.track === track);
     const inWindow = this.observations.filter((o) => belongs(o)
       && o.timeMs <= window.endMs && o.endMs >= window.startMs);
-    const inRing = this.observations.filter((o) => belongs(o) && o.timeMs <= window.endMs).at(-1);
-    const retained = track !== undefined ? this.lastByTrack.get(track)
-      : source !== undefined ? this.lastBySource.get(source)
-      : undefined;
-    const current = inRing ?? (retained && retained.timeMs <= window.endMs && belongs(retained) ? retained : undefined);
+    const eligible = new Map<string, FrameObservation>();
+    for (const o of this.observations) if (belongs(o) && o.timeMs <= window.endMs) eligible.set(o.id, o);
+    const retained = [
+      ...(track !== undefined ? [this.lastByTrack.get(track)] : []),
+      ...(source !== undefined ? [this.lastBySource.get(source)] : [...this.lastByTrack.values()]),
+    ].filter((o): o is FrameObservation => o !== undefined && belongs(o) && o.timeMs <= window.endMs);
+    for (const o of retained) eligible.set(o.id, o);
+    const current = newestFrame(eligible.values());
     const chosen = [...inWindow];
     if (current && !chosen.some((o) => o.id === current.id)) chosen.push(current);
-    chosen.sort((a, b) => a.timeMs - b.timeMs);
+    chosen.sort(compareFrameObservations);
     const selected = chosen.slice(-slots).map(copyObservation);
     const transcripts = this.transcripts
       .filter((t) => t.startMs <= window.endMs && t.endMs >= window.startMs)

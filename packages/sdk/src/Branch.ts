@@ -816,6 +816,12 @@ export class Branch {
     return this._floor;
   }
 
+  /** Highest KV position currently occupied by this branch's sequence (-1 when empty). */
+  get maxPosition(): number {
+    this._ensureNotDisposed();
+    return this._ctx._branchMaxPosition(this._handle);
+  }
+
   /** Child branch handles */
   get children(): number[] {
     this._ensureNotDisposed();

@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import * as fc from 'fast-check';
+import type { Attachment } from '@lloyal-labs/media';
+import { HotWindow } from '../src/hot-window';
+import type { FrameObservation, TranscriptObservation } from '../src/hot-window';
+
+const root = (name: string): Attachment => ({
+  digest: `sha256:${name.padEnd(64, '0').slice(0, 64)}`,
+  mediaType: 'application/vnd.lloyal.manifest.v2+json',
+  size: 1,
+}) as unknown as Attachment;
+
+const frame = (times: number[], detail = 'd'): { roots: Attachment[]; times: number[]; detail: Attachment } => ({
+  roots: times.map((t) => root(`f-${t}`)),
+  times,
+  detail: root(detail),
+});
+
+describe('HotWindow bounds and retention', () => {
+  it.each([-1, 1.5, NaN, Infinity])('rejects invalid observation capacity %s', (n) => {
+    expect(() => new HotWindow({ maxObservations: n })).toThrow(RangeError);
+  });
+
+  it.each([-1, 1.5, NaN, Infinity])('rejects invalid transcript capacity %s', (n) => {
+    expect(() => new HotWindow({ maxTranscripts: n })).toThrow(RangeError);
+  });
+
+  it.each([0, -1, 2.5, NaN, Infinity])('rejects invalid default slots %s', (n) => {
+    expect(() => new HotWindow({ slots: n })).toThrow(RangeError);
+  });
+
+  it('accepts capacity zero without spinning, and trims positive capacities', () => {
+    const zero = new HotWindow({ maxObservations: 0, maxTranscripts: 0 });
+    zero.observeFrames('camera', frame([0]), 0, 'camera');
+    zero.observeHeard({ id: 'h', text: 'x', startSample: 0, endSample: 1, sampleRate: 1_000, startedAt: 0 });
+    expect(zero.recentObservations()).toEqual([]);
+    expect(zero.recentTranscripts()).toEqual([]);
+
+    const one = new HotWindow({ maxObservations: 1, maxTranscripts: 1 });
+    one.observeFrames('camera', frame([0]), 0, 'camera');
+    one.observeFrames('camera', frame([1_000]), 0, 'camera');
+    expect(one.recentObservations().map((o) => o.timeMs)).toEqual([1_000]);
+    expect(() => one.snapshotForUtterance({ startMs: 0, endMs: 1_000, slots: 0 })).toThrow();
+  });
+
+  it('reports every observation and transcript once to handoff callbacks, including shifted ones', () => {
+    const observations: FrameObservation[] = [];
+    const transcripts: TranscriptObservation[] = [];
+    const w = new HotWindow({ maxObservations: 1, maxTranscripts: 1, onObservation: (o) => observations.push(o), onTranscript: (t) => transcripts.push(t) });
+    w.observeFrames('camera', frame([0]), 0, 'camera');
+    w.observeFrames('screen', frame([100]), 10_000, 'screen');
+    w.observeHeard({ id: 'h1', text: 'one', startSample: 0, endSample: 100, sampleRate: 1_000, startedAt: 0 });
+    w.observeHeard({ id: 'h2', text: 'two', startSample: 100, endSample: 200, sampleRate: 1_000, startedAt: 0 });
+    expect(observations.map((o) => o.track)).toEqual(['camera', 'screen']);
+    expect(transcripts.map((t) => t.id)).toEqual(['h1', 'h2']);
+  });
+
+  it('orders current and snapshot selection by stream time, not arrival order', () => {
+    const w = new HotWindow({ maxObservations: 2, slots: 6 });
+    w.observeFrames('camera', frame([2_000]), 0, 'camera');
+    w.observeFrames('camera', frame([1_000]), 0, 'camera'); // delayed older frame arrives second
+    expect(w.current('camera')?.timeMs).toBe(2_000);
+    const snap = w.snapshotForUtterance({ source: 'camera', track: 'camera', startMs: 0, endMs: 2_500 });
+    expect(snap?.current?.timeMs).toBe(2_000);
+    expect(snap?.observations.map((o) => o.timeMs)).toEqual([1_000, 2_000]);
+  });
+
+  it('forgets retained fallback and watermarks for ended generations', () => {
+    const w = new HotWindow({ maxObservations: 1 });
+    w.observeFrames('camera', frame([0]), 0, 'camera');
+    w.observeFrames('screen', frame([0]), 10_000, 'screen');
+    expect(w.observedThrough('camera', 'camera')).toBe(0);
+    expect(w.current('camera')).toBeDefined();
+    w.forgetTrack('camera');
+    expect(w.observedThrough('camera', 'camera')).toBe(-Infinity);
+    expect(w.current('camera')).toBeUndefined();
+    expect(w.current('screen')).toBeDefined();
+  });
+
+  it('bounds ring, callbacks, snapshot slots and fallback times over arbitrary fact sequences', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 0, max: 4 }),
+      fc.array(fc.record({
+        source: fc.constantFrom('camera', 'screen'),
+        track: fc.constantFrom('camera', 'screen', 'screen-2'),
+        timeMs: fc.integer({ min: 0, max: 10_000 }),
+        duration: fc.integer({ min: 0, max: 500 }),
+        heard: fc.boolean(),
+      }), { maxLength: 40 }),
+      (max, steps) => {
+        const observed: FrameObservation[] = [];
+        const heard: TranscriptObservation[] = [];
+        const w = new HotWindow({ maxObservations: max, maxTranscripts: 3, onObservation: (o) => observed.push(o), onTranscript: (t) => heard.push(t) });
+        let frames = 0;
+        let transcripts = 0;
+        for (const step of steps) {
+          if (step.heard) {
+            w.observeHeard({ id: `h${transcripts}`, text: 'x', startSample: 0, endSample: step.duration, sampleRate: 1_000, startedAt: step.timeMs });
+            transcripts++;
+          } else {
+            w.observeFrames(step.source, frame([0, Math.max(1, step.duration)]), step.timeMs, step.track);
+            frames++;
+          }
+        }
+        expect(w.recentObservations().length).toBeLessThanOrEqual(max);
+        expect(w.recentTranscripts().length).toBeLessThanOrEqual(3);
+        expect(observed).toHaveLength(frames);
+        expect(heard).toHaveLength(transcripts);
+        for (const source of ['camera', 'screen']) {
+          const snap = w.snapshotForUtterance({ source, startMs: 5_000, endMs: 7_000, slots: 4 });
+          if (!snap) continue;
+          expect(snap.observations.length).toBeLessThanOrEqual(4);
+          expect(snap.observations.every((o) => o.timeMs <= 7_000)).toBe(true);
+          for (let i = 1; i < snap.observations.length; i++) expect(snap.observations[i]!.timeMs).toBeGreaterThanOrEqual(snap.observations[i - 1]!.timeMs);
+          if (snap.current) expect(snap.current.timeMs).toBeLessThanOrEqual(7_000);
+        }
+      },
+    ), { numRuns: 100 });
+  });
+});

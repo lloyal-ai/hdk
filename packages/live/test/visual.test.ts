@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { run } from 'effection';
 import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
-import { attachmentId, asAttachment } from '@lloyal-labs/media';
+import { attachmentId, asAttachment, composeVideo } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import { liveVisualAttention, prepareSnapshot } from '../src/visual';
@@ -63,16 +63,26 @@ describe('prepareSnapshot', () => {
 });
 
 describe('liveVisualAttention', () => {
-  it('returns admitted/refused/empty outcomes and stages only on success', async () => {
+  it('rejects video manifests used as frame or detail roots', async () => {
     const { store, roots, detail } = storeAndRoots();
-    const staged: unknown[] = [];
+    const video = await composeVideo(store, {
+      frames: [{ root: roots[0]!, tMs: 0 }, { root: roots[1]!, tMs: 100 }],
+      sampling: { fps: 4, timestampIntervalMs: 0, maxFrames: 64 }, durationMs: 100,
+    });
+    expect(() => prepareSnapshot(store, snapshotOf([video], detail))).toThrow();
+    expect(() => prepareSnapshot(store, snapshotOf(roots, video))).toThrow();
+  });
+
+  it('returns admitted/refused/empty outcomes and carries roots on the committed request', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const requests: Array<{ attachments?: readonly Attachment[] }> = [];
     let refuse = false;
     const pool = {
-      *appendClosedTurnToSpine() {
+      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { attachments?: readonly Attachment[] }) {
         if (refuse) throw new ClosedTurnRefused(10);
+        requests.push(opts ?? {});
         return 4;
       },
-      stage(value: unknown) { staged.push(value); },
     } as unknown as PoolContext;
 
     await run(function* () {
@@ -83,12 +93,12 @@ describe('liveVisualAttention', () => {
         expect(admitted.moved).toBe(4);
         expect(admitted.roots).toEqual([...roots, detail]);
       }
-      expect(staged).toHaveLength(1);
+      expect(requests).toEqual([{ attachments: [...roots, detail] }]);
       expect((yield* visual.admitSnapshot(undefined, 'nothing')).kind).toBe('empty');
       refuse = true;
       const refused = yield* visual.admitSnapshot(snapshotOf(roots, detail), 'a frame');
       expect(refused.kind).toBe('refused');
-      expect(staged).toHaveLength(1);
+      expect(requests).toHaveLength(1);
     });
   });
 });

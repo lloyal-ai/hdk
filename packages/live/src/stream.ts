@@ -473,13 +473,10 @@ export function* serveStream(
   }
   /** The harness's held subscription, and the perception observer's subscription when requested; both from the record. */
   const facts = join ? (yield* record) : undefined;
-  const perceptionFacts = join && perceptionOptions ? (yield* record) : undefined;
-  const stream: LiveStream = {
+  const perceptionFacts = perceptionOptions ? (yield* record) : undefined;
+  const stream: Omit<LiveStream, 'facts'> = {
     ...about,
     tracks,
-    facts: facts ?? {
-      *next() { return { done: true, value: undefined } as IteratorResult<LiveFact, void>; },
-    },
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];
       for (const [track, view] of viewTracks) {
@@ -515,7 +512,7 @@ export function* serveStream(
     },
   };
 
-  const perception = join && perceptionFacts && perceptionOptions
+  const perception = perceptionFacts && perceptionOptions
     ? yield* openLivePerception(stream, perceptionFacts, perceptionOptions)
     : undefined;
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
@@ -523,8 +520,8 @@ export function* serveStream(
   yield* race([
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
-    ...(join ? [(function* () {
-      yield* scoped(() => join(stream, perception ? { perception } : {}));
+    ...(join && facts ? [(function* () {
+      yield* scoped(() => join({ ...stream, facts }, perception ? { perception } : {}));
       yield* suspend();
     })()] : []),
   ]);

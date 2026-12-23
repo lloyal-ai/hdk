@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { evictableMediaSpans } from '../src/ledger';
+import * as fc from 'fast-check';
+import { evictableMediaSpans, ledgerLiveCells } from '../src/ledger';
 import type { BranchLedgerRecord } from '../src/types';
 
-const media = (p0: number, p1: number): BranchLedgerRecord => ({ kind: 'media', p0, p1, runs: [] });
+const media = (p0: number, p1: number, runs: BranchLedgerRecord['runs'] = []): BranchLedgerRecord => ({ kind: 'media', p0, p1, runs });
 const evicted = (p0: number, p1: number): BranchLedgerRecord => ({ kind: 'evicted', p0, p1, runs: [] });
 
 describe('evictableMediaSpans', () => {
@@ -16,5 +17,70 @@ describe('evictableMediaSpans', () => {
   it('does not select a fully evicted record again', () => {
     const ledger = [media(0, 6), evicted(0, 6), media(6, 12), evicted(6, 12), media(12, 18)];
     expect(evictableMediaSpans(ledger, 1, { ownedFrom: 0, tail: 18 })).toEqual([]);
+  });
+
+  it('does not let an M-RoPE residual interval with no live run take a retention slot', () => {
+    const ledger = [
+      media(0, 6),
+      media(6, 12, [{ position: 6, cells: 16 }]),
+      media(12, 18),
+      evicted(6, 7),
+    ];
+    // [7,12) has no run position and therefore no live cell; only [0,6) and [12,18) count.
+    expect(evictableMediaSpans(ledger, 2, { ownedFrom: 0, tail: 18 })).toEqual([]);
+    expect(evictableMediaSpans(ledger, 1, { ownedFrom: 0, tail: 18 })).toEqual([{ p0: 0, p1: 6 }]);
+  });
+
+  it.each([-1, -100, 1.5, NaN, Infinity])('rejects invalid keep count %s', (keep) => {
+    expect(() => evictableMediaSpans([media(0, 6)], keep, { ownedFrom: 0, tail: 6 })).toThrow(RangeError);
+  });
+
+  it.each([
+    { ownedFrom: -1, tail: 6 },
+    { ownedFrom: 0.5, tail: 6 },
+    { ownedFrom: 0, tail: NaN },
+    { ownedFrom: 0, tail: 6.5 },
+  ])('rejects invalid bounds %o', (bounds) => {
+    expect(() => evictableMediaSpans([media(0, 6)], 0, bounds)).toThrow(RangeError);
+  });
+
+  it('selects only live, nonempty spans inside branch bounds over arbitrary ledgers', () => {
+    const interval = fc.integer({ min: 0, max: 40 });
+    const record = fc.oneof(
+      fc.record({ kind: fc.constant('media' as const), p0: interval, p1: interval, runs: fc.constant([] as BranchLedgerRecord['runs']) }),
+      fc.record({ kind: fc.constant('evicted' as const), p0: interval, p1: interval, runs: fc.constant([] as BranchLedgerRecord['runs']) }),
+    );
+    fc.assert(fc.property(
+      fc.array(record, { maxLength: 30 }),
+      fc.integer({ min: 0, max: 40 }),
+      fc.integer({ min: 0, max: 40 }),
+      fc.integer({ min: 0, max: 4 }),
+      (ledger, ownedFrom, tail, keep) => {
+        const spans = evictableMediaSpans(ledger, keep, { ownedFrom, tail });
+        for (const span of spans) {
+          expect(span.p1).toBeGreaterThan(span.p0);
+          expect(span.p0).toBeGreaterThanOrEqual(ownedFrom);
+          expect(span.p1).toBeLessThanOrEqual(tail);
+          // Every selected span has live cells and is not already evicted.
+          expect(ledgerLiveCells(ledger, span.p0, span.p1)).toBeGreaterThan(0);
+        }
+        for (let i = 0; i < spans.length; i++) {
+          for (let j = i + 1; j < spans.length; j++) {
+            expect(spans[i]!.p1 <= spans[j]!.p0 || spans[j]!.p1 <= spans[i]!.p0).toBe(true);
+          }
+        }
+        // Applying the selection as evictions makes the next selection disjoint from it.
+        const next = evictableMediaSpans(
+          [...ledger, ...spans.map((s) => evicted(s.p0, s.p1))],
+          keep,
+          { ownedFrom, tail },
+        );
+        for (const span of next) {
+          for (const selected of spans) {
+            expect(span.p1 <= selected.p0 || selected.p1 <= span.p0).toBe(true);
+          }
+        }
+      },
+    ), { numRuns: 150 });
   });
 });

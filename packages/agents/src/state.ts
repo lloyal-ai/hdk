@@ -154,6 +154,8 @@ export type SpineAppendRequest =
       delta: MultimodalDelta;
       /** Cells the delta will cost; measured on the pool loop before admission. */
       cells?: number;
+      /** Roots staged atomically when this turn commits, before the caller is resolved. */
+      attachments?: readonly Attachment[];
       resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean;
     };
 
@@ -163,11 +165,29 @@ export interface SpineEvictRequest {
   resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export type SpineMutation = SpineAppendRequest | SpineEvictRequest;
+export interface SpineEvictOldRequest {
+  kind: 'evictOld';
+  keep: number;
+  resolve: (outcome: MediaEvictionOutcome) => void;
+  reject: (err: Error) => void; discarded: boolean;
+}
+
+export type SpineMutation = SpineAppendRequest | SpineEvictRequest | SpineEvictOldRequest;
+
+/** Outcome of one old-media cleanup lane request. */
+export interface MediaEvictionOutcome {
+  evicted: readonly { p0: number; p1: number; cells: number }[];
+  refused: readonly { p0: number; p1: number; reason: string }[];
+}
+
+/** Whether a spine mutation is an eviction (exact or old-media cleanup). */
+export function isEvictionMutation(m: SpineMutation): m is SpineEvictRequest | SpineEvictOldRequest {
+  return m.kind === 'evict' || m.kind === 'evictOld';
+}
 
 /** What admission spends on a spine mutation: an append's cells, or nothing for an eviction. */
 export function mutationCells(m: SpineMutation): number {
-  return m.kind === 'evict' ? 0 : m.rail === 'token' ? m.tokens.length : (m.cells ?? Infinity);
+  return isEvictionMutation(m) ? 0 : m.rail === 'token' ? m.tokens.length : (m.cells ?? Infinity);
 }
 
 /** Why the spine did not take an agent's branch: the wire union is the vocabulary. */

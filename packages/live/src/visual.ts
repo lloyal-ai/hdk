@@ -11,7 +11,7 @@
 import type { Operation } from 'effection';
 import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
-import { attachmentId, checkVideoFrames, frameRootRefusal, materialize, videoInput } from '@lloyal-labs/media';
+import { attachmentId, checkVideoFrames, materializeImages, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { LivePerception } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
@@ -38,18 +38,12 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
   for (const observation of snapshot.observations) {
     const checked = checkVideoFrames(store, observation.roots.map((root, i) => ({ root, tMs: observation.timesMs[i]! })));
     if ('refused' in checked) throw new Error(`live visual: ${observation.id} ${checked.refused}`);
-    const detailRefusal = frameRootRefusal(store, observation.detail);
-    if (detailRefusal) throw new Error(`live visual: ${observation.id} detail ${detailRefusal}`);
-    const prepared = materialize(store, observation.roots);
-    materialize(store, [observation.detail]);
-    if (observation.roots.length === 1) {
-      inputs.push(prepared.inputs[0]!);
+    const frameInputs = materializeImages(store, observation.roots);
+    materializeImages(store, [observation.detail]);
+    if (frameInputs.length === 1) {
+      inputs.push(frameInputs[0]!);
     } else {
-      inputs.push(videoInput(
-        prepared.inputs as Uint8Array[],
-        observation.timesMs,
-        { originMs: observation.timeMs },
-      ));
+      inputs.push(videoInput(frameInputs, observation.timesMs, { originMs: observation.timeMs }));
     }
     roots.push(...observation.roots, observation.detail);
     detailIds.push(attachmentId(observation.detail));
@@ -113,12 +107,11 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
       const prepared = prepareSnapshot(store, snapshot);
       let moved: number;
       try {
-        moved = yield* options.pool.appendClosedTurnToSpine(note, prepared.inputs);
+        moved = yield* options.pool.appendClosedTurnToSpine(note, prepared.inputs, { attachments: prepared.roots });
       } catch (error) {
         if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
         throw error;
       }
-      options.pool.stage(prepared.roots);
       return { kind: 'admitted', snapshot, moved, roots: prepared.roots, detailIds: prepared.detailIds };
     };
 

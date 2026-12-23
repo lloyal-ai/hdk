@@ -2,6 +2,7 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch, MultimodalInput } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
+import type { MediaEvictionOutcome } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -66,12 +67,6 @@ export interface SpawnSpec {
 }
 
 
-/** Outcome of one ring cleanup over the spine's live media spans. */
-export interface MediaEvictionOutcome {
-  evicted: readonly { p0: number; p1: number; cells: number }[];
-  refused: readonly { p0: number; p1: number; reason: string }[];
-}
-
 /**
  * Orchestrator-facing API surface exposed by {@link useAgentPool}.
  *
@@ -112,7 +107,7 @@ export interface PoolContext {
   appendClosedTurnToSpine(
     content: string,
     inputs: readonly MultimodalInput[],
-    opts?: { audioLimits?: AudioLimits },
+    opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[] },
   ): Operation<number>;
 
   /**
@@ -219,6 +214,8 @@ export interface ParallelOptions {
  *
  * @category Agents
  */
+export type { MediaEvictionOutcome };
+
 export const parallel = (tasks: SpawnSpec[], opts: ParallelOptions = {}): Orchestrator =>
   function* (ctx) {
     yield* all(tasks.map((t, i) => (function* (): Operation<void> {
