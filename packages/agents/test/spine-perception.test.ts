@@ -10,7 +10,7 @@ import { runPool, STOP } from './invariants/harness';
 import type { PoolContext } from '../src/orchestrators';
 import type { AgentPolicy } from '../src/AgentPolicy';
 import { extractSpineCheckpoint } from '../src/replay';
-import { I42_noLeakedBranches, formatResult } from './invariants/predicates';
+import { I1_nativeStoreSingleFiber, I42_noLeakedBranches, formatResult } from './invariants/predicates';
 import { Tool } from '../src/Tool';
 import type { JsonSchema, ToolContext } from '../src/types';
 import { asAttachment } from '@lloyal-labs/media';
@@ -200,6 +200,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     const evicted = run.traceEvents.findIndex((e) => e.type === 'spine:evict');
     expect(closed).toBeGreaterThanOrEqual(0);
     expect(evicted).toBeGreaterThan(closed);
+    expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
