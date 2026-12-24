@@ -20,6 +20,7 @@ export const CUTS = {
   'packages/agents': 'major',
   'packages/rig': 'minor',
   'packages/binding': 'minor',
+  'packages/live': 'minor',
   // host and relay ship no new code this arc. They are here because their
   // PUBLISHED manifests pin `binding ^0.1.0`, and a caret cannot match a
   // prerelease: with binding at 0.2.0-alpha.N a consumer installs the stamped
