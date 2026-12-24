@@ -19,6 +19,8 @@ import type { PerceptionSnapshot } from './hot-window';
 /** A snapshot after media verification and input assembly: ready to append to a branch. */
 export interface PreparedSnapshot {
   snapshot: PerceptionSnapshot;
+  /** Temporal identity of the prepared turn without the caller note. */
+  mediaIdentity: string;
   /** One input per selected observation: its image, or one video input for a frame group. */
   inputs: readonly ProjectorInput[];
   /** Every observation root plus its detail root, in staging order. */
@@ -50,7 +52,8 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
     roots.push(...observation.roots, observation.detail);
     detailIds.push(attachmentId(observation.detail));
   }
-  return { snapshot, inputs, roots, detailIds };
+  const mediaIdentity = JSON.stringify(snapshot.observations.map((o) => [o.source, o.track, o.timeMs, o.timesMs, o.roots.map((r) => r.digest), o.detail.digest]));
+  return { snapshot, mediaIdentity, inputs, roots, detailIds };
 }
 
 /** What happened to a requested visual snapshot on the spine. */
@@ -58,8 +61,13 @@ export type VisualAdmission =
   | {
       kind: 'admitted';
       snapshot: PerceptionSnapshot;
+      /** Whether this snapshot's media was already live and no append ran. */
+      alreadyLive: boolean;
+      /** Cells moved by this call; 0 when already live. */
       moved: number;
+      /** Roots staged by this call; empty when already live. */
       roots: readonly Attachment[];
+      /** Detail ids staged by this call; empty when already live. Full window ids stay on snapshot.moments. */
       detailIds: readonly string[];
     }
   | {
@@ -107,14 +115,18 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
         return snapshot ? { kind: 'empty', snapshot } : { kind: 'empty' };
       }
       const prepared = prepareSnapshot(store, snapshot);
-      let moved: number;
+      const mediaKey = JSON.stringify([note, prepared.mediaIdentity]);
+      let admission: { moved: number; alreadyLive: boolean };
       try {
-        moved = yield* options.pool.appendClosedTurnToSpine(note, prepared.inputs, { attachments: prepared.roots });
+        admission = yield* options.pool.appendClosedTurnToSpine(note, prepared.inputs, { attachments: prepared.roots, mediaKey });
       } catch (error) {
         if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
         throw error;
       }
-      return { kind: 'admitted', snapshot, moved, roots: prepared.roots, detailIds: prepared.detailIds };
+      if (admission.alreadyLive) {
+        return { kind: 'admitted', snapshot, alreadyLive: true, moved: 0, roots: [], detailIds: [] };
+      }
+      return { kind: 'admitted', snapshot, alreadyLive: false, moved: admission.moved, roots: prepared.roots, detailIds: prepared.detailIds };
     };
 
     return {

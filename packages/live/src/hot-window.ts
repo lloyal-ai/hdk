@@ -16,6 +16,7 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
   return trackStreamTime(track.startedAt, (sample / track.sampleRate) * 1000);
 }
 
+
 /** Stream-time order for observations: time first, arrival sequence tie-break. */
 export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
   return a.timeMs - b.timeMs || a.sequence - b.sequence;

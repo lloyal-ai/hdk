@@ -2,7 +2,7 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch, MultimodalInput } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionOutcome } from './state';
+import type { MediaEvictionOutcome, ClosedTurnOutcome } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -103,12 +103,14 @@ export interface PoolContext {
    * against headroom, takes one sequence, and is deferred while spine topology is held (a keepable agent branch,
    * a spawn naming the spine, or an active heal). `audioLimits` is required when the inputs include audio.
    * Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill leaves the spine untouched.
+   * `mediaKey` identifies the caller's media placement; a still-live key resolves `{ moved: 0, alreadyLive: true }`.
    */
   appendClosedTurnToSpine(
     content: string,
     inputs: readonly MultimodalInput[],
-    opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[] },
-  ): Operation<number>;
+    opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[]; mediaKey?: string },
+  ): Operation<ClosedTurnOutcome>;
+
 
   /**
    * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Deferred while spine

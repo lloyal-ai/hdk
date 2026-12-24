@@ -88,9 +88,10 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
       return 0;
     },
 
-    *appendClosedTurnToSpine(): Operation<number> {
-      return 0;
+    *appendClosedTurnToSpine(): Operation<{ moved: number; alreadyLive: boolean }> {
+      return { moved: 0, alreadyLive: false };
     },
+
 
     *evictMedia(): Operation<number> {
       return 0;

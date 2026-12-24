@@ -156,7 +156,9 @@ export type SpineAppendRequest =
       cells?: number;
       /** Roots staged atomically when this turn commits, before the caller is resolved. */
       attachments?: readonly Attachment[];
-      resolve: (positions: number) => void; reject: (err: Error) => void; discarded: boolean;
+      /** Pool-owned liveness key for the media spans this append commits. */
+      mediaKey?: string;
+      resolve: (outcome: { moved: number; alreadyLive: boolean }) => void; reject: (err: Error) => void; discarded: boolean;
     };
 
 export interface SpineEvictRequest {
@@ -173,6 +175,12 @@ export interface SpineEvictOldRequest {
 }
 
 export type SpineMutation = SpineAppendRequest | SpineEvictRequest | SpineEvictOldRequest;
+
+/** Outcome of one ordered closed-turn append. */
+export interface ClosedTurnOutcome {
+  moved: number;
+  alreadyLive: boolean;
+}
 
 /** Outcome of one old-media cleanup lane request. */
 export interface MediaEvictionOutcome {

@@ -60,6 +60,36 @@ export interface MediaEvictionSpan {
   p1: number;
 }
 
+
+/** Whether a media ledger record still has live cells inside a clipped range. */
+function recordLive(record: BranchLedgerRecord, evicted: readonly BranchLedgerRecord[], lo: number, hi: number, floor: number): boolean {
+  return ledgerLiveCells([record, ...evicted], lo, hi, floor) > 0;
+}
+/**
+ * Whether every chosen media span still has live media cells on the branch.
+ * Empty span lists are not live; text cells cannot make an evicted media span live.
+ */
+export function mediaSpansLive(ledger: readonly BranchLedgerRecord[], spans: readonly MediaEvictionSpan[], floor = 0): boolean {
+  if (spans.length === 0) return false;
+  const media = ledger.filter((r) => r.kind === 'media');
+  const evicted = ledger.filter((r) => r.kind === 'evicted');
+  return spans.every((span) => {
+    if (span.p1 <= span.p0) return false;
+    return media.some((record) => {
+      const lo = Math.max(span.p0, record.p0);
+      const hi = Math.min(span.p1, record.p1);
+      if (hi <= lo) return false;
+      const base = ledgerLiveCells([record], lo, hi, floor);
+      return base > 0 && ledgerLiveCells([record, ...evicted], lo, hi, floor) === base;
+    });
+  });
+}
+
+/** Media ledger spans added at or after a ledger-record index. */
+export function mediaSpansFrom(ledger: readonly BranchLedgerRecord[], fromLedgerIndex = 0): MediaEvictionSpan[] {
+  return ledger.slice(fromLedgerIndex).flatMap((r) => r.kind === 'media' ? [{ p0: r.p0, p1: r.p1 }] : []);
+}
+
 /** Validate a media-eviction retention count; owned here with the selection rule. */
 export function assertEvictionKeep(keep: number): void {
   if (!Number.isSafeInteger(keep) || keep < 0) throw new RangeError('evictableMediaSpans: keep must be a nonnegative safe integer');
@@ -114,6 +144,7 @@ export function evictableMediaSpans(
   // protected tail still consumes its retention slot. Emitted spans are clipped to the native limit and
   // rechecked for live cells; a position interval with runs contributes cells only at its charged run
   // positions, so a residual range with no such run must neither consume a retention slot nor be emitted.
+  const evictedRecords = ledger.filter((r) => r.kind === 'evicted');
   const countTail = bounds.tail + 1;
   const liveRecords = ledger
     .filter((r) => r.kind === 'media' && r.p1 > r.p0)
@@ -121,11 +152,11 @@ export function evictableMediaSpans(
       const counted = subtract(r.p0, r.p1)
         .map(([lo, hi]) => [Math.max(lo, bounds.ownedFrom), Math.min(hi, countTail)] as [number, number])
         .filter(([lo, hi]) => hi > lo)
-        .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi));
+        .filter(([lo, hi]) => recordLive(r, evictedRecords, lo, hi, bounds.ownedFrom));
       const evictable = counted
         .map(([lo, hi]) => [lo, Math.min(hi, bounds.tail)] as [number, number])
         .filter(([lo, hi]) => hi > lo)
-        .filter(([lo, hi]) => r.runs.length === 0 || r.runs.some((run) => run.cells > 0 && run.position >= lo && run.position < hi));
+        .filter(([lo, hi]) => recordLive(r, evictedRecords, lo, hi, bounds.ownedFrom));
       return { counted, evictable };
     })
     .filter((record) => record.counted.length > 0);

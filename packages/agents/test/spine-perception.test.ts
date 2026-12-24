@@ -35,7 +35,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     let spinePosition = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       beforePosition = ctx.spine.position;
-      moved = yield* ctx.appendClosedTurnToSpine('frame at 0m1.00s', [image]);
+      moved = (yield* ctx.appendClosedTurnToSpine('frame at 0m1.00s', [image])).moved;
       spinePosition = ctx.spine.position;
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
@@ -148,9 +148,9 @@ describe('spine closed multimodal intake and media eviction', () => {
     const audio = new Uint8Array([1, 2, 3, 4]);
     let moved = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      moved = yield* ctx.appendClosedTurnToSpine('listen to this', [{ kind: 'audio', bytes: audio }], {
+      moved = (yield* ctx.appendClosedTurnToSpine('listen to this', [{ kind: 'audio', bytes: audio }], {
         audioLimits: { maxBytes: 1024, maxSamples: 16_000 },
-      });
+      })).moved;
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(moved).toBeGreaterThan(0);
@@ -261,4 +261,23 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(run.error).toBeUndefined();
     expect(seen.map((a) => a.digest)).toEqual([root.digest]);
   });
+
+  it('records media placement by key and re-admits after eviction', async () => {
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      const first = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
+      expect(first.moved).toBeGreaterThan(0);
+      expect(first.alreadyLive).toBe(false);
+      const duplicate = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
+      expect(duplicate).toEqual({ moved: 0, alreadyLive: true });
+      const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
+      yield* ctx.evictMedia(media.p0, media.p0 + 1);
+      const again = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
+      expect(again.moved).toBeGreaterThan(0);
+      expect(again.alreadyLive).toBe(false);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
 });

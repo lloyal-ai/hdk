@@ -3,13 +3,14 @@ import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
-  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans,
+  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans, mediaSpansFrom,
 } from '@lloyal-labs/sdk';
 import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } from '@lloyal-labs/media';
 import { waitUntilSettled } from './combinators';
 import type { Permits } from './combinators';
 import { Trace, TraceParent, CallingAgent, SpineFmt } from './context';
 import { Agent, formatConfigOf, parseHistoryArgs, type FormatConfig } from './Agent';
+import type { MediaPlacements } from './placements';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Completion, AfterAdmitDecision } from './Tool';
@@ -248,6 +249,7 @@ export interface ExecDeps {
   available: AvailableAssets;
   ladder: Ladder;
   trace: boolean;
+  mediaPlacements: MediaPlacements;
 }
 
 export class Executor {
@@ -401,6 +403,10 @@ export class Executor {
    *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
   private *appendSpineMedia(req: Extract<SpineAppendRequest, { rail: 'media' }>): Operation<void> {
     const d = this.d;
+    if (req.mediaKey !== undefined && d.mediaPlacements.hasLive(req.mediaKey, d.spine.ledger, d.spine.floor)) {
+      req.resolve({ moved: 0, alreadyLive: true });
+      return;
+    }
     yield* scoped(function* () {
       let carrier: Branch | null = null;
       try {
@@ -408,6 +414,7 @@ export class Executor {
         yield* ensure(() => {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
+        const ledgerBefore = carrier.ledger.length;
         const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
         if (result?.error) {
           const err = new Error(result.error);
@@ -415,10 +422,12 @@ export class Executor {
           throw err;
         }
         const before = d.spine.position;
+        const landed = mediaSpansFrom(carrier.ledger, ledgerBefore);
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
         if (req.attachments && req.attachments.length > 0) d.available.admit(req.attachments);
-        req.resolve(moved);
+        if (req.mediaKey !== undefined) d.mediaPlacements.record(req.mediaKey, landed);
+        req.resolve({ moved, alreadyLive: false });
         d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
       } catch (err) {
         const e = toError(err);
@@ -434,6 +443,7 @@ export class Executor {
     const before = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     try {
       d.spine.evictSync(p0, p1);
+      d.mediaPlacements.prune(d.spine.ledger, d.spine.floor);
     } catch (err) {
       const reason = toError(err).message;
       d.emit.trace({ kind: 'spineEvictRefused', p0, p1, reason });

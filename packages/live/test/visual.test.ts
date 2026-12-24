@@ -82,13 +82,16 @@ describe('liveVisualAttention', () => {
 
   it('returns admitted/refused/empty outcomes and carries roots on the committed request', async () => {
     const { store, roots, detail } = storeAndRoots();
-    const requests: Array<{ attachments?: readonly Attachment[] }> = [];
+    const requests: Array<{ attachments?: readonly Attachment[]; mediaKey?: string }> = [];
+    const live = new Set<string>();
     let refuse = false;
     const pool = {
-      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { attachments?: readonly Attachment[] }) {
+      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { attachments?: readonly Attachment[]; mediaKey?: string }) {
         if (refuse) throw new ClosedTurnRefused(10);
+        if (opts?.mediaKey && live.has(opts.mediaKey)) return { moved: 0, alreadyLive: true };
         requests.push(opts ?? {});
-        return 4;
+        if (opts?.mediaKey) live.add(opts.mediaKey);
+        return { moved: 4, alreadyLive: false };
       },
     } as unknown as PoolContext;
 
@@ -100,12 +103,46 @@ describe('liveVisualAttention', () => {
         expect(admitted.moved).toBe(4);
         expect(admitted.roots).toEqual([...roots, detail]);
       }
-      expect(requests).toEqual([{ attachments: [...roots, detail] }]);
+      expect(requests).toEqual([{ attachments: [...roots, detail], mediaKey: expect.any(String) }]);
       expect((yield* visual.admitSnapshot(undefined, 'nothing')).kind).toBe('empty');
       refuse = true;
-      const refused = yield* visual.admitSnapshot(snapshotOf(roots, detail), 'a frame');
+      const refused = yield* visual.admitSnapshot({ ...snapshotOf(roots, detail), observations: [{ ...snapshotOf(roots, detail).observations[0]!, id: 'obs-2', sequence: 2, timeMs: 2_000, endMs: 2_100, timesMs: [2_000, 2_100] }] }, 'a frame');
       expect(refused.kind).toBe('refused');
       expect(requests).toHaveLength(1);
     });
   });
+
+  it('skips an already-live snapshot and re-admits after liveness clears', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const live = new Set<string>();
+    let appends = 0;
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { mediaKey?: string }) {
+        if (opts?.mediaKey && live.has(opts.mediaKey)) return { moved: 0, alreadyLive: true };
+        appends++;
+        if (opts?.mediaKey) live.add(opts.mediaKey);
+        return { moved: 8, alreadyLive: false };
+      },
+    } as unknown as PoolContext;
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store });
+      const snap = snapshotOf(roots, detail);
+      const first = yield* visual.admitSnapshot(snap, 'frame');
+      const second = yield* visual.admitSnapshot(snap, 'frame');
+      expect(first.kind).toBe('admitted');
+      if (first.kind === 'admitted') expect(first.moved).toBe(8);
+      expect(second.kind).toBe('admitted');
+      if (second.kind === 'admitted') {
+        expect(second.moved).toBe(0);
+        expect(second.roots).toEqual([]);
+        expect(second.detailIds).toEqual([]);
+      }
+      expect(appends).toBe(1);
+      live.clear();
+      const third = yield* visual.admitSnapshot(snap, 'frame');
+      expect(third.kind).toBe('admitted');
+      expect(appends).toBe(2);
+    });
+  });
+
 });

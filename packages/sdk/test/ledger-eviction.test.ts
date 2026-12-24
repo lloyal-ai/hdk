@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
-import { evictableMediaSpans, ledgerLiveCells } from '../src/ledger';
+import { evictableMediaSpans, mediaSpansLive } from '../src/ledger';
 import type { BranchLedgerRecord } from '../src/types';
 
 const media = (p0: number, p1: number, runs: BranchLedgerRecord['runs'] = []): BranchLedgerRecord => ({ kind: 'media', p0, p1, runs });
@@ -80,8 +80,8 @@ describe('evictableMediaSpans', () => {
           expect(span.p1).toBeGreaterThan(span.p0);
           expect(span.p0).toBeGreaterThanOrEqual(ownedFrom);
           expect(span.p1).toBeLessThanOrEqual(tail);
-          // Every selected span has live cells and is not already evicted.
-          expect(ledgerLiveCells(ledger, span.p0, span.p1)).toBeGreaterThan(0);
+          // Every selected span has live media cells and is not already evicted.
+          expect(mediaSpansLive(ledger, [span])).toBe(true);
         }
         for (let i = 0; i < spans.length; i++) {
           for (let j = i + 1; j < spans.length; j++) {
@@ -112,4 +112,17 @@ describe('evictableMediaSpans', () => {
     expect(evictableMediaSpans(onlyTail, 1, { ownedFrom: 0, tail: 12 })).toEqual([{ p0: 0, p1: 6 }]);
   });
 
+
+
+});
+
+describe('mediaSpansLive', () => {
+  it('requires live media cells and refuses empty or text-only spans', () => {
+    const run = [media(0, 4, [{ position: 0, cells: 16 }])];
+    expect(mediaSpansLive([], [], 0)).toBe(false);
+    expect(mediaSpansLive(run, [{ p0: 0, p1: 1 }], 0)).toBe(true);
+    expect(mediaSpansLive([...run, evicted(0, 1)], [{ p0: 0, p1: 1 }], 0)).toBe(false);
+    expect(mediaSpansLive(run, [{ p0: 0, p1: 1 }, { p0: 2, p1: 3 }], 0)).toBe(false);
+    expect(mediaSpansLive(run, [{ p0: 5, p1: 6 }], 0)).toBe(false);
+  });
 });

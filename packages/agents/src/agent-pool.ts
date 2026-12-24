@@ -3,6 +3,7 @@ import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
 import { buildTurnDelta, buildUserDeltaMultimodal, assertEvictionKeep } from '@lloyal-labs/sdk';
 import type { AudioLimits, MultimodalInput } from '@lloyal-labs/sdk';
+import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
 import { availableAssets } from './available';
@@ -258,12 +259,14 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       ctx, policy, config, tools, frame, emit, pending, spawns, ladder,
       recoveryBudget: policy.recoveryBudget, terminalToolName, pruneOnReturn, pressureOpts, totals,
     });
+    const mediaPlacements = new MediaPlacements();
     const executor = new Executor({
       ctx, store, tools, emit, tw, pending, agents, forged, spawns, inflight,
       permits: makePermits(opts.maxConcurrentTools ?? DEFAULT_MAX_CONCURRENT_TOOLS),
       completed, wake, progress, scorer: opts.scorer, toolIndexMap, toolkitSize: tools.size,
       terminalGrammar, terminalToolName: terminalToolName ?? null, eagerGrammar, enableThinking, spine, runNow, counters, totals, policy, frame,
       pressureOpts, ingress, attachments, available, ladder, trace,
+      mediaPlacements,
     });
 
     /** Post what an orchestrator decided for an agent's work, and suspend until the loop has carried it out or
@@ -351,16 +354,17 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[] }) {
+      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[]; mediaKey?: string }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], {
           closed: true,
           ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
         });
-        return yield* action<number>((resolve, reject) => {
+        return yield* action<{ moved: number; alreadyLive: boolean }>((resolve, reject) => {
           const req: Extract<SpineAppendRequest, { rail: 'media' }> = {
             kind: 'append', rail: 'media', delta, resolve, reject, discarded: false,
             ...(opts?.attachments ? { attachments: [...opts.attachments] } : {}),
+            ...(opts?.mediaKey !== undefined ? { mediaKey: opts.mediaKey } : {}),
           };
           pending.spine.push(req);
           wake.add();

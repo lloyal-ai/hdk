@@ -1,5 +1,5 @@
 export { Branch, BranchSampleError } from './Branch';
-export { ledgerLiveCells, evictableMediaSpans, assertEvictionKeep } from './ledger';
+export { ledgerLiveCells, mediaSpansLive, mediaSpansFrom, evictableMediaSpans, assertEvictionKeep } from './ledger';
 export type { MediaEvictionSpan, MediaEvictionBounds } from './ledger';
 export type { ForkOpts } from './Branch';
 export { BranchStore } from './BranchStore';
