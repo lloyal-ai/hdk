@@ -47,7 +47,7 @@ describe('workspace release audit', () => {
     const violations = auditWorkspaceRelease({ manifests, lock });
     expect(violations.some((v) => v.includes('does not admit workspace 2.0.0'))).toBe(true);
     expect(violations.some((v) => v.includes('lockfile version 0.9.0'))).toBe(true);
-    expect(violations.some((v) => v.includes('nested stale workspace package'))).toBe(true);
+    expect(violations.some((v) => v.includes('nested stale package'))).toBe(true);
     expect(violations.some((v) => v.includes('platform @lloyal-labs/lloyal.node-linux-x64@4.4.0'))).toBe(true);
 
     const stale = fixture();
@@ -57,5 +57,13 @@ describe('workspace release audit', () => {
     const unlinked = fixture();
     unlinked.lock.packages['node_modules/@x/a'] = { version: '2.0.0' };
     expect(auditWorkspaceRelease(unlinked).some((v) => v.includes('is not a workspace link'))).toBe(true);
+
+    const staleNative = fixture();
+    staleNative.lock.packages['node_modules/@lloyal-labs/lloyal.node'].peerDependencies = { '@x/a': '>=1.0.0 <2.0.0' };
+    expect(auditWorkspaceRelease(staleNative).some((v) => v.includes('does not admit workspace 2.0.0'))).toBe(true);
+
+    const nestedNative = fixture();
+    nestedNative.lock.packages['packages/b/node_modules/@lloyal-labs/lloyal.node'] = { version: '4.4.0' };
+    expect(auditWorkspaceRelease(nestedNative).some((v) => v.includes('nested stale package'))).toBe(true);
   });
 });

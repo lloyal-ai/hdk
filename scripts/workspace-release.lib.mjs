@@ -32,6 +32,25 @@ export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL })
   const violations = [];
   const byName = new Map(manifests.map(({ pkg }) => [pkg.name, pkg]));
   const externalNames = new Set(Object.keys(externals));
+  const lockEntry = (name) => lock.packages[`node_modules/${name}`];
+
+  const checkEdge = (where, field, name, range) => {
+    const target = byName.get(name);
+    if (target) {
+      if (!satisfies(target.version, range)) {
+        violations.push(`${where}: ${field} ${name} "${range}" does not admit workspace ${target.version}`);
+      }
+      return;
+    }
+    if (!externalNames.has(name)) return;
+    const resolved = lockEntry(name)?.version;
+    if (!resolved || !satisfies(resolved, range)) {
+      violations.push(`${where}: ${field} ${name} "${range}" does not admit lockfile ${resolved ?? 'missing'}`);
+    }
+  };
+
+  const workspaceNames = new Set(manifests.map(({ pkg }) => pkg.name));
+  const edges = [];
   for (const { dir, pkg } of manifests) {
     const locked = lock.packages[dir] ?? {};
     if (locked.version !== pkg.version) {
@@ -47,33 +66,29 @@ export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL })
       }
     }
     for (const field of DEPENDENCY_FIELDS.filter((f) => f !== 'optionalDependencies')) {
-      for (const [name, range] of Object.entries(pkg[field] || {})) {
-        const target = byName.get(name);
-        if (target) {
-          if (!satisfies(target.version, range)) {
-            violations.push(`${dir}: ${field} ${name} "${range}" does not admit workspace ${target.version}`);
-          }
-        } else if (externalNames.has(name)) {
-          const resolved = lock.packages[`node_modules/${name}`]?.version;
-          if (!resolved || !satisfies(resolved, range)) {
-            violations.push(`${dir}: ${field} ${name} "${range}" does not admit lockfile ${resolved ?? 'missing'}`);
-          }
-        }
-      }
+      for (const [name, range] of Object.entries(pkg[field] || {})) edges.push({ where: dir, field, name, range });
     }
   }
 
-  const workspaceNames = new Set(manifests.map(({ pkg }) => pkg.name));
-  for (const { dir, pkg } of manifests) {
-    const link = lock.packages[`node_modules/${pkg.name}`];
-    if (!link?.link || link.resolved !== dir) {
-      violations.push(`${dir}: node_modules/${pkg.name} is not a workspace link to ${dir}`);
+  for (const [lockPath, entry] of Object.entries(lock.packages)) {
+    const parsed = /^(?:(.*)\/)?node_modules\/(@[^/]+\/[^/]+)$/.exec(lockPath);
+    if (!parsed) continue;
+    const [, parent, name] = parsed;
+    if (!parent && externalNames.has(name)) {
+      for (const [peer, range] of Object.entries(entry.peerDependencies ?? {})) {
+        edges.push({ where: `package-lock.json ${name}@${entry.version}`, field: 'peer', name: peer, range });
+      }
+    }
+    if (parent && (workspaceNames.has(name) || externalNames.has(name))) {
+      violations.push(`package-lock.json: nested stale package at ${lockPath}`);
     }
   }
-  for (const lockPath of Object.keys(lock.packages)) {
-    const nested = /^packages\/.+?\/node_modules\/(@[^/]+\/[^/]+)$/.exec(lockPath)?.[1];
-    if (nested && workspaceNames.has(nested)) {
-      violations.push(`package-lock.json: nested stale workspace package at ${lockPath}`);
+  for (const edge of edges) checkEdge(edge.where, edge.field, edge.name, edge.range);
+
+  for (const { dir, pkg } of manifests) {
+    const link = lockEntry(pkg.name);
+    if (!link?.link || link.resolved !== dir) {
+      violations.push(`${dir}: node_modules/${pkg.name} is not a workspace link to ${dir}`);
     }
   }
 
