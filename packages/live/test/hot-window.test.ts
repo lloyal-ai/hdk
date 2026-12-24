@@ -175,4 +175,38 @@ describe('HotWindow bounds and retention', () => {
     expect(snap?.observations.map((o) => o.id)).toEqual(Array.from({ length: 10 }, (_, i) => `obs-${i + 1}`));
   });
 
+
+  it('removes ended track observations from the ring as well as its fallback state', () => {
+    const w = new HotWindow({ maxObservations: 4 });
+    w.observeFrames('camera', frame([1_000]), 0, 'camera');
+    expect(w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })?.current?.id).toBeDefined();
+    w.forgetTrack('camera');
+    expect(w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })?.current).toBeUndefined();
+    expect(w.recentObservations()).toEqual([]);
+  });
+
+  it('rejects invalid per-call snapshot times and lookback', () => {
+    const w = new HotWindow();
+    expect(() => w.snapshotForUtterance({ startMs: Number.NaN, endMs: 1 })).toThrow(RangeError);
+    expect(() => w.snapshotForUtterance({ startMs: 2, endMs: 1 })).toThrow(RangeError);
+    expect(() => w.snapshotForUtterance({ startMs: 0, endMs: 1, lookbackMs: -1 })).toThrow(RangeError);
+  });
+
+
+  it('isolates returned descriptor annotations from later mutation', () => {
+    const annotated = { ...root('annotated'), annotations: { role: 'frame' } };
+    const w = new HotWindow();
+    w.observeFrames('camera', { roots: [annotated], times: [0], detail: annotated }, 0, 'camera');
+    const observed = w.recentObservations()[0]!;
+    observed.roots[0]!.annotations!.role = 'mutated';
+    observed.detail.annotations!.role = 'mutated';
+    expect(w.recentObservations()[0]!.roots[0]!.annotations?.role).toBe('frame');
+    expect(w.recentObservations()[0]!.detail.annotations?.role).toBe('frame');
+  });
+
+  it('rejects frame times that overflow safe integers after track translation', () => {
+    const w = new HotWindow();
+    expect(() => w.observeFrames('camera', frame([1_000]), Number.MAX_SAFE_INTEGER - 10, 'camera')).toThrow(RangeError);
+  });
+
 });

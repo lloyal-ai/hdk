@@ -130,6 +130,11 @@ declare const ROOT: unique symbol;
  */
 export type Attachment = Descriptor & { readonly [ROOT]: true };
 
+/** Copy a descriptor and its annotations so callers cannot mutate shared roots. @category Media */
+export function copyDescriptor<T extends Descriptor>(d: T): T {
+  return { ...d, ...(d.annotations ? { annotations: { ...d.annotations } } : {}) };
+}
+
 /**
  * Narrow an untrusted descriptor to an attachment root, or refuse it.
  *
@@ -156,12 +161,11 @@ export function asAttachment(d: unknown): Attachment | null {
   if (!(typeof digest === 'string' && DIGEST_PATTERN.test(digest) &&
     mediaType === MANIFEST_TYPE &&
     typeof size === 'number' && Number.isSafeInteger(size) && size >= 0)) return null;
-  const canonical: Descriptor = { digest, mediaType, size };
-  if (annotations && typeof annotations === 'object' && !Array.isArray(annotations) &&
-    Object.values(annotations).every((value) => typeof value === 'string')) {
-    canonical.annotations = { ...(annotations as Record<string, string>) };
-  }
-  return canonical as Attachment;
+  const validAnnotations = annotations && typeof annotations === 'object' && !Array.isArray(annotations) &&
+    Object.values(annotations).every((value) => typeof value === 'string')
+    ? annotations as Record<string, string>
+    : undefined;
+  return copyDescriptor({ digest, mediaType, size, ...(validAnnotations ? { annotations: validAnnotations } : {}) }) as Attachment;
 }
 
 /** A layer as any manifest carries it, a stored one or one read as JSON: what its role is read from. */
@@ -208,10 +212,8 @@ export function composeManifest(parts: {
   annotations?: Record<string, string>;
 }): AttachmentManifest | null {
   if (parts.representations.length === 0) return null;
-  const tag = (d: Descriptor, role: string): Descriptor => ({
-    ...d,
-    annotations: { ...(d.annotations ?? {}), [ROLE_ANNOTATION]: role },
-  });
+  const tag = (d: Descriptor, role: string): Descriptor =>
+    copyDescriptor({ ...d, annotations: { ...(d.annotations ?? {}), [ROLE_ANNOTATION]: role } });
   return {
     schemaVersion: 2,
     mediaType: MANIFEST_TYPE,

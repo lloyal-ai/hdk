@@ -3,7 +3,7 @@
  * snapshot projection. The stream owns source/track lifecycle and fact publication.
  */
 import type { LiveFrames, LiveHeard } from '@lloyal-labs/binding';
-import { attachmentId, frameGroupRefusal } from '@lloyal-labs/media';
+import { attachmentId, copyDescriptor, frameGroupRefusal, isMs } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 
 /** A track-local offset in milliseconds converted to the stream clock. */
@@ -28,6 +28,10 @@ export function newestFrame(observations: Iterable<FrameObservation>): FrameObse
     if (!newest || compareFrameObservations(observation, newest) >= 0) newest = observation;
   }
   return newest;
+}
+
+function assertLookback(lookbackMs: number, label: string): void {
+  if (!Number.isFinite(lookbackMs) || lookbackMs < 0) throw new RangeError(`${label}: lookbackMs must be a nonnegative finite number`);
 }
 
 function assertSlots(slots: number, label: string): void {
@@ -102,12 +106,13 @@ export function spansOverlap(a0: number, a1: number, b0: number, b1: number): bo
 const copyObservation = (o: FrameObservation): FrameObservation => ({
   ...o,
   timesMs: [...o.timesMs],
-  roots: [...o.roots],
+  roots: o.roots.map(copyDescriptor),
+  detail: copyDescriptor(o.detail),
 });
 
 /** Bounded recent-observation/transcript window over gated live frame groups and heard spans. */
 export class HotWindow {
-  private readonly observations: FrameObservation[] = [];
+  private observations: FrameObservation[] = [];
   private readonly transcripts: TranscriptObservation[] = [];
   private readonly lastBySource = new Map<string, FrameObservation>();
   private readonly lastByTrack = new Map<string, FrameObservation>();
@@ -129,7 +134,7 @@ export class HotWindow {
     const defaultSlots = opts.slots ?? 6;
     if (!Number.isSafeInteger(maxObservations) || maxObservations < 0) throw new RangeError('HotWindow: maxObservations must be a nonnegative safe integer');
     if (!Number.isSafeInteger(maxTranscripts) || maxTranscripts < 0) throw new RangeError('HotWindow: maxTranscripts must be a nonnegative safe integer');
-    if (!Number.isFinite(defaultLookbackMs) || defaultLookbackMs < 0) throw new RangeError('HotWindow: lookbackMs must be a nonnegative finite number');
+    assertLookback(defaultLookbackMs, 'HotWindow');
     assertSlots(defaultSlots, 'HotWindow');
     this.maxObservations = maxObservations;
     this.maxTranscripts = maxTranscripts;
@@ -144,6 +149,9 @@ export class HotWindow {
     const refused = frameGroupRefusal(group.roots.length, group.times);
     if (refused) throw new Error(`HotWindow.observeFrames: ${refused}`);
     const timesMs = group.times.map((t) => trackStreamTime(startedAtMs, t));
+    if (!timesMs.every(isMs)) {
+      throw new RangeError('HotWindow.observeFrames: translated frame times must be nonnegative safe integers');
+    }
     const sequence = this.nextObservation++;
     const observation: FrameObservation = {
       id: `obs-${sequence}`,
@@ -153,8 +161,8 @@ export class HotWindow {
       timeMs: timesMs[0],
       endMs: timesMs[timesMs.length - 1],
       timesMs,
-      roots: [...group.roots],
-      detail: group.detail,
+      roots: group.roots.map(copyDescriptor),
+      detail: copyDescriptor(group.detail),
       ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
     };
     this.observations.push(observation);
@@ -203,9 +211,10 @@ export class HotWindow {
     return this.transcripts.map((t) => ({ ...t }));
   }
 
-  /** Drop retained fallback and watermark state for an ended track generation. */
+  /** Remove an ended track's ring observations, fallback, and watermark state. */
   forgetTrack(track: string): void {
     const ended = this.lastByTrack.get(track);
+    this.observations = this.observations.filter((o) => o.track !== track);
     this.lastByTrack.delete(track);
     this.observedThroughByTrack.delete(track);
     const sources = new Set<string>();
@@ -257,6 +266,10 @@ export class HotWindow {
   }): PerceptionSnapshot | undefined {
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
+    assertLookback(lookbackMs, 'HotWindow.snapshotForUtterance');
+    if (!isMs(opts.startMs) || !isMs(opts.endMs) || opts.startMs > opts.endMs) {
+      throw new RangeError('HotWindow.snapshotForUtterance: need finite startMs <= endMs');
+    }
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
     const window = { startMs: opts.startMs - lookbackMs, endMs: opts.endMs };
     const source = opts.source;

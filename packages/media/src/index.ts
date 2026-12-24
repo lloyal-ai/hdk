@@ -16,7 +16,7 @@
  * video or a rasterized page is the same manifest graph as an image.
  */
 export {
-  asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, DERIVE_PREFIX, DIGEST_PATTERN,
+  asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, copyDescriptor, DERIVE_PREFIX, DIGEST_PATTERN,
   EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf, uniqueAttachments,
 } from './attachment';
 export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
@@ -40,7 +40,7 @@ export {
 } from './video';
 export type { VideoFramesCheck, VideoInput, VideoInputOptions } from './video';
 // What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
-export { asTranscript, asVideoMeta, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+export { asTranscript, asVideoMeta, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';
 export { countChangedPixels, gateFrame, lumaFromRgba } from './video-gate';
 export type { VideoGateProfile } from './video-gate';
