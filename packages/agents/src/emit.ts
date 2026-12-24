@@ -101,7 +101,7 @@ export type Transition =
   | { kind: 'closedTurnRefused'; cells: number }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
-  | { kind: 'spineEvictRefused'; p0: number; p1: number; reason: string }
+  | { kind: 'spineEvictRefused'; p0?: number; p1?: number; reason: string }
   /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
   | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
   | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
@@ -303,7 +303,7 @@ export function project(t: Transition): Emission[] {
     case 'spineEvicted':
       return [{ trace: { type: 'spine:evict', p0: t.p0, p1: t.p1, cells: t.cells, positionAfter: t.positionAfter } }];
     case 'spineEvictRefused':
-      return [{ trace: { type: 'spine:evictRefused', p0: t.p0, p1: t.p1, reason: t.reason } }];
+      return [{ trace: { type: 'spine:evictRefused', ...(t.p0 !== undefined ? { p0: t.p0 } : {}), ...(t.p1 !== undefined ? { p1: t.p1 } : {}), reason: t.reason } }];
     case 'fastForwarded':
       return [{ trace: {
         type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,
