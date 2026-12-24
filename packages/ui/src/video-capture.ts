@@ -15,11 +15,17 @@ import type { Attachment, VideoGateProfile } from '@lloyal-labs/media';
 import type { LiveFrames, LiveTrack } from '@lloyal-labs/binding';
 import { captureLiveFrames } from '@lloyal-labs/media/client';
 
-/** The screen's gate: skips a caret blink (12-16 px) and catches a changed sender domain (73 px) at 640 px. */
+/** The screen's gate, stated at the 640 px reference edge and scaled by media to the screen's 1280 px capture edge:
+ * skips a caret blink (12-16 px) and catches a changed sender domain (73 px) at the reference edge. */
 export const SCREEN_GATE: VideoGateProfile = { lumaStep: 16, minPixels: 40 };
 
 /** A noise-tolerant default for a camera, overridable by the harness. */
 export const DEFAULT_CAMERA_GATE: VideoGateProfile = { lumaStep: 32, minPixels: 240 };
+
+/** Frame edge sent into the visual attention window: camera stays coarse, screen keeps detail for readable text. */
+const CAMERA_FRAME_EDGE_PX = 640;
+const SCREEN_FRAME_EDGE_PX = 1280;
+const DETAIL_EDGE_PX = 1280;
 
 /** A source kind, as the protocol names it. */
 export type VideoSourceKind = NonNullable<LiveTrack['source']>;
@@ -60,13 +66,13 @@ export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
     const { source, origin } = opts;
     const track = source.track;
     const signal = yield* useAbortSignal();
-    const profile = opts.profile ?? (source.source === 'screen' ? SCREEN_GATE : DEFAULT_CAMERA_GATE);
+    const screen = source.source === 'screen';
     const iterator = captureLiveFrames(track, {
       fps: 1,
       groupSize: opts.groupSize ?? 2,
-      frameEdgePx: 640,
-      detailEdgePx: 1280,
-      profile,
+      frameEdgePx: screen ? SCREEN_FRAME_EDGE_PX : CAMERA_FRAME_EDGE_PX,
+      detailEdgePx: DETAIL_EDGE_PX,
+      profile: opts.profile ?? (screen ? SCREEN_GATE : DEFAULT_CAMERA_GATE),
       startedAt: opts.startedAt,
       ...(opts.now ? { now: opts.now } : {}),
       signal,

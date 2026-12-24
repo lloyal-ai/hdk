@@ -14,7 +14,7 @@
  */
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { FRAME_JPEG_QUALITY } from './video';
-import { gateFrame, lumaFromRgba } from './video-gate';
+import { gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
 import type { VideoGateProfile } from './video-gate';
 import type { VideoSampling } from './video-format';
 import { clipDurationMs, fitEdge, sampleFrames, soundtrackWindows } from './clip';
@@ -283,7 +283,8 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       tMs = Math.max(previousTime === undefined ? 0 : previousTime + 1, Math.max(0, Math.round(policy.mode.now() - policy.mode.startedAt)));
       previousTime = tMs;
     }
-    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, policy.mode.profile) : { changedPixels: 0, passed: true };
+    const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(size.width, size.height)) : undefined;
+    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
     group.push({ tMs, width: size.width, height: size.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
     if (group.length === policy.groupSize) {
       const sending = group;

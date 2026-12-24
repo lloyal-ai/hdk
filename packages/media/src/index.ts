@@ -42,7 +42,7 @@ export type { VideoFramesCheck, VideoInput, VideoInputOptions } from './video';
 // What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
 export { asTranscript, asVideoMeta, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';
-export { countChangedPixels, gateFrame, lumaFromRgba } from './video-gate';
+export { countChangedPixels, GATE_REFERENCE_EDGE_PX, gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
 export type { VideoGateProfile } from './video-gate';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,

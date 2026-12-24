@@ -14,6 +14,16 @@ export interface VideoGateProfile {
   minPixels: number;
 }
 
+/** The frame edge at which `VideoGateProfile.minPixels` is stated. */
+export const GATE_REFERENCE_EDGE_PX = 640;
+
+/** Scale a gate profile from its 640 px reference to another frame edge. */
+export function gateProfileAtEdge(profile: VideoGateProfile, frameEdgePx: number): VideoGateProfile {
+  if (!Number.isFinite(frameEdgePx) || frameEdgePx <= 0) throw new RangeError('gateProfileAtEdge: frameEdgePx must be positive');
+  const scale = (frameEdgePx / GATE_REFERENCE_EDGE_PX) ** 2;
+  return scale === 1 ? profile : { ...profile, minPixels: Math.max(1, Math.round(profile.minPixels * scale)) };
+}
+
 /** How many pixels in two luma frames differ by more than `lumaStep`. */
 export function countChangedPixels(previous: Uint8Array, next: Uint8Array, lumaStep: number): number {
   const length = Math.max(previous.length, next.length);
