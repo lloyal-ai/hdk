@@ -22,6 +22,7 @@
     "build": "npm run build --workspaces",
     "typecheck": "tsc -b packages/media packages/sdk packages/agents packages/rig packages/host packages/live packages/desktop packages/channel-verify && npm run build -w packages/ui && tsc -p tsconfig.test.json",
     "verify:packed": "bash scripts/verify-packed-install.sh",
+    "audit:workspace": "node scripts/audit-workspace-release.mjs",
     "clean": "rm -rf packages/*/dist packages/abilities/*/dist packages/*/tsconfig.tsbuildinfo packages/abilities/*/tsconfig.tsbuildinfo",
     "docs": "npx typedoc",
     "test": "npm run build && vitest run",

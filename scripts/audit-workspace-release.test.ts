@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { auditWorkspaceRelease } from './workspace-release.lib.mjs';
+
+type Manifest = { name: string; version: string; dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+const pkg = (name: string, version: string, deps: Record<string, string> = {}): Manifest => ({
+  name,
+  version,
+  dependencies: deps,
+});
+const fixture = (): { manifests: Array<{ dir: string; pkg: Manifest }>; lock: { packages: Record<string, any> } } => {
+  const manifests = [
+    { dir: 'packages/a', pkg: pkg('@x/a', '2.0.0') },
+    { dir: 'packages/b', pkg: pkg('@x/b', '1.0.0', { '@x/a': '^2.0.0' }) },
+    { dir: 'packages/abilities/c', pkg: { name: '@x/c', version: '1.0.0', peerDependencies: { '@x/a': '>=2.0.0-0 <3.0.0' } } },
+  ];
+  const lock = {
+    packages: {
+      '': {},
+      'packages/a': { version: '2.0.0' },
+      'packages/b': { version: '1.0.0' },
+      'packages/abilities/c': { version: '1.0.0' },
+      'node_modules/@lloyal-labs/lloyal.node': {
+        version: '4.5.0',
+        optionalDependencies: { '@lloyal-labs/lloyal.node-linux-x64': '4.4.0' },
+      },
+      'node_modules/@lloyal-labs/lloyal.node-linux-x64': { version: '4.4.0' },
+    },
+  };
+  return { manifests, lock };
+};
+
+describe('workspace release audit', () => {
+  it('accepts a closed graph', () => {
+    const { manifests, lock } = fixture();
+    expect(auditWorkspaceRelease({ manifests, lock })).toEqual([]);
+  });
+
+  it('reports stale ranges, lock versions, nested copies and missing platform packages', () => {
+    const { manifests, lock } = fixture();
+    (manifests[1]!.pkg.dependencies ??= {})['@x/a'] = '^1.0.0';
+    lock.packages['packages/b']!.version = '0.9.0';
+    lock.packages['packages/b/node_modules/@x/a'] = { version: '1.0.0' };
+    delete lock.packages['node_modules/@lloyal-labs/lloyal.node-linux-x64'];
+    const violations = auditWorkspaceRelease({ manifests, lock });
+    expect(violations.some((v) => v.includes('does not admit workspace 2.0.0'))).toBe(true);
+    expect(violations.some((v) => v.includes('lockfile version 0.9.0'))).toBe(true);
+    expect(violations.some((v) => v.includes('nested stale workspace package'))).toBe(true);
+    expect(violations.some((v) => v.includes('platform @lloyal-labs/lloyal.node-linux-x64@4.4.0'))).toBe(true);
+  });
+});
