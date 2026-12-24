@@ -28,7 +28,7 @@ const snapshotOf = (roots: readonly Attachment[], detail: Attachment): Perceptio
   source: 'screen',
   window: { startMs: 0, endMs: 2_000 },
   observations: [{
-    id: 'obs-1', source: 'screen', track: 'screen', timeMs: 1_000, endMs: 1_100,
+    id: 'obs-1', sequence: 1, source: 'screen', track: 'screen', timeMs: 1_000, endMs: 1_100,
     timesMs: roots.map((_, i) => 1_000 + i * 100), roots, detail,
   }],
   transcripts: [],

@@ -166,4 +166,13 @@ describe('HotWindow bounds and retention', () => {
     expect(snap?.transcripts.map((t) => t.id)).toEqual(['inside']);
   });
 
+
+  it('preserves arrival order when equal-time observations cross obs-9 to obs-10', () => {
+    const w = new HotWindow({ maxObservations: 20 });
+    for (let i = 0; i < 10; i++) w.observeFrames('camera', { roots: [root('same')], times: [1_000], detail: root('detail') }, 0, 'camera');
+    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 0, endMs: 2_000, slots: 10 });
+    expect(snap?.current?.id).toBe('obs-10');
+    expect(snap?.observations.map((o) => o.id)).toEqual(Array.from({ length: 10 }, (_, i) => `obs-${i + 1}`));
+  });
+
 });

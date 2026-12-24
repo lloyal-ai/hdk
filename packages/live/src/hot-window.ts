@@ -16,9 +16,9 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
   return trackStreamTime(track.startedAt, (sample / track.sampleRate) * 1000);
 }
 
-/** Stream-time order for observations: time first, stable id tie-break. */
+/** Stream-time order for observations: time first, arrival sequence tie-break. */
 export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
-  return a.timeMs - b.timeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return a.timeMs - b.timeMs || a.sequence - b.sequence;
 }
 
 /** The newest observation by stream time, or undefined. */
@@ -43,6 +43,8 @@ export type HeardInput = Pick<LiveHeard, 'id' | 'text' | 'startSample' | 'endSam
 
 export interface FrameObservation {
   id: string;
+  /** Monotonic arrival order within the window. */
+  sequence: number;
   source: string;
   /** Stream track generation that produced this observation (e.g. screen, screen-2). */
   track: string;
@@ -142,8 +144,10 @@ export class HotWindow {
     const refused = frameGroupRefusal(group.roots.length, group.times);
     if (refused) throw new Error(`HotWindow.observeFrames: ${refused}`);
     const timesMs = group.times.map((t) => trackStreamTime(startedAtMs, t));
+    const sequence = this.nextObservation++;
     const observation: FrameObservation = {
-      id: `obs-${this.nextObservation++}`,
+      id: `obs-${sequence}`,
+      sequence,
       source,
       track,
       timeMs: timesMs[0],
