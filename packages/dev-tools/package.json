@@ -51,7 +51,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@lloyal-labs/rig": "^8.0.0",
+    "@lloyal-labs/rig": "^9.0.0",
     "zustand": "^5.0.15"
   },
   "peerDependencies": {

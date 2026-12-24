@@ -71,7 +71,7 @@ describe('planAlphas', () => {
       '@lloyal-labs/media': '0.2.0-alpha.1',
       '@lloyal-labs/sdk': '4.0.0-alpha.1',
       '@lloyal-labs/lloyal-agents': '6.0.0-alpha.1',
-      '@lloyal-labs/rig': '5.6.0-alpha.1',
+      '@lloyal-labs/rig': '6.0.0-alpha.1',
       '@lloyal-labs/binding': '0.2.0-alpha.1',
       '@lloyal-labs/live': '0.2.0-alpha.1',
       '@lloyal-labs/host': '0.2.0-alpha.1',

@@ -18,7 +18,7 @@ export const CUTS = {
   'packages/media': 'minor',
   'packages/sdk': 'major',
   'packages/agents': 'major',
-  'packages/rig': 'minor',
+  'packages/rig': 'major',
   'packages/binding': 'minor',
   'packages/live': 'minor',
   // host and relay ship no new code this arc. They are here because their
