@@ -6,6 +6,7 @@ on:
     paths:
       - 'packages/*/src/**'
       - 'package.json'
+      - 'package-lock.json'
       - 'typedoc.json'
       - 'README.md'
       - '.github/workflows/docs.yml'
