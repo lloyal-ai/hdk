@@ -33,8 +33,8 @@ import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
-import { openLivePerception } from './perception';
-import type { LivePerception, LivePerceptionOptions } from './perception';
+import { LivePerception } from './perception';
+import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -100,7 +100,7 @@ export interface LiveStream {
 
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
 export interface LiveJoinContext {
-  readonly perception?: LivePerception;
+  readonly perception?: LivePerceptionView;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -276,6 +276,12 @@ export function* serveStream(
   /** The stream's record, for the harness that holds it. With nobody reading, nothing is kept. */
   const record = createChannel<LiveFact, void>();
 
+  let perception: LivePerception | undefined;
+  const publish = function* (fact: LiveFact): Operation<void> {
+    perception?.observeFact(fact);
+    yield* record.send(fact);
+  };
+
   /** A track is on the stream from when it is announced. */
   const announced = (track: LiveTrack): void => {
     tracks.set(track.track, { ...track, startedAt: Date.now() });
@@ -286,7 +292,7 @@ export function* serveStream(
    *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
   function* report(fact: Said): Operation<void> {
     say(fact);
-    yield* record.send(fact);
+    yield* publish(fact);
   }
 
   /** The names the harness speaks as: its own voice's, from the start where it has one, and each name it has asked
@@ -367,7 +373,7 @@ export function* serveStream(
         viewTracks.set(track, { kind: 'video', ended: false });
         announced(joined);
         // On the record and not said back: the view sent it.
-        yield* record.send(joined);
+        yield* publish(joined);
         return;
       }
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
@@ -382,11 +388,11 @@ export function* serveStream(
       announced(joined);
       viewTracks.set(track, { kind: 'audio', samples: 0, sound, listening, ended: false });
       // On the record and not said back: the view sent it.
-      yield* record.send(joined);
+      yield* publish(joined);
     },
     *played(played) {
       // Of the app's own tracks only: how far a view has played its own sound is nobody's business here.
-      if (appSpokeOn(played.track)) yield* record.send(played);
+      if (appSpokeOn(played.track)) yield* publish(played);
     },
     *end({ track }) {
       const own = viewTracks.get(track);
@@ -428,7 +434,7 @@ export function* serveStream(
         ...(changedPixels !== undefined ? { changedPixels } : {}),
       };
       trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'recorded' });
-      yield* record.send(frames);
+      yield* publish(frames);
     },
     *write({ track, text, attachments = [] }) {
       const own = viewTracks.get(track);
@@ -466,14 +472,13 @@ export function* serveStream(
       const command = isLiveStreamCommand(message);
       const view = !command && isLiveViewReport(message);
       trace.write({ type: 'stream:received', message: liveMessageForTrace(message), valid: command || view });
-      if (view) yield* record.send(message);
+      if (view) yield* publish(message);
       else if (command) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
       yield* each.next();
     }
   }
-  /** The harness's held subscription, and the perception observer's subscription when requested; both from the record. */
+  /** The harness's held subscription from the record. */
   const facts = join ? (yield* record) : undefined;
-  const perceptionFacts = perceptionOptions ? (yield* record) : undefined;
   const stream: Omit<LiveStream, 'facts'> = {
     ...about,
     tracks,
@@ -512,9 +517,7 @@ export function* serveStream(
     },
   };
 
-  const perception = perceptionFacts && perceptionOptions
-    ? yield* openLivePerception(stream, perceptionFacts, perceptionOptions)
-    : undefined;
+  if (perceptionOptions) perception = LivePerception.create(stream, perceptionOptions);
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
   // speech. Run join inside its own scoped block so a finite join cleans up while the stream stays open.
   yield* race([

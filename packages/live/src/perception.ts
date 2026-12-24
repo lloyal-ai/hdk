@@ -14,6 +14,27 @@ import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, P
 
 export type LivePerceptionStream = Pick<LiveStream, 'tracks' | 'videoTracks'>;
 
+
+/** Read-only view of a stream's perception window for join handlers. */
+export interface LivePerceptionView {
+  recentObservations(): readonly FrameObservation[];
+  recentTranscripts(): readonly TranscriptObservation[];
+  current(source: string, track?: string): FrameObservation | undefined;
+  observedThrough(source: string, track?: string): number;
+  snapshotForUtterance(opts: {
+    source?: string;
+    track?: string;
+    startMs: number;
+    endMs: number;
+    lookbackMs?: number;
+    slots?: number;
+  }): PerceptionSnapshot | undefined;
+  utteranceWindow(
+    heard: Pick<LiveHeard, 'track' | 'startSample' | 'endSample'>,
+    span?: { startSample: number; endSample: number },
+  ): { startMs: number; endMs: number; offsetMs: number } | undefined;
+}
+
 export interface LivePerceptionOptions extends HotWindowOptions {
   /** Every admitted frame group, including ones shifted out of the hot ring: recall/index handoff. */
   onObservation?(observation: FrameObservation): void;
@@ -30,9 +51,13 @@ export class LivePerception extends HotWindow {
     this.stream = stream;
   }
 
+  static create(stream: LivePerceptionStream, opts: LivePerceptionOptions = {}): LivePerception {
+    return new LivePerception(stream, opts);
+  }
+
   /** Observe every frame/heard fact from a subscription to the stream's record. */
   static *open(stream: LivePerceptionStream, facts: Subscription<LiveFact, void>, opts: LivePerceptionOptions = {}): Operation<LivePerception> {
-    const perception = new LivePerception(stream, opts);
+    const perception = LivePerception.create(stream, opts);
     yield* spawn(function* () {
       for (const fact of yield* each(facts)) {
         perception.observeFact(fact);
@@ -42,9 +67,10 @@ export class LivePerception extends HotWindow {
     return perception;
   }
 
-  private observeFact(fact: LiveFact): void {
+  /** Apply one recorded stream fact to the window. */
+  observeFact(fact: LiveFact): void {
     if (fact.type === 'frames') {
-      const track = this.stream.videoTracks().find((t) => t.track === fact.track) ?? this.stream.tracks.get(fact.track);
+      const track = this.stream.tracks.get(fact.track);
       const source = track?.source ?? fact.track;
       const group: FrameGroupInput = {
         roots: fact.roots, times: fact.times, detail: fact.detail,
@@ -75,8 +101,8 @@ export class LivePerception extends HotWindow {
     lookbackMs?: number;
     slots?: number;
   }): PerceptionSnapshot | undefined {
-    if (opts.source !== undefined || opts.track !== undefined) return super.snapshotForUtterance(opts);
-    const active = this.stream.videoTracks();
+    if (opts.track !== undefined) return super.snapshotForUtterance(opts);
+    const active = this.stream.videoTracks().filter((t) => opts.source === undefined || t.source === opts.source);
     const activeTracks = new Set(active.map((t) => t.track));
     const current = newestFrame(this.eligibleFrames(opts.endMs, (o) => activeTracks.has(o.track)));
     if (!current) return undefined;

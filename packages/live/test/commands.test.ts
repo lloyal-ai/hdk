@@ -17,6 +17,7 @@ describe('what a harness says it can do live', () => {
     const describe = (s: Session): Operation<void> => s.group.handlers['live:describe']!({ type: 'live:describe' }) as Operation<void>;
     expect(await session({ shell: false }, describe)).toEqual(['{"type":"live:capabilities","capabilities":{"enabled":false}}']);
     expect(await session({ speech: false }, describe)).toEqual(['{"type":"live:capabilities","capabilities":{"enabled":false}}']);
+    expect(await session({ speech: false, options: { perception: {} } }, describe)).toEqual(['{"type":"live:capabilities","capabilities":{"enabled":false}}']);
   });
 
   it('names the speech it has, and says a view may neither ask for a stream to be kept nor bring a voice', async () => {

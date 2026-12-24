@@ -135,4 +135,20 @@ describe('LivePerception', () => {
       expect(p.snapshotForUtterance({ startMs: 5_000, endMs: 6_000 })?.observations.map((o) => o.track)).toEqual(['screen']);
     });
   });
+
+  it('does not resurrect an ended track when snapshot is requested by source alone', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('old')], times: [1_000], detail: root('detail') } as LiveFact);
+      yield* flush();
+      expect(p.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })?.current).toBeDefined();
+      h.videoTracks.delete('camera');
+      h.emit({ type: 'end', track: 'camera' } as LiveFact);
+      yield* flush();
+      expect(p.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })).toBeUndefined();
+    });
+  });
+
 });
