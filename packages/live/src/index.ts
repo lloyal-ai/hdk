@@ -11,6 +11,6 @@ export type { LiveFact, LiveJoinContext, LiveStream } from './stream';
 export { HotWindow } from './hot-window';
 export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, MomentView, PerceptionSnapshot, TranscriptObservation } from './hot-window';
 export { LivePerception } from './perception';
-export type { LivePerceptionOptions } from './perception';
+export type { LivePerceptionOptions, LivePerceptionView } from './perception';
 export { prepareSnapshot, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedSnapshot, VisualAdmission, VisualAttention } from './visual';

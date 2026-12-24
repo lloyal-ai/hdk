@@ -13,7 +13,7 @@ import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
-import type { LivePerception } from './perception';
+import type { LivePerceptionView } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
 
 /** A snapshot after media verification and input assembly: ready to append to a branch. */
@@ -75,7 +75,7 @@ export type VisualAdmission =
 export interface LiveVisualAttentionOptions {
   pool: PoolContext;
   /** Required only for `admitUtterance`; `admitSnapshot` can be used without one. */
-  perception?: LivePerception;
+  perception?: LivePerceptionView;
   /** Defaults to the active `Attachments` context. */
   store?: AttachmentStore;
 }

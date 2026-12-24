@@ -28,7 +28,7 @@ import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveFrames, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
 import { Attachments } from '@lloyal-labs/lloyal-agents';
-import { asAttachment, checkVideoFrames, frameRootRefusal, uniqueAttachments } from '@lloyal-labs/media';
+import { asAttachment, checkVideoFrames, frameRootRefusal, isMs, uniqueAttachments } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
@@ -426,6 +426,8 @@ export function* serveStream(
       if (detailRefusal) { refused(detailRefusal); return; }
       const checked = checkVideoFrames(store, group.map((root, i) => ({ root, tMs: times[i]! })));
       if ('refused' in checked) { refused(checked.refused); return; }
+      const startedAt = tracks.get(track)?.startedAt ?? 0;
+      if (!times.every((t) => isMs(startedAt + t))) { refused('frame times overflow the stream clock'); return; }
       const frames: LiveFrames = {
         type: 'frames', track,
         roots: group,

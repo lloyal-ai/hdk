@@ -384,7 +384,7 @@ export interface TraceVocabulary {
   /** One exact media span evicted from the spine. */
   'spine:evict': { p0: number; p1: number; cells: number; positionAfter: number }
   /** An eviction request the pool or native contract refused; nothing was removed. */
-  'spine:evictRefused': { p0?: number; p1?: number; reason: string }
+  'spine:evictRefused': { p0: number; p1: number; reason: string } | { reason: string }
 
   // ── Spine fast-forward ───────────────────────
   // Emitted by PoolContext.fastForwardSpine when the spine keeps an agent's
