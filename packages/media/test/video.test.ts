@@ -426,6 +426,8 @@ describe('video frame-group and input validation', () => {
     expect(() => media.videoInput(frames, [100, 200], { originMs: Number.NaN })).toThrow(RangeError);
     expect(() => media.videoInput(frames, [100, 200], { timestampIntervalMs: -1 })).toThrow(RangeError);
     expect(() => media.videoInput(frames, [100, 200], { timestampIntervalMs: 1.5 })).toThrow(RangeError);
+    const sparseFrames = [new Uint8Array([1]), , new Uint8Array([2])] as unknown as Uint8Array[];
+    expect(() => media.videoInput(sparseFrames, [100, 200, 300])).toThrow(/every frame/);
     expect(() => media.videoInput(frames, [100, 200], { notes: [{ atMs: 50, text: 'before origin' }], originMs: 100 })).toThrow(RangeError);
     expect(() => media.videoInput(frames, [100, 200], { notes: [{ atMs: 100.5, text: 'fractional' }], originMs: 100 })).toThrow(RangeError);
     expect(media.videoInput(frames, [100, 200], { originMs: 100, notes: [{ atMs: 100, text: 'at origin' }] })).toMatchObject({

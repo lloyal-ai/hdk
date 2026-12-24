@@ -65,7 +65,7 @@ export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL })
         }
       }
     }
-    for (const field of DEPENDENCY_FIELDS.filter((f) => f !== 'optionalDependencies')) {
+    for (const field of DEPENDENCY_FIELDS) {
       for (const [name, range] of Object.entries(pkg[field] || {})) edges.push({ where: dir, field, name, range });
     }
   }

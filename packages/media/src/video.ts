@@ -270,6 +270,11 @@ export function videoInput(
   if (frames.length === 0 || frames.length !== timestampsMs.length) {
     throw new Error('videoInput: one time per frame (and at least one)');
   }
+  for (let i = 0; i < frames.length; i++) {
+    if (!(i in frames) || !(frames[i] instanceof Uint8Array)) {
+      throw new Error('videoInput: every frame must be a Uint8Array');
+    }
+  }
   const origin = opts.originMs ?? 0;
   if (!isMs(origin)) throw new RangeError('videoInput: originMs must be a nonnegative safe integer');
   const interval = opts.timestampIntervalMs ?? 0;
