@@ -268,7 +268,7 @@ export class HotWindow {
     chosen.sort(compareFrameObservations);
     const selected = chosen.slice(-slots).map(copyObservation);
     const transcripts = this.transcripts
-      .filter((t) => spansOverlap(t.startMs, t.endMs, window.startMs, window.endMs))
+      .filter((t) => t.endMs <= window.endMs && spansOverlap(t.startMs, t.endMs, window.startMs, window.endMs))
       .map((t) => ({ ...t }));
     const moments: MomentView[] = selected.map((o) => ({
       id: `moment-${o.id}`,

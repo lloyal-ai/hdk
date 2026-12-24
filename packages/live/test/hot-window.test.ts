@@ -156,4 +156,14 @@ describe('HotWindow bounds and retention', () => {
     expect(w.recentObservations().length).toBeLessThanOrEqual(2);
   });
 
+
+  it('excludes transcript text that runs past the snapshot cutoff', () => {
+    const w = new HotWindow({ maxObservations: 4, lookbackMs: 5_000 });
+    w.observeFrames('camera', frame([1_000, 2_000]), 0, 'camera');
+    w.observeHeard({ id: 'inside', text: 'inside', startSample: 500, endSample: 1_500, sampleRate: 1_000, startedAt: 0 });
+    w.observeHeard({ id: 'past', text: 'past', startSample: 1_500, endSample: 2_500, sampleRate: 1_000, startedAt: 0 });
+    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 2_000 });
+    expect(snap?.transcripts.map((t) => t.id)).toEqual(['inside']);
+  });
+
 });
