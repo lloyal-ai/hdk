@@ -26,16 +26,27 @@ export function loadWorkspaceRelease(root) {
   return { manifests, lock };
 }
 
+const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'devDependencies', 'optionalDependencies'];
+
 export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL }) {
   const violations = [];
   const byName = new Map(manifests.map(({ pkg }) => [pkg.name, pkg]));
   const externalNames = new Set(Object.keys(externals));
   for (const { dir, pkg } of manifests) {
-    const lockVersion = lock.packages[dir]?.version;
-    if (lockVersion !== pkg.version) {
-      violations.push(`${dir}: lockfile version ${lockVersion ?? 'missing'} != manifest ${pkg.version}`);
+    const locked = lock.packages[dir] ?? {};
+    if (locked.version !== pkg.version) {
+      violations.push(`${dir}: lockfile version ${locked.version ?? 'missing'} != manifest ${pkg.version}`);
     }
-    for (const field of ['dependencies', 'peerDependencies', 'devDependencies']) {
+    for (const field of DEPENDENCY_FIELDS) {
+      const expected = pkg[field] ?? {};
+      const actual = locked[field] ?? {};
+      for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
+        if (expected[key] !== actual[key]) {
+          violations.push(`${dir}: lockfile ${field} ${key} is ${actual[key] ?? 'missing'}, manifest declares ${expected[key] ?? 'missing'}`);
+        }
+      }
+    }
+    for (const field of DEPENDENCY_FIELDS.filter((f) => f !== 'optionalDependencies')) {
       for (const [name, range] of Object.entries(pkg[field] || {})) {
         const target = byName.get(name);
         if (target) {
@@ -53,6 +64,12 @@ export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL })
   }
 
   const workspaceNames = new Set(manifests.map(({ pkg }) => pkg.name));
+  for (const { dir, pkg } of manifests) {
+    const link = lock.packages[`node_modules/${pkg.name}`];
+    if (!link?.link || link.resolved !== dir) {
+      violations.push(`${dir}: node_modules/${pkg.name} is not a workspace link to ${dir}`);
+    }
+  }
   for (const lockPath of Object.keys(lock.packages)) {
     const nested = /^packages\/.+?\/node_modules\/(@[^/]+\/[^/]+)$/.exec(lockPath)?.[1];
     if (nested && workspaceNames.has(nested)) {

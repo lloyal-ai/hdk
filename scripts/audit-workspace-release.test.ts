@@ -17,8 +17,11 @@ const fixture = (): { manifests: Array<{ dir: string; pkg: Manifest }>; lock: { 
     packages: {
       '': {},
       'packages/a': { version: '2.0.0' },
-      'packages/b': { version: '1.0.0' },
-      'packages/abilities/c': { version: '1.0.0' },
+      'packages/b': { version: '1.0.0', dependencies: { '@x/a': '^2.0.0' } },
+      'packages/abilities/c': { version: '1.0.0', peerDependencies: { '@x/a': '>=2.0.0-0 <3.0.0' } },
+      'node_modules/@x/a': { resolved: 'packages/a', link: true },
+      'node_modules/@x/b': { resolved: 'packages/b', link: true },
+      'node_modules/@x/c': { resolved: 'packages/abilities/c', link: true },
       'node_modules/@lloyal-labs/lloyal.node': {
         version: '4.5.0',
         optionalDependencies: { '@lloyal-labs/lloyal.node-linux-x64': '4.4.0' },
@@ -46,5 +49,13 @@ describe('workspace release audit', () => {
     expect(violations.some((v) => v.includes('lockfile version 0.9.0'))).toBe(true);
     expect(violations.some((v) => v.includes('nested stale workspace package'))).toBe(true);
     expect(violations.some((v) => v.includes('platform @lloyal-labs/lloyal.node-linux-x64@4.4.0'))).toBe(true);
+
+    const stale = fixture();
+    stale.lock.packages['packages/b']!.dependencies['@x/a'] = '^1.0.0';
+    expect(auditWorkspaceRelease(stale).some((v) => v.includes('lockfile dependencies @x/a'))).toBe(true);
+
+    const unlinked = fixture();
+    unlinked.lock.packages['node_modules/@x/a'] = { version: '2.0.0' };
+    expect(auditWorkspaceRelease(unlinked).some((v) => v.includes('is not a workspace link'))).toBe(true);
   });
 });
