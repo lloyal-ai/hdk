@@ -412,7 +412,10 @@ describe('video frame-group and input validation', () => {
     expect(media.frameGroupRefusal(2, [0])).toMatch(/one time per root/);
     expect(media.frameGroupRefusal(1, [0, 1])).toMatch(/one time per root/);
     expect(media.frameGroupRefusal(2, [0, 0])).toMatch(/times must increase/);
-    expect(media.frameGroupRefusal(2, [0.5, 1])).toBeDefined();
+    expect(media.frameGroupRefusal(2, [0.5, 1])).toMatch(/times must increase/);
+    expect(media.frameGroupRefusal(2, new Array(2))).toMatch(/times must increase/);
+    const sparse = [0, , 1] as unknown as number[];
+    expect(media.frameGroupRefusal(3, sparse)).toMatch(/times must increase/);
     expect(media.frameGroupRefusal(2, [0, 1])).toBeUndefined();
   });
 
