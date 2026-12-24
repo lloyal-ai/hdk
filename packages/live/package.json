@@ -41,7 +41,7 @@
     "@lloyal-labs/binding": "^0.7.0",
     "@lloyal-labs/lloyal-agents": "^9.0.0",
     "@lloyal-labs/media": "^0.6.0",
-    "@lloyal-labs/rig": "^8.0.0",
+    "@lloyal-labs/rig": "^8.4.0",
     "effection": "^4.2.0"
   },
   "files": [
