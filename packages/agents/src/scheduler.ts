@@ -232,8 +232,8 @@ export class DefaultScheduler implements Scheduler {
       if (rail === 'evict') {
         if (topologyMoved || spineIsHeld) admit = false;
       } else if (rail === 'token') {
-        // A closed turn's token plan depends on liveness; defer it behind any earlier topology mutation in this lane.
-        if (req.kind === 'closedTurn' && topologyMoved) admit = false;
+        // A closed turn's token plan depends on liveness and the spine topology; defer it behind either.
+        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld)) admit = false;
         if (!Number.isFinite(cost) || cost > headroom) admit = false;
       } else if (rail === 'media') {
         if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
