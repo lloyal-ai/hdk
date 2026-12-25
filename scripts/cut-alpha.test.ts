@@ -258,11 +258,11 @@ describe('the abilities admit the set', () => {
 
   it('every ability peer on a set member admits the version the NEXT cut stamps, and the stable where it claims to', () => {
     // Registry before this arc: sdk 5.4.0, agents 8.4.1, media 0.5.1, rig 8.3.1, binding 0.6.0,
-    // live 0.1.0 and lloyal.node 4.4.0. CUTS and EXTERNAL plan the next alpha set and every
+    // live 0.1.0 and lloyal.node 4.5.0. CUTS and EXTERNAL plan the next alpha set and every
     // ability peer must admit that stamped prerelease.
     const registry: Record<string, string> = {
       '@lloyal-labs/sdk': '5.4.0', '@lloyal-labs/lloyal-agents': '8.4.1', '@lloyal-labs/rig': '8.3.1',
-      '@lloyal-labs/dev-tools': '0.7.0', '@lloyal-labs/lloyal.node': '4.4.0', '@lloyal-labs/binding': '0.6.0',
+      '@lloyal-labs/dev-tools': '0.7.0', '@lloyal-labs/lloyal.node': '4.5.0', '@lloyal-labs/binding': '0.6.0',
       '@lloyal-labs/media': '0.5.1', '@lloyal-labs/host': '0.6.1', '@lloyal-labs/relay': '0.4.0',
       '@lloyal-labs/ui': '0.5.0', '@lloyal-labs/desktop': '0.5.0', '@lloyal-labs/live': '0.1.0',
     };
