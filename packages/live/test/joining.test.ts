@@ -15,6 +15,7 @@ import type { LiveFact, LiveStream } from '../src/stream';
 import { factLine, has, listeningTranscriber, quiet, session, shown, spoken } from './harness';
 
 const USER = { type: 'track', track: 'user', participant: 'user', sampleRate: 16_000 };
+const CAMERA = { type: 'track', track: 'camera', participant: 'user', sampleRate: 1000, kind: 'video', source: 'camera' } as const;
 const times = (n: number, piece: () => Float32Array): Float32Array[] => Array.from({ length: n }, piece);
 
 /** Each test's content store is a folder of its own, removed after it. */
@@ -465,6 +466,22 @@ describe('a stream, as the harness holds it', () => {
       expect(startedAt).toBeGreaterThanOrEqual(before);
       expect(startedAt).toBeLessThanOrEqual(Date.now());
     }
+  });
+
+  it('keeps a cached tracks view live across later track announcements', async () => {
+    let cached: LiveStream['tracks'] | undefined;
+    await session({ speech: false, vision: SIGHT, options: { *join(stream) {
+      cached = stream.tracks;
+      for (const _fact of yield* each(stream.facts)) yield* each.next();
+    } } }, function* (s) {
+      const view = s.hand(yield* s.open());
+      yield* sleep(5);
+      expect((cached as unknown as { backing?: unknown }).backing).toBeUndefined();
+      expect(cached?.has('camera')).toBe(false);
+      view.say(CAMERA);
+      yield* s.until(() => cached?.has('camera') === true);
+      expect(cached?.get('camera')?.source).toBe('camera');
+    });
   });
 
   it('says why it closed on the stream itself, the last thing said there, and on the command wire only that it closed', async () => {

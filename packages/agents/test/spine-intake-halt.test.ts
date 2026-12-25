@@ -62,7 +62,7 @@ describe('closed-turn spine intake under halt', () => {
         const sub = yield* useAgentPool({
           spine: root,
           orchestrate: function* (pool) {
-            yield* pool.appendClosedTurnToSpine('a frame', [image]);
+            yield* pool.appendClosedTurnToSpine('a frame', [{ input: image }]);
           },
           toolsJson: '',
           tools: new Map(),

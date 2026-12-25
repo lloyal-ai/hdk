@@ -4,7 +4,7 @@
  * here without a registry or a checkout.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { satisfies } from 'semver';
 import {
@@ -41,7 +41,7 @@ describe('planAlphas', () => {
     const registry: Record<string, string> = {
       '@lloyal-labs/sdk': '3.1.0', '@lloyal-labs/lloyal-agents': '5.5.1', '@lloyal-labs/rig': '5.5.0',
       '@lloyal-labs/dev-tools': '0.4.3', '@lloyal-labs/lloyal.node': '3.1.1', '@lloyal-labs/binding': '0.1.0',
-      '@lloyal-labs/host': '0.1.0', '@lloyal-labs/relay': '0.1.0',
+      '@lloyal-labs/host': '0.1.0', '@lloyal-labs/relay': '0.1.0', '@lloyal-labs/live': '0.1.0',
     };
     const manifests: Record<string, { name: string; version: string }> = {
       'packages/media': { name: '@lloyal-labs/media', version: '0.1.0' },
@@ -49,6 +49,7 @@ describe('planAlphas', () => {
       'packages/agents': { name: '@lloyal-labs/lloyal-agents', version: '5.5.1' },
       'packages/rig': { name: '@lloyal-labs/rig', version: '5.5.0' },
       'packages/binding': { name: '@lloyal-labs/binding', version: '0.1.0' },
+      'packages/live': { name: '@lloyal-labs/live', version: '0.1.0' },
       'packages/dev-tools': { name: '@lloyal-labs/dev-tools', version: '0.4.3' },
       // Published and STABLE, so `nextBase` bumps rather than holding a base: they move for their
       // binding pin, not for code of their own.
@@ -70,8 +71,9 @@ describe('planAlphas', () => {
       '@lloyal-labs/media': '0.2.0-alpha.1',
       '@lloyal-labs/sdk': '4.0.0-alpha.1',
       '@lloyal-labs/lloyal-agents': '6.0.0-alpha.1',
-      '@lloyal-labs/rig': '5.6.0-alpha.1',
+      '@lloyal-labs/rig': '6.0.0-alpha.1',
       '@lloyal-labs/binding': '0.2.0-alpha.1',
+      '@lloyal-labs/live': '0.2.0-alpha.1',
       '@lloyal-labs/host': '0.2.0-alpha.1',
       '@lloyal-labs/relay': '0.2.0-alpha.1',
       '@lloyal-labs/dev-tools': '0.5.0-alpha.1',
@@ -255,27 +257,23 @@ describe('the abilities admit the set', () => {
   const RUNS_ON_STABLE = new Set<string>([]);
 
   it('every ability peer on a set member admits the version the NEXT cut stamps, and the stable where it claims to', () => {
-    // The registry as it stood when the arc began. media's latest was its first alpha (a manual first
-    // publish stamps latest), so its pending base is 0.2.0 whatever the manifest says; without this row
-    // a stable 0.2.0 manifest would read as shipped and the next cut would plan 0.3.0-alpha.N, which no
-    // range written today can admit (a prerelease needs a comparator naming its own triple).
-    // The registry as it stood when the engine-pin arc (release 2026.10.3) began, and that arc's
-    // levels: sdk, agents, rig and the addon move a major, so an alpha cut of it would stamp
-    // 5.0.0, 7.0.0, 6.0.0 and 4.0.0 prereleases, and every ability's floor must admit them.
+    // Registry before this arc: sdk 5.4.0, agents 8.4.1, media 0.5.1, rig 8.3.1, binding 0.6.0,
+    // live 0.1.0 and lloyal.node 4.5.0. CUTS and EXTERNAL plan the next alpha set and every
+    // ability peer must admit that stamped prerelease.
     const registry: Record<string, string> = {
-      '@lloyal-labs/sdk': '4.2.0', '@lloyal-labs/lloyal-agents': '6.2.0', '@lloyal-labs/rig': '5.9.0',
-      '@lloyal-labs/dev-tools': '0.5.0', '@lloyal-labs/lloyal.node': '3.4.0', '@lloyal-labs/binding': '0.2.1',
-      '@lloyal-labs/media': '0.2.1', '@lloyal-labs/host': '0.2.0', '@lloyal-labs/relay': '0.2.0',
-      '@lloyal-labs/ui': '0.1.1', '@lloyal-labs/desktop': '0.2.1',
+      '@lloyal-labs/sdk': '5.4.0', '@lloyal-labs/lloyal-agents': '8.4.1', '@lloyal-labs/rig': '8.3.1',
+      '@lloyal-labs/dev-tools': '0.7.0', '@lloyal-labs/lloyal.node': '4.5.0', '@lloyal-labs/binding': '0.6.0',
+      '@lloyal-labs/media': '0.5.1', '@lloyal-labs/host': '0.6.1', '@lloyal-labs/relay': '0.4.0',
+      '@lloyal-labs/ui': '0.5.0', '@lloyal-labs/desktop': '0.5.0', '@lloyal-labs/live': '0.1.0',
     };
-    const enginePinCuts: Record<string, 'major' | 'minor'> = {
-      'packages/sdk': 'major', 'packages/agents': 'major', 'packages/rig': 'major',
-      'packages/host': 'minor', 'packages/dev-tools': 'minor', 'packages/ui': 'minor', 'packages/desktop': 'minor',
-    };
-    const enginePinExternal = { '@lloyal-labs/lloyal.node': 'major' as const };
+    const enginePinCuts = CUTS;
+    const enginePinExternal = EXTERNAL;
     const view = (name: string) => { if (name in registry) return registry[name]; throw e404; };
     const stamped = planAlphas({ cut: 99, packages: arcPackages(enginePinCuts, enginePinExternal, manifestOf), view });
-    for (const dir of ['packages/abilities/web', 'packages/abilities/corpus', 'packages/abilities/wikipedia', 'packages/abilities/documents']) {
+    const abilityDirs = readdirSync(join(ROOT, 'packages/abilities'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== '.DS_Store')
+      .map((entry) => `packages/abilities/${entry.name}`);
+    for (const dir of abilityDirs) {
       const peers = manifestOf(dir).peerDependencies ?? {};
       for (const [name, range] of Object.entries(peers)) {
         if (!(name in stamped)) continue;

@@ -45,7 +45,14 @@ export interface Transcript {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 export const isMs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 /** Strictly increasing times, the order the native video input requires. */
-export const increasing = (times: readonly unknown[]): boolean => times.every((t, i) => isMs(t) && (i === 0 || t > (times[i - 1] as number)));
+export const increasing = (times: readonly unknown[]): boolean => {
+  for (let i = 0; i < times.length; i++) {
+    if (!(i in times)) return false;
+    const t = times[i];
+    if (!isMs(t) || (i > 0 && t <= (times[i - 1] as number))) return false;
+  }
+  return true;
+};
 /** Why times are not a video timeline: whole milliseconds, strictly increasing. Undefined when they are. */
 export function timelineRefusal(times: readonly unknown[]): string | undefined {
   return increasing(times) ? undefined : 'frame times must increase';

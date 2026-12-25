@@ -13,7 +13,7 @@ import type { TraceEvent, TraceId, TraceWriter } from '@lloyal-labs/lloyal-agent
 import type { AttachmentStore } from '@lloyal-labs/media';
 import type { CommandGroup, Transcriber, Trunk, TurnDetector } from '@lloyal-labs/rig';
 import type { LiveCommandsOptions } from '../../src/commands';
-import type { LiveFact, LiveStream } from '../../src/stream';
+import type { LiveFact, LiveJoinContext, LiveStream } from '../../src/stream';
 import { isHarnessMark, session } from '../harness';
 import type { HarnessMark, Plan, Session } from '../harness';
 import { ALL_LIVE_INVARIANTS, formatResult } from './predicates';
@@ -53,7 +53,7 @@ export interface StreamRunSpec {
   admissibleDigests?: Iterable<string>;
   options?: Omit<LiveCommandsOptions, 'wire' | 'join'>;
   /** Harness body run on the joined stream; its `facts` subscription is teed after recording. */
-  join?: (stream: LiveStream) => Operation<void>;
+  join?: (stream: LiveStream, context: LiveJoinContext) => Operation<void>;
   /** View and command-wire script run against the single opened stream. */
   drive: (d: StreamDriver) => Operation<void>;
 }
@@ -158,7 +158,7 @@ export async function runStream(spec: StreamRunSpec): Promise<StreamRun> {
         },
         options: {
           ...spec.options,
-          *join(joined) {
+          *join(joined, context) {
             const forwarded = createQueue<LiveFact, void>();
             yield* spawn(function* () {
               for (const fact of yield* each(joined.facts)) {
@@ -168,7 +168,7 @@ export async function runStream(spec: StreamRunSpec): Promise<StreamRun> {
               }
               forwarded.close();
             });
-            if (spec.join) yield* scoped(() => spec.join!({ ...joined, facts: forwarded }));
+            if (spec.join) yield* scoped(() => spec.join!({ ...joined, facts: forwarded }, context));
             yield* suspend();
           },
         },

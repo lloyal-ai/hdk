@@ -12,7 +12,7 @@ import { asAttachment } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import type { LiveCommandsOptions } from '../src/commands';
-import type { LiveFact } from '../src/stream';
+import type { LiveFact, LiveStream } from '../src/stream';
 import { has, listeningTranscriber, session } from './harness';
 import type { Session } from './harness';
 
@@ -187,5 +187,55 @@ describe('video tracks and frames on a stream', () => {
       retained: { track: string; participant: string; sampleRate: number; samples: number }[];
     };
     expect(closed.retained.map((track) => track.track)).toEqual(['user']);
+  });
+
+  it('returns copies of active video and stream track records so callers cannot mutate stream state', async () => {
+    const { store } = storeHolding();
+    let streamRef: LiveStream | undefined;
+    await session({
+      speech: false, vision: SIGHT, attachments: store,
+      options: { *join(stream) {
+        streamRef = stream;
+        for (const _fact of yield* each(stream.facts)) yield* each.next();
+      } },
+    }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(CAMERA);
+      for (let i = 0; i < 100 && !streamRef?.videoTracks().some((track) => track.track === 'camera'); i++) yield* sleep(1);
+      const returned = streamRef!.videoTracks()[0]!;
+      (returned as { source: string }).source = 'screen';
+      (returned as { track: string }).track = 'mutated';
+      expect(streamRef!.videoTracks().map((track) => [track.track, track.source])).toEqual([['camera', 'camera']]);
+      const fromTracks = streamRef!.tracks.get('camera')!;
+      (fromTracks as { source: string }).source = 'screen';
+      expect(streamRef!.tracks.get('camera')?.source).toBe('camera');
+    });
+  });
+
+  it('exposes active videoTracks derived from stream track state beside the harness record', async () => {
+    const { store, image, detail } = storeHolding();
+    const harnessFacts: LiveFact[] = [];
+    let streamRef: LiveStream | undefined;
+    await session({
+      speech: false, vision: SIGHT, attachments: store,
+      options: { *join(stream) {
+        streamRef = stream;
+        for (const fact of yield* each(stream.facts)) {
+          harnessFacts.push(fact);
+          yield* each.next();
+        }
+      } },
+    }, function* (s) {
+      const view = s.hand(yield* s.open());
+      view.say(CAMERA);
+      for (let i = 0; i < 100 && !streamRef?.videoTracks().some((track) => track.track === 'camera'); i++) yield* sleep(1);
+      expect(streamRef?.videoTracks().map((track) => track.track)).toEqual(['camera']);
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [0], detail });
+      for (let i = 0; i < 100 && !harnessFacts.some((fact) => fact.type === 'frames'); i++) yield* sleep(1);
+      view.say({ type: 'end', track: 'camera' });
+      for (let i = 0; i < 100 && !harnessFacts.some((fact) => fact.type === 'end'); i++) yield* sleep(1);
+      expect(streamRef?.videoTracks()).toHaveLength(0);
+    });
+    expect(harnessFacts.map((fact) => fact.type)).toEqual(['track', 'frames', 'end']);
   });
 });

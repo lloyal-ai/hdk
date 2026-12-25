@@ -1,15 +1,16 @@
 import { call, ensure, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
-import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
+import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits, MultimodalPrefillResult, MultimodalMediaSpan } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
-  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells,
+  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans, mediaLiveness,
 } from '@lloyal-labs/sdk';
 import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } from '@lloyal-labs/media';
 import { waitUntilSettled } from './combinators';
 import type { Permits } from './combinators';
 import { Trace, TraceParent, CallingAgent, SpineFmt } from './context';
 import { Agent, formatConfigOf, parseHistoryArgs, type FormatConfig } from './Agent';
+import type { MediaPlacements } from './placements';
 import type { AgentPolicy } from './AgentPolicy';
 import { Tool, takeToolMedia, TOOL_CONTEXT_KEY, TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Completion, AfterAdmitDecision } from './Tool';
@@ -21,15 +22,15 @@ import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
-import { FastForwardRefused } from './spawns';
+import { EvictionRefused, FastForwardRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type SpineEvictRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged } from './state';
+  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnPlan, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -81,6 +82,27 @@ export const DEFAULT_MAX_CONCURRENT_TOOLS = 8;
 
 function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
+}
+
+/** Validate the native multimodal result before anything is committed to the spine. */
+function landedMediaSpans(result: MultimodalPrefillResult | undefined, inputCount: number): readonly MultimodalMediaSpan[] {
+  if (!result || !Array.isArray(result.media)) {
+    throw new Error('closedTurn: multimodal prefill did not report landed media spans; @lloyal-labs/lloyal.node >= 4.6.0 is required');
+  }
+  const covered = new Set<number>();
+  for (const span of result.media) {
+    if (!Number.isSafeInteger(span.input) || span.input < 0 || span.input >= inputCount ||
+        !Number.isSafeInteger(span.p0) || !Number.isSafeInteger(span.p1) || span.p0 < 0 || span.p1 <= span.p0) {
+      throw new Error('closedTurn: multimodal prefill returned an invalid landed media span');
+    }
+    covered.add(span.input);
+  }
+  for (let input = 0; input < inputCount; input += 1) {
+    if (!covered.has(input)) {
+      throw new Error('closedTurn: multimodal prefill did not report landed media spans for every input; @lloyal-labs/lloyal.node >= 4.6.0 is required');
+    }
+  }
+  return result.media;
 }
 
 // ── Pricing and forking an agent ────────────────────────────────
@@ -248,6 +270,7 @@ export interface ExecDeps {
   available: AvailableAssets;
   ladder: Ladder;
   trace: boolean;
+  mediaPlacements: MediaPlacements;
 }
 
 export class Executor {
@@ -358,18 +381,40 @@ export class Executor {
         i++;
         continue;
       }
-      if (req.rail === 'media') {
+      if (req.kind === 'evictOld') {
+        yield* this.evictOldMutation(req);
+        i++;
+        continue;
+      }
+      const rail = mutationRail(req);
+      if (rail === 'media' && req.kind === 'closedTurn') {
         yield* this.appendSpineMedia(req);
         i++;
         continue;
       }
+      if (req.kind === 'closedTurn' && !req.plan) {
+        req.reject(new Error('closedTurn: request was scheduled without a plan'));
+        i++;
+        continue;
+      }
+      type TokenBatchItem =
+        | { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] }
+        | { kind: 'closedTurn'; req: ClosedTurnRequest; plan: Extract<ClosedTurnPlan, { rail: 'token' }>; tokens: number[] };
       // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
-      const batch: Extract<SpineAppendRequest, { rail: 'token' }>[] = [];
+      const batch: TokenBatchItem[] = [];
       while (i < reqs.length) {
         const next = reqs[i]!;
-        if (next.kind !== 'append' || next.rail !== 'token') break;
-        if (!next.discarded) batch.push(next);
-        i++;
+        if (next.kind === 'append') {
+          if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
+          i++;
+          continue;
+        }
+        if (next.kind === 'closedTurn' && next.plan?.rail === 'token') {
+          if (!next.discarded) batch.push({ kind: 'closedTurn', req: next, plan: next.plan, tokens: next.plan.tokens });
+          i++;
+          continue;
+        }
+        break;
       }
       if (batch.length === 0) continue;
       const tokens = batch.flatMap((m) => m.tokens);
@@ -378,24 +423,34 @@ export class Executor {
         yield* prefill(d.store, [[d.spine, tokens]]);
       } catch (err) {
         const e = toError(err);
-        for (const m of batch) m.reject(e);
+        for (const m of batch) m.req.reject(e);
         out.fatal = { err };
         return;
       }
       let positionAfter = before;
       for (const m of batch) {
         positionAfter += m.tokens.length;
-        d.emit.trace({ kind: 'extended', userContent: m.userContent, assistantContent: m.assistantContent,
-          deltaTokens: m.tokens.length, positionAfter });
-        m.resolve(m.tokens.length);
+        if (m.kind === 'append') {
+          d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
+            deltaTokens: m.tokens.length, positionAfter });
+          m.req.resolve(m.tokens.length);
+        } else {
+          d.emit.trace({ kind: 'closedNote', userContent: m.req.content, deltaTokens: m.tokens.length, positionAfter });
+          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [], media: [] });
+        }
       }
     }
   }
 
   /** Media append: fork a carrier so a failed multimodal prefill never poisons the spine, prefill it, then
    *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
-  private *appendSpineMedia(req: Extract<SpineAppendRequest, { rail: 'media' }>): Operation<void> {
+  private *appendSpineMedia(req: ClosedTurnRequest): Operation<void> {
     const d = this.d;
+    const plan = req.plan;
+    if (!plan || plan.rail !== 'media') {
+      req.reject(new Error('closedTurn: request was scheduled without a media plan'));
+      return;
+    }
     yield* scoped(function* () {
       let carrier: Branch | null = null;
       try {
@@ -403,41 +458,80 @@ export class Executor {
         yield* ensure(() => {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
-        const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
+        const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
         if (result?.error) {
           const err = new Error(result.error);
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
           throw err;
         }
+        const landed = landedMediaSpans(result, plan.delta.bitmaps.length);
         const before = d.spine.position;
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
-        req.resolve(moved);
-        d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
+        if (plan.attachments.length > 0) d.available.admit(plan.attachments);
+        const byKey = new Map<string, { p0: number; p1: number }[]>();
+        for (const span of landed) {
+          const key = plan.entryKeys[span.input];
+          if (key === undefined) continue;
+          const spans = byKey.get(key) ?? [];
+          spans.push({ p0: span.p0, p1: span.p1 });
+          byKey.set(key, spans);
+        }
+        const admittedKeys = [...byKey.keys()];
+        const media = [...byKey].map(([key, spans]) => ({ key, spans }));
+        if (media.length > 0) d.mediaPlacements.record(media);
+        req.resolve({ moved, alreadyLive: false, admittedKeys, media });
+        d.emit.trace({ kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position, ...(media.length > 0 ? { media } : {}) });
       } catch (err) {
         const e = toError(err);
         req.reject(e);
-        d.emit.trace({ kind: 'closedTurnFailed', cells: req.cells ?? 0, reason: e.message });
+        d.emit.trace({ kind: 'closedTurnFailed', cells: plan.cells ?? 0, reason: e.message });
       }
     });
   }
 
-  /** Exact media-span eviction; the native contract owns the refusal reason. */
-  private *evictMutation(req: SpineEvictRequest): Operation<void> {
+  /** Evict one exact live span and report its cells, or the native refusal reason. */
+  private *evictSpan(p0: number, p1: number): Operation<{ ok: true; cells: number } | { ok: false; reason: string }> {
     const d = this.d;
     const before = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     try {
-      d.spine.evictSync(req.p0, req.p1);
+      d.spine.evictSync(p0, p1);
     } catch (err) {
-      const e = toError(err);
-      req.reject(e);
-      d.emit.trace({ kind: 'spineEvictRefused', p0: req.p0, p1: req.p1, reason: e.message });
-      return;
+      const reason = toError(err).message;
+      d.emit.trace({ kind: 'spineEvictRefused', p0, p1, reason });
+      return { ok: false, reason };
     }
     const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     const cells = Math.max(0, before - after);
-    req.resolve(cells);
-    d.emit.trace({ kind: 'spineEvicted', p0: req.p0, p1: req.p1, cells, positionAfter: d.spine.position });
+    d.emit.trace({ kind: 'spineEvicted', p0, p1, cells, positionAfter: d.spine.position });
+    return { ok: true, cells };
+  }
+
+  /** Exact media-span eviction; the native contract owns the refusal reason. */
+  private *evictMutation(req: SpineEvictRequest): Operation<void> {
+    const result = yield* this.evictSpan(req.p0, req.p1);
+    if (result.ok) {
+      this.d.mediaPlacements.prune(mediaLiveness(this.d.spine.ledger, this.d.spine.floor));
+      req.resolve(result.cells);
+    } else req.reject(new EvictionRefused(result.reason, result.reason));
+  }
+
+  /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
+  private *evictOldMutation(req: SpineEvictOldRequest): Operation<void> {
+    const d = this.d;
+    const spans = evictableMediaSpans(d.spine.ledger, req.keep, {
+      ownedFrom: Math.max(d.spine.forkHead, d.spine.floor),
+      tail: d.spine.maxPosition,
+    });
+    const evicted: { p0: number; p1: number; cells: number }[] = [];
+    const refused: { p0: number; p1: number; reason: string }[] = [];
+    for (const span of spans) {
+      const result = yield* this.evictSpan(span.p0, span.p1);
+      if (result.ok) evicted.push({ ...span, cells: result.cells });
+      else refused.push({ ...span, reason: result.reason });
+    }
+    if (evicted.length > 0) d.mediaPlacements.prune(mediaLiveness(d.spine.ledger, d.spine.floor));
+    req.resolve({ evicted, refused });
   }
 
   /** Abort an agent's in-flight fan-out tool. Its in-flight mark goes with the halt: a child halted before its

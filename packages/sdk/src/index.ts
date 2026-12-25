@@ -1,4 +1,6 @@
 export { Branch, BranchSampleError } from './Branch';
+export { ledgerLiveCells, mediaLiveness, mediaSpansLive, mediaSpansFrom, evictableMediaSpans, assertEvictionKeep } from './ledger';
+export type { MediaEvictionSpan, MediaEvictionBounds, MediaLiveness } from './ledger';
 export type { ForkOpts } from './Branch';
 export { BranchStore } from './BranchStore';
 export { Session } from './Session';
@@ -6,7 +8,7 @@ export { Rerank, RerankCalibrationError, RerankInternalError, RETRIEVAL_INSTRUCT
 export type { RerankOpts, RerankTruncation, RerankInstruction } from './Rerank';
 export { buildUserDelta, buildUserDeltaMultimodal, buildAssistantDelta, buildToolResultDelta,
          buildToolResultDeltaMultimodal, buildTurnDelta, mediaContent, deltaCells,
-         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta } from './deltas';
+         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta, snapshotMultimodalInput, assertAudioAdmission } from './deltas';
 export type { DeltaOpts, UserDeltaOpts, MultimodalDeltaOpts, UserMultimodalDeltaOpts, MultimodalDelta } from './deltas';
 
 // ── Enums + constants ────────────────────────────────────────
@@ -36,7 +38,7 @@ export type {
   SessionContext,
   BranchLedgerRun,
   BranchLedgerRecord,
-  MultimodalInput, VideoNote, AudioLimits, MultimodalPrefillResult, DecodeError,
+  MultimodalInput, VideoNote, AudioLimits, MultimodalMediaSpan, MultimodalPrefillResult, DecodeError,
   Produced,
   RerankOptions,
   RerankResult,

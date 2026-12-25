@@ -1,6 +1,7 @@
 import type { ToolHistoryEntry } from './Agent';
 import type { AgentTurnRecord } from './replay';
 import type { Attachment } from '@lloyal-labs/media';
+import type { ClosedTurnMedia } from './media-spans';
 
 /**
  * Monotonically increasing trace ID
@@ -375,7 +376,9 @@ export interface TraceVocabulary {
     tokens: number;
   }
   /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
-  'spine:closedTurn': { cells: number; positionAfter: number }
+  'spine:closedTurn': { cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[] }
+  /** A note-only closed user turn appended on the token rail; replayable as text. */
+  'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number }
   /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
   'spine:closedTurnRefused': { cells: number }
   /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the
@@ -384,7 +387,7 @@ export interface TraceVocabulary {
   /** One exact media span evicted from the spine. */
   'spine:evict': { p0: number; p1: number; cells: number; positionAfter: number }
   /** An eviction request the pool or native contract refused; nothing was removed. */
-  'spine:evictRefused': { p0: number; p1: number; reason: string }
+  'spine:evictRefused': { p0: number; p1: number; reason: string } | { reason: string }
 
   // ── Spine fast-forward ───────────────────────
   // Emitted by PoolContext.fastForwardSpine when the spine keeps an agent's

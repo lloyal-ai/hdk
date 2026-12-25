@@ -1,3 +1,4 @@
+import type { MediaEvictionSpan } from './ledger';
 /**
  * lloyal SDK TypeScript Definitions
  *
@@ -325,11 +326,18 @@ export interface AudioLimits {
  *
  * @category Branching
  */
+export interface MultimodalMediaSpan extends MediaEvictionSpan {
+  /** Index of the input that produced this span. */
+  input: number;
+}
+
 export interface MultimodalPrefillResult {
   /** KV cells added (sep + text + media rows) */
   tokensDecoded: number;
   /** Branch position advance (< tokensDecoded under M-RoPE with images) */
   positionAdvance: number;
+  /** Landed media spans attributed to their input index. */
+  media: readonly MultimodalMediaSpan[];
   /** `llama_decode`'s raw return code when this entry failed with one. With
    *  {@link partial} it classifies the failure — the rule is on
    *  {@link DecodeError}. Absent on success and for failures that never
@@ -1653,6 +1661,7 @@ export interface SessionContext {
 
   /** @internal */
   _branchGetPosition(handle: number): number;
+  _branchMaxPosition(handle: number): number;
 
   /** @internal */
   _branchGetPerplexity(handle: number): number;

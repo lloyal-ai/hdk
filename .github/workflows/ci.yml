@@ -18,7 +18,8 @@ jobs:
         with:
           node-version: 24
 
-      - run: npm install
+      - run: npm ci
+      - run: npm run audit:workspace
 
       - run: npm run build
 
@@ -49,7 +50,7 @@ jobs:
       # The ffmpeg decoder's tests skip without it. The runner's ffmpeg is 6, whose ffprobe counts a whole last AAC
       # frame where 8 trims it, so these tests read clips as an older ffmpeg does.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm install
+      - run: npm ci
       - run: npm run build
       - run: npm run test:unit
 
@@ -62,7 +63,7 @@ jobs:
         with:
           node-version: 24
 
-      - run: npm install
+      - run: npm ci
       - run: npm run typecheck
 
   # The format claim is that a store directory is a VALID OCI Image Layout, not
@@ -91,7 +92,7 @@ jobs:
           sudo mv oras /usr/local/bin/
           oras version
 
-      - run: npm install
+      - run: npm ci
       - run: npm run verify:oci:layout
       # The registry ecosystem's own suite, blob push and pull, against the
       # upload surface a host mounts. Built from a pinned commit inside the script.

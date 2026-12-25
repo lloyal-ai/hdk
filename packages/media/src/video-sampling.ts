@@ -14,7 +14,7 @@
  */
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { FRAME_JPEG_QUALITY } from './video';
-import { gateFrame, lumaFromRgba } from './video-gate';
+import { gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
 import type { VideoGateProfile } from './video-gate';
 import type { VideoSampling } from './video-format';
 import { clipDurationMs, fitEdge, sampleFrames, soundtrackWindows } from './clip';
@@ -270,8 +270,10 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       const positionInGroup = resized ? 1 : group.length + 1;
       if (policy.detailEdgePx !== undefined && positionInGroup === policy.groupSize) {
         const detailSize = fitEdge(frame.displayWidth, frame.displayHeight, policy.detailEdgePx);
-        detail = new OffscreenCanvas(detailSize.width, detailSize.height);
-        detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+        if (detailSize.width !== size.width || detailSize.height !== size.height) {
+          detail = new OffscreenCanvas(detailSize.width, detailSize.height);
+          detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+        }
       }
     });
     if (resized) {
@@ -283,7 +285,8 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       tMs = Math.max(previousTime === undefined ? 0 : previousTime + 1, Math.max(0, Math.round(policy.mode.now() - policy.mode.startedAt)));
       previousTime = tMs;
     }
-    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, policy.mode.profile) : { changedPixels: 0, passed: true };
+    const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(size.width, size.height)) : undefined;
+    const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
     group.push({ tMs, width: size.width, height: size.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
     if (group.length === policy.groupSize) {
       const sending = group;
@@ -292,10 +295,11 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
         const changedPixels = policy.mode.kind === 'gated' && baseline !== undefined ? Math.max(...sending.map((item) => item.changedPixels)) : undefined;
         const latest = sending.at(-1)!;
         const encoded = await encodeGroup(sending, policy.detailEdgePx !== undefined ? latest.detail : undefined);
+        const detail = encoded.detail;
         if (!policy.signal?.aborted) {
           yield {
             frames: encoded.frames,
-            ...(encoded.detail ? { detail: encoded.detail } : {}),
+            ...(detail ? { detail } : {}),
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
@@ -334,7 +338,8 @@ export async function* captureFrames(
 /** A group of live frames ready to upload: the frame-edge JPEGs, their times, the detail JPEG, and telemetry. */
 export interface CapturedLiveGroup {
   frames: SampledFrame[];
-  detail: Uint8Array;
+  /** Detail JPEG when distinct from the latest frame; absent when the latest frame is the detail. */
+  detail?: Uint8Array;
   changedPixels?: number;
 }
 
@@ -374,7 +379,7 @@ export async function* captureLiveFrames(
   })) {
     yield {
       frames: group.frames,
-      detail: group.detail!,
+      ...(group.detail ? { detail: group.detail } : {}),
       ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
     };
   }

@@ -270,7 +270,7 @@ export class MockSessionContext implements SessionContext {
       children: new Set(),
       disposed: false,
       ledger: [],
-      maxPosition: position - 1,
+      maxPosition: -1,
       revision: 0,
       forkRevision: 0,
       poisoned: false,
@@ -380,7 +380,7 @@ export class MockSessionContext implements SessionContext {
     tokensDecoded: number;
     positionAdvance: number;
     maxCellOffset: number;
-    media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
+    media: Array<{ input: number; p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
   } {
     const parts = prompt.split(MEDIA_MARKER);
     // Each marker-separated fragment is tokenized on its own: rounding the
@@ -388,7 +388,7 @@ export class MockSessionContext implements SessionContext {
     // a media run and make an interior eviction look like a tail eviction.
     const fragmentCells = parts.map(mockTextCells);
     const textCells = fragmentCells.reduce((sum, cells) => sum + cells, 0);
-    const media: Array<{ p0: number; p1: number; runs: Array<{ position: number; cells: number }> }> = [];
+    const media: Array<{ input: number; p0: number; p1: number; runs: Array<{ position: number; cells: number }> }> = [];
     let cursor = sep.length;
     let maxCellOffset = sep.length > 0 ? sep.length - 1 : -1;
     let mediaCellsTotal = 0;
@@ -405,7 +405,7 @@ export class MockSessionContext implements SessionContext {
           const runs = segment.cells > segment.positions
             ? [{ position: p0, cells: segment.cells }]
             : [];
-          media.push({ p0, p1: p0 + segment.positions, runs });
+          media.push({ input: j, p0, p1: p0 + segment.positions, runs });
           if (runs.length > 0) {
             maxCellOffset = Math.max(maxCellOffset, p0);
           } else if (segment.positions > 0) {
@@ -620,7 +620,7 @@ export class MockSessionContext implements SessionContext {
           failed.revision++;
         }
         out.push({
-          tokensDecoded: 0, positionAdvance: 0, error: f.message,
+          tokensDecoded: 0, positionAdvance: 0, media: [], error: f.message,
           ...(f.rc !== undefined ? { rc: f.rc, partial: f.partial === true } : {}),
         });
         continue;
@@ -629,8 +629,8 @@ export class MockSessionContext implements SessionContext {
       const { tokensDecoded, positionAdvance } = layout;
 
       const b = this._branches.get(handles[i]);
+      const base = b && !b.disposed ? b.position : 0;
       if (b && !b.disposed) {
-        const base = b.position;
         this._recordMockMedia(b, layout);
         b.position += positionAdvance;
         if (layout.maxCellOffset >= 0) {
@@ -640,7 +640,10 @@ export class MockSessionContext implements SessionContext {
         this.cellsUsed += tokensDecoded;
         if (b.turn && positionAdvance > 0) b.turn = { ...b.turn, prefilled: true };
       }
-      out.push({ tokensDecoded, positionAdvance });
+      out.push({
+        tokensDecoded, positionAdvance,
+        media: layout.media.map((m) => ({ input: m.input, p0: base + m.p0, p1: base + m.p1 })),
+      });
     }
     return out;
   }
@@ -771,6 +774,11 @@ export class MockSessionContext implements SessionContext {
     return this._branches.get(handle)?.position ?? 0;
   }
 
+  _branchMaxPosition(handle: number): number {
+    const branch = this._branches.get(handle);
+    return branch && !branch.disposed ? branch.maxPosition : -1;
+  }
+
   _branchGetPerplexity(_handle: number): number { return 1.0; }
   _branchGetSamplingPerplexity(_handle: number): number { return 1.0; }
   _branchModelEntropy(_handle: number, _base?: string): number { return 0.5; }
@@ -797,6 +805,8 @@ export class MockSessionContext implements SessionContext {
 
   /** Every `formatChat` payload, so a test can assert what reached the prompt. */
   formatChatCalls: string[] = [];
+  /** The format options paired with each {@link formatChatCalls} entry. */
+  formatChatOptions: Array<FormatChatOptions | string | undefined> = [];
   _branchSetLogits(handle: number, _logits: Float32Array): void { this._changed(handle); }
 
   _branchForkHead(handle: number): number {
@@ -898,8 +908,9 @@ export class MockSessionContext implements SessionContext {
 
   // ── Chat formatting ───────────────────────────────────────────
 
-  formatChatSync(msgs: string, _opts?: FormatChatOptions | string): FormattedChatResult {
+  formatChatSync(msgs: string, opts?: FormatChatOptions | string): FormattedChatResult {
     this.formatChatCalls.push(msgs);
+    this.formatChatOptions.push(opts);
     return {
       prompt: `<formatted>${msgs}</formatted>`,
       format: 2 as ChatFormat, // >1 to pass tool-calling support check

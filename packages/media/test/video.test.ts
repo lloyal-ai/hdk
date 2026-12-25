@@ -405,3 +405,47 @@ describe('durationRefusal — the one limit on a clip\'s length, said the same b
     expect(media.durationRefusal(3 * 3_600_000)).toBeUndefined();
   });
 });
+
+describe('video frame-group and input validation', () => {
+  it('refuses frame groups that are not one whole-millisecond time per root', () => {
+    expect(media.frameGroupRefusal(0, [])).toMatch(/one time per root/);
+    expect(media.frameGroupRefusal(2, [0])).toMatch(/one time per root/);
+    expect(media.frameGroupRefusal(1, [0, 1])).toMatch(/one time per root/);
+    expect(media.frameGroupRefusal(2, [0, 0])).toMatch(/times must increase/);
+    expect(media.frameGroupRefusal(2, [0.5, 1])).toMatch(/times must increase/);
+    expect(media.frameGroupRefusal(2, new Array(2))).toMatch(/times must increase/);
+    const sparse = [0, , 1] as unknown as number[];
+    expect(media.frameGroupRefusal(3, sparse)).toMatch(/times must increase/);
+    expect(media.frameGroupRefusal(2, [0, 1])).toBeUndefined();
+  });
+
+  it('validates origin, interval and rebased note times before constructing a video input', () => {
+    const frames = [new Uint8Array([1]), new Uint8Array([2])];
+    expect(() => media.videoInput(frames, [100, 200], { originMs: -1 })).toThrow(RangeError);
+    expect(() => media.videoInput(frames, [100, 200], { originMs: 0.5 })).toThrow(RangeError);
+    expect(() => media.videoInput(frames, [100, 200], { originMs: Number.NaN })).toThrow(RangeError);
+    expect(() => media.videoInput(frames, [100, 200], { timestampIntervalMs: -1 })).toThrow(RangeError);
+    expect(() => media.videoInput(frames, [100, 200], { timestampIntervalMs: 1.5 })).toThrow(RangeError);
+    const sparseFrames = [new Uint8Array([1]), , new Uint8Array([2])] as unknown as Uint8Array[];
+    expect(() => media.videoInput(sparseFrames, [100, 200, 300])).toThrow(/every frame/);
+    expect(() => media.videoInput(frames, [100, 200], { notes: [{ atMs: 50, text: 'before origin' }], originMs: 100 })).toThrow(RangeError);
+    expect(() => media.videoInput(frames, [100, 200], { notes: [{ atMs: 100.5, text: 'fractional' }], originMs: 100 })).toThrow(RangeError);
+    expect(media.videoInput(frames, [100, 200], { originMs: 100, notes: [{ atMs: 100, text: 'at origin' }] })).toMatchObject({
+      timestampsMs: [0, 100],
+      notes: [{ atMs: 0, text: 'at origin' }],
+    });
+  });
+
+  it('rejects a video manifest even when it carries one image representation', async () => {
+    const content = store();
+    const [frame] = await frameRoots(content);
+    const video = await media.composeVideo(content, {
+      frames: [{ root: frame!.root, tMs: 0 }],
+      sampling: SAMPLING,
+      durationMs: 500,
+    });
+    expect(media.frameRootRefusal(content, video)).toMatch(/not an image root/);
+    expect(() => media.materializeImages(content, [video])).toThrow(/not an image root/);
+    expect(media.materializeImages(content, [frame!.root])).toEqual([FRAMES[0]]);
+  });
+});

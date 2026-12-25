@@ -9,7 +9,9 @@
  *  to @lloyal-labs/media). sdk is a MAJOR: SessionContext gained required
  *  members (tokenToBytes, supportsVision/Audio, the multimodal natives) and
  *  decodeRcOf became decodeErrorOf — a third-party context stops
- *  type-checking, so this is not a minor.
+ *  type-checking, so this is not a minor. rig is a MAJOR: its public
+ *  initializeHarness and served-host context types now require the SDK 6
+ *  SessionContext, so SDK 5 consumers fail to type-check after a minor update.
  *
  *  Exported so the golden test reads THIS table rather than a copy of it: a
  *  copy once said sdk was a minor while this said major, and stayed green.
@@ -18,8 +20,9 @@ export const CUTS = {
   'packages/media': 'minor',
   'packages/sdk': 'major',
   'packages/agents': 'major',
-  'packages/rig': 'minor',
+  'packages/rig': 'major',
   'packages/binding': 'minor',
+  'packages/live': 'minor',
   // host and relay ship no new code this arc. They are here because their
   // PUBLISHED manifests pin `binding ^0.1.0`, and a caret cannot match a
   // prerelease: with binding at 0.2.0-alpha.N a consumer installs the stamped

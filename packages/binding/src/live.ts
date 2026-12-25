@@ -1,4 +1,4 @@
-import { asAttachment, timelineRefusal } from '@lloyal-labs/media';
+import { asAttachment, frameGroupRefusal } from '@lloyal-labs/media';
 import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import { isRequestId } from './request';
 import type { BiasMechanism } from './voice';
@@ -178,13 +178,19 @@ export type LiveStreamCommand =
 /** The longest silence one utterance may ask for after its words. */
 const LONGEST_PAUSE_MS = 60_000;
 const isPause = (value: unknown): boolean => value === undefined || (typeof value === 'number' && value >= 0 && value <= LONGEST_PAUSE_MS);
-const isRoots = (value: unknown): value is unknown[] => Array.isArray(value) && value.every((root) => asAttachment(root) !== null);
+const isRoots = (value: unknown): value is unknown[] => {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (!(i in value) || asAttachment(value[i]) === null) return false;
+  }
+  return true;
+};
 const saysSomething = (text: string, handed: unknown): boolean => text.trim() !== '' || (Array.isArray(handed) && handed.length > 0);
 const isTrackKind = (value: unknown): boolean => value === undefined || value === 'audio' || value === 'video';
 const isVideoSource = (value: unknown): boolean => value === undefined || value === 'screen' || value === 'camera';
 /** Frame times must form a video timeline: whole milliseconds, strictly increasing. */
 const isTimes = (value: unknown, length: number): value is number[] =>
-  Array.isArray(value) && value.length === length && value.length > 0 && timelineRefusal(value) === undefined;
+  frameGroupRefusal(length, value) === undefined;
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {

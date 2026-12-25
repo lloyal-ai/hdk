@@ -241,6 +241,17 @@ describe('Branch evict / ledger / revision', () => {
     parent.pruneSync();
   });
 
+  it('reports no maxPosition for an unoccupied branch at a nonzero floor and for a pruned branch', async () => {
+    const ctx = new MockSessionContext({ nCtx: 4096 });
+    const root = Branch.create(ctx as never, 7, {});
+    expect(root.maxPosition).toBe(-1);
+    await root.prefill([1, 2]);
+    expect(root.maxPosition).toBe(8);
+    const handle = root.handle;
+    root.pruneSync();
+    expect(ctx._branchMaxPosition(handle)).toBe(-1);
+  });
+
   it('mirrors floor refusal and retainOnly books', async () => {
     const ctx = new MockSessionContext({ nCtx: 4096 });
     const root = Branch.create(ctx as never, 7, {});

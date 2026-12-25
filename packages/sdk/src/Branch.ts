@@ -75,12 +75,15 @@ export class Branch {
   private _disposed: boolean;
   /** Incomplete UTF-8 tail from the last committed token (0–3 bytes). */
   private _held: Uint8Array;
+  /** The branch's creation position: cells below it were never booked. */
+  private readonly _floor: number;
 
-  constructor(ctx: SessionContext, handle: number) {
+  constructor(ctx: SessionContext, handle: number, floor = 0) {
     this._ctx = ctx;
     this._handle = handle;
     this._disposed = false;
     this._held = new Uint8Array(0);
+    this._floor = floor;
   }
 
   /**
@@ -109,7 +112,7 @@ export class Branch {
     grammar?: string
   ): Branch {
     const handle = ctx._branchCreate(position, params, nBatch, grammar);
-    return new Branch(ctx, handle);
+    return new Branch(ctx, handle, position);
   }
 
   /**
@@ -148,7 +151,7 @@ export class Branch {
     this._ensureNotDisposed();
     const cloneLogits = opts?.cloneLogits ?? true;
     const newHandle = this._ctx._branchFork(this._handle, cloneLogits);
-    const child = new Branch(this._ctx, newHandle);
+    const child = new Branch(this._ctx, newHandle, this._floor);
     child._held = this._held; // a fork continues the parent's text stream mid-character
     return child;
   }
@@ -805,6 +808,18 @@ export class Branch {
   get forkHead(): number {
     this._ensureNotDisposed();
     return this._ctx._branchForkHead(this._handle);
+  }
+
+  /** Creation position below which this branch owns no cells. */
+  get floor(): number {
+    this._ensureNotDisposed();
+    return this._floor;
+  }
+
+  /** Highest KV position currently occupied by this branch's sequence (-1 when empty). */
+  get maxPosition(): number {
+    this._ensureNotDisposed();
+    return this._ctx._branchMaxPosition(this._handle);
   }
 
   /** Child branch handles */

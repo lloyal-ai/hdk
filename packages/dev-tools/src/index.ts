@@ -750,10 +750,12 @@ export function foldEvent(
           return;
         }
 
-        case 'spine:extend': {
+        case 'spine:extend':
+        case 'spine:closedNote': {
           // A settled contribution committed onto the spine mid-run (chain
-          // steps). Later forks inherit it — the growth entry is what makes
-          // their inherited-at-fork snapshot and the paid-once sum honest.
+          // steps or a note-only closed turn). Later forks inherit it — the
+          // growth entry is what makes their inherited-at-fork snapshot and
+          // the paid-once sum honest.
           growSpine(ensureSpine(m, now), typeof te.deltaTokens === 'number' ? te.deltaTokens : 0, now);
           return;
         }

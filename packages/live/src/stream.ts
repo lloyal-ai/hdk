@@ -28,11 +28,13 @@ import type { Channel, Operation, Queue, Subscription, Task } from 'effection';
 import { isLiveStreamCommand, isLiveViewReport } from '@lloyal-labs/binding';
 import type { EngineChannel, LiveFrames, LiveHeard, LivePlayed, LiveStreamCommand, LiveStreamEvent, LiveTrack, LiveTrackEnd, LiveViewReport } from '@lloyal-labs/binding';
 import { Attachments } from '@lloyal-labs/lloyal-agents';
-import { asAttachment, checkVideoFrames, frameRootRefusal, uniqueAttachments } from '@lloyal-labs/media';
+import { asAttachment, checkVideoFrames, frameRootRefusal, isMs, uniqueAttachments } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
+import { LivePerception, perceptionView } from './perception';
+import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -78,9 +80,12 @@ export interface LiveStream {
    *  it started by the engine's clock in milliseconds: a position on a track is a count from that moment at that
    *  rate, which is what places two tracks beside each other. */
   readonly tracks: ReadonlyMap<string, LiveTrack & { readonly startedAt: number }>;
-  /** Its record as it happens. Held for the harness until it takes it, so reading it late loses nothing and holds
-   *  up nothing. */
+  /** Video tracks currently live on the stream, derived from the stream's tracks and end state. */
+  videoTracks(): readonly (LiveTrack & { readonly startedAt: number })[];
+  /** The stream's record as it happens. Held for the harness until it takes it, so reading it late loses nothing
+   *  and holds up nothing. */
   readonly facts: Subscription<LiveFact, void>;
+
   /** Speak as a participant, on its track, after whatever it is already to say: the harness's own voice, `agent`,
    *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
    *  was said and where; ending the operation before then stops the utterance. */
@@ -93,12 +98,18 @@ export interface LiveStream {
   close(reason?: string): void;
 }
 
+/** What the join handler also gets: the stream's observation window when the harness requested one. */
+export interface LiveJoinContext {
+  readonly perception?: LivePerceptionView;
+}
+
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
  *  the harness does on a stream it holds. */
 export interface StreamServing {
   speaking: StreamSpeech | undefined;
   listeners: readonly Listener[];
-  join: ((stream: LiveStream) => Operation<void>) | undefined;
+  perception?: LivePerceptionOptions;
+  join: ((stream: LiveStream, context: LiveJoinContext) => Operation<void>) | undefined;
 }
 
 /** One of the view's tracks: sound tracks carry their sound and listeners, video tracks only their end. */
@@ -240,11 +251,47 @@ export function heardFrom(channel: EngineChannel): StreamChannel {
   return { channel, inbox };
 }
 
+const STREAM_TRACK_REFS = new WeakMap<StreamTrackRefs, Map<string, LiveTrack & { readonly startedAt: number }>>();
+const backingOf = (refs: StreamTrackRefs): Map<string, LiveTrack & { readonly startedAt: number }> => STREAM_TRACK_REFS.get(refs)!;
+
+/**
+ * Stable read-only view of a stream's live tracks; every record read is copied.
+ * Same shape as channel-verify's ImmutableTrustRoots, but there is no logical
+ * relation between the two, so this stays a local live utility.
+ */
+class StreamTrackRefs implements ReadonlyMap<string, LiveTrack & { readonly startedAt: number }> {
+  constructor(backing: Map<string, LiveTrack & { readonly startedAt: number }>) {
+    STREAM_TRACK_REFS.set(this, backing);
+    Object.freeze(this);
+  }
+  get size(): number { return backingOf(this).size; }
+  get(track: string): (LiveTrack & { readonly startedAt: number }) | undefined {
+    const live = backingOf(this).get(track);
+    return live ? { ...live } : undefined;
+  }
+  has(track: string): boolean { return backingOf(this).has(track); }
+  keys(): MapIterator<string> { return backingOf(this).keys(); }
+  *values(): MapIterator<LiveTrack & { readonly startedAt: number }> {
+    for (const live of backingOf(this).values()) yield { ...live };
+  }
+  *entries(): MapIterator<[string, LiveTrack & { readonly startedAt: number }]> {
+    for (const [name, live] of backingOf(this)) yield [name, { ...live }];
+  }
+  [Symbol.iterator](): MapIterator<[string, LiveTrack & { readonly startedAt: number }]> { return this.entries(); }
+  forEach(
+    callback: (value: LiveTrack & { readonly startedAt: number }, key: string, map: ReadonlyMap<string, LiveTrack & { readonly startedAt: number }>) => void,
+    thisArg?: unknown,
+  ): void {
+    for (const [name, live] of backingOf(this)) callback.call(thisArg, { ...live }, name, this);
+  }
+}
+Object.freeze(StreamTrackRefs.prototype);
+
 /** Serve a stream on its channel. Returns when the view's end of the channel has gone. `about` is what whoever
  *  opened the stream knows of it and the harness is to hold: its address, whether it is kept, how it is ended. */
 export function* serveStream(
   { channel, inbox }: StreamChannel,
-  { speaking, listeners, join }: StreamServing,
+  { speaking, listeners, join, perception: perceptionOptions }: StreamServing,
   about: Pick<LiveStream, 'address' | 'retained' | 'close'>,
   trace: StreamTrace,
   recording: StreamRecording,
@@ -265,6 +312,12 @@ export function* serveStream(
   /** The stream's record, for the harness that holds it. With nobody reading, nothing is kept. */
   const record = createChannel<LiveFact, void>();
 
+  let perception: LivePerception | undefined;
+  const publish = function* (fact: LiveFact): Operation<void> {
+    try { perception?.observeFact(fact); }
+    finally { yield* record.send(fact); }
+  };
+
   /** A track is on the stream from when it is announced. */
   const announced = (track: LiveTrack): void => {
     tracks.set(track.track, { ...track, startedAt: Date.now() });
@@ -275,7 +328,7 @@ export function* serveStream(
    *  what a listener finds, what is spoken, and each of the app's tracks as it joins and a view's as it ends. */
   function* report(fact: Said): Operation<void> {
     say(fact);
-    yield* record.send(fact);
+    yield* publish(fact);
   }
 
   /** The names the harness speaks as: its own voice's, from the start where it has one, and each name it has asked
@@ -356,7 +409,7 @@ export function* serveStream(
         viewTracks.set(track, { kind: 'video', ended: false });
         announced(joined);
         // On the record and not said back: the view sent it.
-        yield* record.send(joined);
+        yield* publish(joined);
         return;
       }
       const hearing = listeners.filter((listener) => listener.sampleRate === sampleRate);
@@ -371,11 +424,11 @@ export function* serveStream(
       announced(joined);
       viewTracks.set(track, { kind: 'audio', samples: 0, sound, listening, ended: false });
       // On the record and not said back: the view sent it.
-      yield* record.send(joined);
+      yield* publish(joined);
     },
     *played(played) {
       // Of the app's own tracks only: how far a view has played its own sound is nobody's business here.
-      if (appSpokeOn(played.track)) yield* record.send(played);
+      if (appSpokeOn(played.track)) yield* publish(played);
     },
     *end({ track }) {
       const own = viewTracks.get(track);
@@ -400,15 +453,19 @@ export function* serveStream(
       const refused = (reason: string): void => {
         trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'refused', reason });
       };
-      const res = yield* admitted([...roots, detail]);
+      const lastRoot = roots.at(-1);
+      const sharedDetail = lastRoot !== undefined && detail.digest === lastRoot.digest;
+      const res = yield* admitted(sharedDetail ? [...roots] : [...roots, detail]);
       if ('refused' in res) { refused(res.refused); return; }
       const store = yield* Attachments.expect();
-      const group = res.roots.slice(0, -1);
-      const detailRoot = res.roots.at(-1)!;
+      const group = sharedDetail ? res.roots : res.roots.slice(0, -1);
+      const detailRoot = sharedDetail ? group.at(-1)! : res.roots.at(-1)!;
       const detailRefusal = frameRootRefusal(store, detailRoot);
       if (detailRefusal) { refused(detailRefusal); return; }
       const checked = checkVideoFrames(store, group.map((root, i) => ({ root, tMs: times[i]! })));
       if ('refused' in checked) { refused(checked.refused); return; }
+      const startedAt = tracks.get(track)?.startedAt ?? 0;
+      if (!times.every((t) => isMs(startedAt + t))) { refused('frame times overflow the stream clock'); return; }
       const frames: LiveFrames = {
         type: 'frames', track,
         roots: group,
@@ -417,7 +474,7 @@ export function* serveStream(
         ...(changedPixels !== undefined ? { changedPixels } : {}),
       };
       trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'recorded' });
-      yield* record.send(frames);
+      yield* publish(frames);
     },
     *write({ track, text, attachments = [] }) {
       const own = viewTracks.get(track);
@@ -455,14 +512,28 @@ export function* serveStream(
       const command = isLiveStreamCommand(message);
       const view = !command && isLiveViewReport(message);
       trace.write({ type: 'stream:received', message: liveMessageForTrace(message), valid: command || view });
-      if (view) yield* record.send(message);
+      if (view) yield* publish(message);
       else if (command) yield* (commands[message.type] as (command: LiveStreamCommand) => Operation<void>)(message);
       yield* each.next();
     }
   }
-  const stream: Omit<LiveStream, 'facts'> = {
+  /** The harness's held subscription from the record. */
+  const facts = join ? (yield* record) : undefined;
+  const streamTrackRefs = new StreamTrackRefs(tracks);
+  const stream: LiveStream = {
     ...about,
-    tracks,
+    facts: facts!,
+    tracks: streamTrackRefs,
+    videoTracks() {
+      const active: Array<LiveTrack & { readonly startedAt: number }> = [];
+      for (const [track, view] of viewTracks) {
+        if (view.kind === 'video' && !view.ended) {
+          const live = tracks.get(track);
+          if (live) active.push({ ...live });
+        }
+      }
+      return active;
+    },
     *speak(text, { participant = AGENT, voice, pauseAfterMs } = {}) {
       const refused = unspeakable(participant);
       if (refused !== undefined) throw new Error(refused);
@@ -488,14 +559,15 @@ export function* serveStream(
     },
   };
 
-  // Subscribe to the record before anything runs so `join` misses nothing, and place `join` last in
-  // the race so LIFO teardown halts `join` (its speaks and hushes) before `voices` releases speech.
-  // Run `join` inside its own `scoped` block before `suspend()` so a finite `join` cleans up its
-  // `ensure` handlers and spawned children on return while keeping the stream open.
-  const facts = join ? (yield* record) : undefined;
+  if (perceptionOptions) perception = LivePerception.create(stream, perceptionOptions);
+  // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
+  // speech. Run join inside its own scoped block so a finite join cleans up while the stream stays open.
   yield* race([
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
-    ...(join && facts ? [(function* () { yield* scoped(() => join({ ...stream, facts })); yield* suspend(); })()] : []),
+    ...(join && facts ? [(function* () {
+      yield* scoped(() => join(stream, perception ? { perception: perceptionView(perception) } : {}));
+      yield* suspend();
+    })()] : []),
   ]);
 }

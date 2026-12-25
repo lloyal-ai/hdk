@@ -1,7 +1,8 @@
 import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { AudioLimits, Branch, MultimodalInput } from '@lloyal-labs/sdk';
+import type { AudioLimits, Branch } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
+import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -65,6 +66,7 @@ export interface SpawnSpec {
   enableThinking?: boolean;
 }
 
+
 /**
  * Orchestrator-facing API surface exposed by {@link useAgentPool}.
  *
@@ -97,16 +99,18 @@ export interface PoolContext {
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
 
   /**
-   * Append a closed multimodal user turn to the spine, on the pool's one spine-mutation lane. It is priced
-   * against headroom, takes one sequence, and is deferred while spine topology is held (a keepable agent branch,
-   * a spawn naming the spine, or an active heal). `audioLimits` is required when the inputs include audio.
-   * Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill leaves the spine untouched.
+   * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
+   * media inputs; keyed entries whose media is already live are skipped and the turn becomes note-only when no
+   * fresh entry remains. The pool prices the resolved turn (token vs media), stages only fresh attachments,
+   * takes a sequence only for media, and defers while spine topology is held. `audioLimits` is required when
+   * inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill
+   * leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,
-    inputs: readonly MultimodalInput[],
+    entries: readonly ClosedTurnEntry[],
     opts?: { audioLimits?: AudioLimits },
-  ): Operation<number>;
+  ): Operation<ClosedTurnOutcome>;
 
   /**
    * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Deferred while spine
@@ -114,6 +118,14 @@ export interface PoolContext {
    * error when the native contract refuses the span. Nothing is removed on refusal.
    */
   evictMedia(p0: number, p1: number): Operation<number>;
+
+  /**
+   * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
+   * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
+   * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,
+   * and pool-closed errors propagate.
+   */
+  evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so
@@ -172,6 +184,8 @@ export interface PoolContext {
  * @category Agents
  */
 export type Orchestrator = (ctx: PoolContext) => Operation<void>;
+
+export type { MediaEvictionOutcome };
 
 // ── Factories ──────────────────────────────────────────────────
 

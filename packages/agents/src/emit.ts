@@ -6,6 +6,7 @@ import type { AgentEvent } from './types';
 import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
 import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
+import type { ClosedTurnMedia } from './media-spans';
 import type { AgentTurnRecord } from './replay';
 import type { Outcome } from './Tool';
 import { type ContextPressure, finiteOrNull, pressureRecord } from './pressure';
@@ -97,11 +98,13 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
-  | { kind: 'closedTurn'; cells: number; positionAfter: number }
+  | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[] }
+  | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'closedTurnRefused'; cells: number }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
   | { kind: 'spineEvictRefused'; p0: number; p1: number; reason: string }
+  | { kind: 'spineEvictRefused'; reason: string }
   /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
   | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
   | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
@@ -295,7 +298,9 @@ export function project(t: Transition): Emission[] {
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
     case 'closedTurn':
-      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter } }];
+      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter, ...(t.media ? { media: t.media } : {}) } }];
+    case 'closedNote':
+      return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurnRefused':
       return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells } }];
     case 'closedTurnFailed':
@@ -303,7 +308,7 @@ export function project(t: Transition): Emission[] {
     case 'spineEvicted':
       return [{ trace: { type: 'spine:evict', p0: t.p0, p1: t.p1, cells: t.cells, positionAfter: t.positionAfter } }];
     case 'spineEvictRefused':
-      return [{ trace: { type: 'spine:evictRefused', p0: t.p0, p1: t.p1, reason: t.reason } }];
+      return [{ trace: { type: 'spine:evictRefused', ...('p0' in t ? { p0: t.p0, p1: t.p1 } : {}), reason: t.reason } }];
     case 'fastForwarded':
       return [{ trace: {
         type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,

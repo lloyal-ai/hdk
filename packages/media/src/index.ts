@@ -16,7 +16,7 @@
  * video or a rasterized page is the same manifest graph as an image.
  */
 export {
-  asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, DERIVE_PREFIX, DIGEST_PATTERN,
+  asAttachment, ATTACHMENT_ARTIFACT_TYPE, commitManifest, copyDescriptor, DERIVE_PREFIX, DIGEST_PATTERN,
   EMPTY_DESCRIPTOR, MANIFEST_TYPE, representationsOf, ROLE_ANNOTATION, sourceOf, uniqueAttachments,
 } from './attachment';
 export type { Attachment, AttachmentManifest, Descriptor } from './attachment';
@@ -28,7 +28,7 @@ export type { AttachmentStore } from './store';
 export { assetFrom, assetNeeds, readAsset } from './asset';
 export type { Asset, AssetManifest } from './asset';
 
-export { materialize, NoContentIngress } from './ingress';
+export { materialize, materializeImages, NoContentIngress } from './ingress';
 export type { ContentIngress, MaterializeOpts, PreparedContent, ProjectorInput } from './ingress';
 
 export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO_CONTAINER_TYPES } from './media-type';
@@ -36,13 +36,13 @@ export { imageSize, PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE, VIDEO
 // A video: frames composed by the host into one attachment, its transcript
 // beside them, its timeline in the config slot.
 export {
-  checkVideoFrames, composeVideo, durationRefusal, frameRootRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoWindow,
+  checkVideoFrames, composeVideo, durationRefusal, frameGroupRefusal, frameRootRefusal, isVideoContainer, markInterval, resolveSoundtrack, resolveVideo, soundtrackRefusal, videoInput, videoWindow,
 } from './video';
-export type { VideoFramesCheck, VideoInput } from './video';
+export type { VideoFramesCheck, VideoInput, VideoInputOptions } from './video';
 // What a stored video is: its config type, its timeline and transcript, and the guards that read them back.
-export { asTranscript, asVideoMeta, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
+export { asTranscript, asVideoMeta, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE, VIDEO_CONFIG_TYPE } from './video-format';
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';
-export { countChangedPixels, gateFrame, lumaFromRgba } from './video-gate';
+export { countChangedPixels, GATE_REFERENCE_EDGE_PX, gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
 export type { VideoGateProfile } from './video-gate';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
