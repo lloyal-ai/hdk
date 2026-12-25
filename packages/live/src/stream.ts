@@ -251,6 +251,44 @@ export function heardFrom(channel: EngineChannel): StreamChannel {
   return { channel, inbox };
 }
 
+const STREAM_TRACK_REFS = new WeakMap<StreamTrackRefs, Map<string, LiveTrack & { readonly startedAt: number }>>();
+
+/**
+ * Stable read-only view of a stream's live tracks; every record read is copied.
+ * Same shape as channel-verify's ImmutableTrustRoots, but there is no logical
+ * relation between the two, so this stays a local live utility.
+ */
+class StreamTrackRefs implements ReadonlyMap<string, LiveTrack & { readonly startedAt: number }> {
+  constructor(backing: Map<string, LiveTrack & { readonly startedAt: number }>) {
+    STREAM_TRACK_REFS.set(this, backing);
+    Object.freeze(this);
+  }
+  private get backing(): Map<string, LiveTrack & { readonly startedAt: number }> {
+    return STREAM_TRACK_REFS.get(this)!;
+  }
+  get size(): number { return this.backing.size; }
+  get(track: string): (LiveTrack & { readonly startedAt: number }) | undefined {
+    const live = this.backing.get(track);
+    return live ? { ...live } : undefined;
+  }
+  has(track: string): boolean { return this.backing.has(track); }
+  keys(): MapIterator<string> { return this.backing.keys(); }
+  *values(): MapIterator<LiveTrack & { readonly startedAt: number }> {
+    for (const live of this.backing.values()) yield { ...live };
+  }
+  *entries(): MapIterator<[string, LiveTrack & { readonly startedAt: number }]> {
+    for (const [name, live] of this.backing) yield [name, { ...live }];
+  }
+  [Symbol.iterator](): MapIterator<[string, LiveTrack & { readonly startedAt: number }]> { return this.entries(); }
+  forEach(
+    callback: (value: LiveTrack & { readonly startedAt: number }, key: string, map: ReadonlyMap<string, LiveTrack & { readonly startedAt: number }>) => void,
+    thisArg?: unknown,
+  ): void {
+    for (const [name, live] of this.backing) callback.call(thisArg, { ...live }, name, this);
+  }
+}
+Object.freeze(StreamTrackRefs.prototype);
+
 /** Serve a stream on its channel. Returns when the view's end of the channel has gone. `about` is what whoever
  *  opened the stream knows of it and the harness is to hold: its address, whether it is kept, how it is ended. */
 export function* serveStream(
@@ -483,14 +521,11 @@ export function* serveStream(
   }
   /** The harness's held subscription from the record. */
   const facts = join ? (yield* record) : undefined;
+  const streamTrackRefs = new StreamTrackRefs(tracks);
   const stream: LiveStream = {
     ...about,
     facts: facts!,
-    get tracks() {
-      const snapshot = new Map<string, LiveTrack & { readonly startedAt: number }>();
-      for (const [name, track] of tracks) snapshot.set(name, { ...track });
-      return snapshot;
-    },
+    tracks: streamTrackRefs,
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];
       for (const [track, view] of viewTracks) {
