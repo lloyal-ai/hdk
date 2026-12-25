@@ -61,9 +61,9 @@ export interface MediaEvictionSpan {
 }
 
 
-/** Whether a media ledger record still has live cells inside a clipped range. */
-function recordLive(record: BranchLedgerRecord, evicted: readonly BranchLedgerRecord[], lo: number, hi: number, floor: number): boolean {
-  return ledgerLiveCells([record, ...evicted], lo, hi, floor) > 0;
+/** Whether a media ledger record still has live cells inside a range already clear of evictions. */
+function recordLive(record: BranchLedgerRecord, lo: number, hi: number, floor: number): boolean {
+  return ledgerLiveCells([record], lo, hi, floor) > 0;
 }
 /**
  * Whether every chosen media span still has live media cells on the branch.
@@ -144,7 +144,6 @@ export function evictableMediaSpans(
   // protected tail still consumes its retention slot. Emitted spans are clipped to the native limit and
   // rechecked for live cells; a position interval with runs contributes cells only at its charged run
   // positions, so a residual range with no such run must neither consume a retention slot nor be emitted.
-  const evictedRecords = ledger.filter((r) => r.kind === 'evicted');
   const countTail = bounds.tail + 1;
   const liveRecords = ledger
     .filter((r) => r.kind === 'media' && r.p1 > r.p0)
@@ -152,11 +151,11 @@ export function evictableMediaSpans(
       const counted = subtract(r.p0, r.p1)
         .map(([lo, hi]) => [Math.max(lo, bounds.ownedFrom), Math.min(hi, countTail)] as [number, number])
         .filter(([lo, hi]) => hi > lo)
-        .filter(([lo, hi]) => recordLive(r, evictedRecords, lo, hi, bounds.ownedFrom));
+        .filter(([lo, hi]) => recordLive(r, lo, hi, bounds.ownedFrom));
       const evictable = counted
         .map(([lo, hi]) => [lo, Math.min(hi, bounds.tail)] as [number, number])
         .filter(([lo, hi]) => hi > lo)
-        .filter(([lo, hi]) => recordLive(r, evictedRecords, lo, hi, bounds.ownedFrom));
+        .filter(([lo, hi]) => recordLive(r, lo, hi, bounds.ownedFrom));
       return { counted, evictable };
     })
     .filter((record) => record.counted.length > 0);
