@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, snapshotMultimodalInput } from '@lloyal-labs/sdk';
 import type { AudioLimits } from '@lloyal-labs/sdk';
 import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
@@ -361,10 +361,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
             kind: 'closedTurn', content,
             entries: entries.map((entry) => ({
               ...entry,
+              input: snapshotMultimodalInput(entry.input),
               ...(entry.attachments ? { attachments: [...entry.attachments] } : {}),
             })),
             resolve, reject, discarded: false,
-            ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
+            ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
           };
           pending.spine.push(req);
           wake.add();

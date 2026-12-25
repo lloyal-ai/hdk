@@ -8,7 +8,7 @@ export { Rerank, RerankCalibrationError, RerankInternalError, RETRIEVAL_INSTRUCT
 export type { RerankOpts, RerankTruncation, RerankInstruction } from './Rerank';
 export { buildUserDelta, buildUserDeltaMultimodal, buildAssistantDelta, buildToolResultDelta,
          buildToolResultDeltaMultimodal, buildTurnDelta, mediaContent, deltaCells,
-         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta } from './deltas';
+         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta, snapshotMultimodalInput } from './deltas';
 export type { DeltaOpts, UserDeltaOpts, MultimodalDeltaOpts, UserMultimodalDeltaOpts, MultimodalDelta } from './deltas';
 
 // ── Enums + constants ────────────────────────────────────────

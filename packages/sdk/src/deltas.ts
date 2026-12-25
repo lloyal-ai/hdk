@@ -77,7 +77,7 @@ export interface MultimodalDelta {
 }
 
 /** Own both bytes and descriptors so caller mutations cannot change admitted content. */
-const snapshotInput = (input: MultimodalInput): MultimodalInput => {
+export function snapshotMultimodalInput(input: MultimodalInput): MultimodalInput {
   if (input instanceof Uint8Array) return snapshotBytes(input);
   if (input.kind !== 'video') return { kind: input.kind, bytes: snapshotBytes(input.bytes) };
   return {
@@ -87,7 +87,7 @@ const snapshotInput = (input: MultimodalInput): MultimodalInput => {
     ...(input.timestampIntervalMs !== undefined ? { timestampIntervalMs: input.timestampIntervalMs } : {}),
     ...(input.notes ? { notes: input.notes.map(({ atMs, text }) => ({ atMs, text })) } : {}),
   };
-};
+}
 
 function snapshotBytes(bytes: Uint8Array): Uint8Array {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Media bytes must be a Uint8Array or Buffer');
@@ -105,7 +105,7 @@ function multimodalDelta(sep: number[], prompt: string, inputs: readonly Multimo
     if (bytes > audioLimits.maxBytes) throw new RangeError('Audio exceeds the aggregate byte limit');
   }
   return {
-    sep, prompt, bitmaps: inputs.map(snapshotInput),
+    sep, prompt, bitmaps: inputs.map(snapshotMultimodalInput),
     ...(audioLimits ? { audioLimits: { ...audioLimits } } : {}),
   };
 }
