@@ -139,6 +139,10 @@ describe('the pixel-difference gate', () => {
     expect(gateFrame(before, domain, SCREEN_GATE).passed).toBe(true);
   });
 
+  it('preserves an explicit zero threshold when scaling', () => {
+    expect(gateProfileAtEdge({ lumaStep: 16, minPixels: 0 }, 1280).minPixels).toBe(0);
+  });
+
   it('scales the screen gate threshold to the actual 1280 px capture edge', () => {
     const scaled = gateProfileAtEdge(SCREEN_GATE, 1280);
     expect(scaled.minPixels).toBe(160);
