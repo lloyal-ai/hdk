@@ -1,5 +1,4 @@
-import { mediaSpansLive } from '@lloyal-labs/sdk';
-import type { BranchLedgerRecord, MediaEvictionSpan } from '@lloyal-labs/sdk';
+import type { MediaEvictionSpan, MediaLiveness } from '@lloyal-labs/sdk';
 import type { ClosedTurnMedia } from './media-spans';
 
 /** Pool-owned media placements: each caller key records the spans its own input landed. */
@@ -9,10 +8,10 @@ export class MediaPlacements {
   revision = 0;
 
   /** Whether every span recorded for `key` still has live media; stale entries are pruned. */
-  hasLive(key: string, ledger: readonly BranchLedgerRecord[], floor: number): boolean {
+  hasLive(key: string, liveness: MediaLiveness): boolean {
     const recorded = this.placements.get(key);
     if (!recorded) return false;
-    const live = mediaSpansLive(ledger, recorded, floor);
+    const live = liveness.live(recorded);
     if (!live) {
       this.placements.delete(key);
       this.revision += 1;
@@ -34,10 +33,10 @@ export class MediaPlacements {
     if (changed) this.revision += 1;
   }
 
-  prune(ledger: readonly BranchLedgerRecord[], floor: number): void {
+  prune(liveness: MediaLiveness): void {
     let changed = false;
     for (const [key, spans] of this.placements) {
-      if (!mediaSpansLive(ledger, spans, floor)) {
+      if (!liveness.live(spans)) {
         this.placements.delete(key);
         changed = true;
       }

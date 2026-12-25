@@ -89,6 +89,41 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
+  it.each(['missing', 'empty', 'partial'] as const)('rejects a %s native landed-media result before moving the spine', async defect => {
+    let message = '';
+    let before = 0;
+    let after = 0;
+    const entries = defect === 'partial' ? [{ input: image }, { input: image }] : [{ input: image }];
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      before = ctx.spine.position;
+      try { yield* ctx.appendClosedTurnToSpine('bad spans', entries); }
+      catch (err) { message = err instanceof Error ? err.message : String(err); }
+      after = ctx.spine.position;
+    };
+    const run = await runPool({
+      scripts: [], policy, orchestrate, taskCount: 0,
+      instrument: (ctx) => {
+        const original = ctx._storePrefillMultimodal.bind(ctx);
+        ctx._storePrefillMultimodal = async (...args) => {
+          const results = await original(...args);
+          return results.map((result) => {
+            if (defect === 'missing') {
+              const copy: Record<string, unknown> = { ...result };
+              delete copy.media;
+              return copy as never;
+            }
+            if (defect === 'empty') return { ...result, media: [] };
+            return { ...result, media: result.media.filter((span) => span.input === 0) };
+          });
+        };
+      },
+    });
+    expect(message).toMatch(/landed media spans/);
+    expect(after).toBe(before);
+    expect(run.traceEvents.some((e) => e.type === 'spine:closedTurnFailed')).toBe(true);
+    expect(run.traceEvents.some((e) => e.type === 'spine:closedTurn')).toBe(false);
+  });
+
   it('evicts an exact media span and reports cells freed, leaving the spine intact', async () => {
     let freed = 0;
     let positionBefore = 0;
@@ -142,6 +177,24 @@ describe('spine closed multimodal intake and media eviction', () => {
       { traceId: 2, parentTraceId: null, ts: 1, type: 'spine:closedTurn', cells: 16, positionAfter: 4 },
     ] as never;
     expect(() => extractSpineCheckpoint(events)).toThrow(/media intake or eviction/);
+  });
+
+  it('refuses aggregate oversized queued audio before snapshotting or prefilling', async () => {
+    let message = '';
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      try {
+        yield* ctx.appendClosedTurnToSpine('oversized audio', [
+          { input: { kind: 'audio', bytes: new Uint8Array(3) } },
+          { input: { kind: 'audio', bytes: new Uint8Array(3) } },
+        ], {
+          audioLimits: { maxBytes: 5, maxSamples: 16_000 },
+        });
+      } catch (err) { message = err instanceof Error ? err.message : String(err); }
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(message).toMatch(/aggregate byte limit/);
+    expect(run.ctx.multimodalPrefills).toHaveLength(0);
+    expect(run.traceEvents.some((e) => e.type === 'spine:closedTurn')).toBe(false);
   });
 
   it('forwards bounded audio limits so audio inputs reach closed-turn admission', async () => {
@@ -206,13 +259,33 @@ describe('spine closed multimodal intake and media eviction', () => {
 
   it('respects native maxPosition tail clipping for old-media eviction', async () => {
     let cleanup: { evicted: readonly { p0: number; p1: number; cells: number }[]; refused: readonly { p0: number; p1: number; reason: string }[] } | undefined;
+    let lastOccupied = -1;
+    let maxPositionAfter = -1;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      yield* ctx.appendClosedTurnToSpine('tail at the end', [{ input: image }]);
+      yield* ctx.appendClosedTurnToSpine('tail at the end', [{ input: image }, { input: image }]);
+      lastOccupied = ctx.spine.maxPosition;
       cleanup = yield* ctx.evictOldMedia(0);
+      maxPositionAfter = ctx.spine.maxPosition;
     };
-    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    const run = await runPool({
+      scripts: [], policy, orchestrate, taskCount: 0,
+      instrument: (ctx) => {
+        const original = ctx.formatChatSync.bind(ctx);
+        ctx.formatChatSync = ((msgs: string, opts?: Parameters<typeof ctx.formatChatSync>[1]) => {
+          const formatted = original(msgs, opts);
+          const marker = '<__media__>';
+          const at = formatted.prompt.lastIndexOf(marker);
+          return at < 0 ? formatted : { ...formatted, prompt: formatted.prompt.slice(0, at + marker.length) };
+        }) as typeof ctx.formatChatSync;
+      },
+    });
     expect(cleanup).toBeDefined();
-    expect(cleanup!.refused.every((r) => !/tail/.test(r.reason))).toBe(true);
+    expect(cleanup!.evicted.length).toBeGreaterThan(0);
+    expect(cleanup!.evicted.every((e) => e.cells > 0)).toBe(true);
+    expect(cleanup!.refused).toEqual([]);
+    expect(lastOccupied).toBeGreaterThan(0);
+    expect(maxPositionAfter).toBe(lastOccupied);
+    expect(cleanup!.evicted.every((e) => e.p1 <= lastOccupied)).toBe(true);
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 

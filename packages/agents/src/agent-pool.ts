@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, snapshotMultimodalInput } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
 import type { AudioLimits } from '@lloyal-labs/sdk';
 import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
@@ -356,6 +356,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
       *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
+        assertAudioAdmission(entries.map((entry) => entry.input), opts?.audioLimits);
         return yield* action<ClosedTurnOutcome>((resolve, reject) => {
           const req: ClosedTurnRequest = {
             kind: 'closedTurn', content,
@@ -490,8 +491,9 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         /** Resolve a closed turn against current spine liveness; deferred requests re-resolve when fresh entries change. */
         const resolveClosedTurn = function* (req: ClosedTurnRequest): Operation<void> {
           const fresh: Array<{ index: number; entry: ClosedTurnEntry }> = [];
+          const liveness = mediaLiveness(spine.ledger, spine.floor);
           req.entries.forEach((entry, index) => {
-            if (entry.mediaKey === undefined || !mediaPlacements.hasLive(entry.mediaKey, spine.ledger, spine.floor)) {
+            if (entry.mediaKey === undefined || !mediaPlacements.hasLive(entry.mediaKey, liveness)) {
               fresh.push({ index, entry });
             }
           });

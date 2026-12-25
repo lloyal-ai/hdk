@@ -44,8 +44,10 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
     if (groupRefusal) throw new Error(`live visual: ${observation.id} ${groupRefusal}`);
     const checked = checkVideoFrames(store, observation.roots.map((root, i) => ({ root, tMs: observation.timesMs[i]! })));
     if ('refused' in checked) throw new Error(`live visual: ${observation.id} ${checked.refused}`);
-    const frameInputs = materializeImages(store, observation.roots);
-    materializeImages(store, [observation.detail]);
+    const frameInputs = checked.bytes;
+    if (!observation.roots.some((root) => root.digest === observation.detail.digest)) {
+      materializeImages(store, [observation.detail]);
+    }
     const input = frameInputs.length === 1
       ? frameInputs[0]!
       : videoInput(frameInputs, observation.timesMs, { originMs: observation.timeMs });

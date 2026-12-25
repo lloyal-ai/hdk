@@ -19,15 +19,14 @@ function mergedEvictedRanges(ledger: readonly BranchLedgerRecord[]): Array<[numb
  * accounting the native BranchStore::release/evict paths use, kept once for
  * callers that need to check or report a branch's cost from its ledger alone.
  */
-export function ledgerLiveCells(
-  ledger: readonly BranchLedgerRecord[],
+function liveCellsIn(
+  media: readonly BranchLedgerRecord[],
+  merged: readonly [number, number][],
   p0: number,
   p1: number,
-  floor = 0,
+  floor: number,
 ): number {
   if (p1 <= p0) return 0;
-  const media = ledger.filter((r) => r.kind === 'media');
-  const merged = mergedEvictedRanges(ledger);
   const costWithoutEvictions = (a: number, z: number): number => {
     const lo = Math.max(a, floor);
     const hi = z;
@@ -54,6 +53,15 @@ export function ledgerLiveCells(
   return total;
 }
 
+export function ledgerLiveCells(
+  ledger: readonly BranchLedgerRecord[],
+  p0: number,
+  p1: number,
+  floor = 0,
+): number {
+  return liveCellsIn(ledger.filter((r) => r.kind === 'media'), mergedEvictedRanges(ledger), p0, p1, floor);
+}
+
 /** One live media span still present on a branch and eligible for eviction. */
 export interface MediaEvictionSpan {
   p0: number;
@@ -65,24 +73,41 @@ export interface MediaEvictionSpan {
 function recordLive(record: BranchLedgerRecord, lo: number, hi: number, floor: number): boolean {
   return ledgerLiveCells([record], lo, hi, floor) > 0;
 }
+/** A liveness query bound to one ledger snapshot, reusable across many span sets. */
+export interface MediaLiveness {
+  live(spans: readonly MediaEvictionSpan[]): boolean;
+}
+
+/**
+ * Bind the media-ledger liveness rule to one ledger snapshot so callers checking
+ * many placement keys merge and sort the eviction history once.
+ */
+export function mediaLiveness(ledger: readonly BranchLedgerRecord[], floor = 0): MediaLiveness {
+  const media = ledger.filter((r) => r.kind === 'media');
+  const merged = mergedEvictedRanges(ledger);
+  return {
+    live(spans) {
+      if (spans.length === 0) return false;
+      return spans.every((span) => {
+        if (span.p1 <= span.p0) return false;
+        return media.some((record) => {
+          const lo = Math.max(span.p0, record.p0);
+          const hi = Math.min(span.p1, record.p1);
+          if (hi <= lo) return false;
+          const base = liveCellsIn([record], [], lo, hi, floor);
+          return base > 0 && liveCellsIn([record], merged, lo, hi, floor) === base;
+        });
+      });
+    },
+  };
+}
+
 /**
  * Whether every chosen media span still has live media cells on the branch.
  * Empty span lists are not live; text cells cannot make an evicted media span live.
  */
 export function mediaSpansLive(ledger: readonly BranchLedgerRecord[], spans: readonly MediaEvictionSpan[], floor = 0): boolean {
-  if (spans.length === 0) return false;
-  const media = ledger.filter((r) => r.kind === 'media');
-  const evicted = ledger.filter((r) => r.kind === 'evicted');
-  return spans.every((span) => {
-    if (span.p1 <= span.p0) return false;
-    return media.some((record) => {
-      const lo = Math.max(span.p0, record.p0);
-      const hi = Math.min(span.p1, record.p1);
-      if (hi <= lo) return false;
-      const base = ledgerLiveCells([record], lo, hi, floor);
-      return base > 0 && ledgerLiveCells([record, ...evicted], lo, hi, floor) === base;
-    });
-  });
+  return mediaLiveness(ledger, floor).live(spans);
 }
 
 /** Media ledger spans added at or after a ledger-record index. */

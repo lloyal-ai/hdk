@@ -1,9 +1,9 @@
 import { call, ensure, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
-import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
+import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits, MultimodalPrefillResult, MultimodalMediaSpan } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
-  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans,
+  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans, mediaLiveness,
 } from '@lloyal-labs/sdk';
 import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } from '@lloyal-labs/media';
 import { waitUntilSettled } from './combinators';
@@ -82,6 +82,27 @@ export const DEFAULT_MAX_CONCURRENT_TOOLS = 8;
 
 function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
+}
+
+/** Validate the native multimodal result before anything is committed to the spine. */
+function landedMediaSpans(result: MultimodalPrefillResult | undefined, inputCount: number): readonly MultimodalMediaSpan[] {
+  if (!result || !Array.isArray(result.media)) {
+    throw new Error('closedTurn: multimodal prefill did not report landed media spans; @lloyal-labs/lloyal.node >= 4.6.0 is required');
+  }
+  const covered = new Set<number>();
+  for (const span of result.media) {
+    if (!Number.isSafeInteger(span.input) || span.input < 0 || span.input >= inputCount ||
+        !Number.isSafeInteger(span.p0) || !Number.isSafeInteger(span.p1) || span.p0 < 0 || span.p1 <= span.p0) {
+      throw new Error('closedTurn: multimodal prefill returned an invalid landed media span');
+    }
+    covered.add(span.input);
+  }
+  for (let input = 0; input < inputCount; input += 1) {
+    if (!covered.has(input)) {
+      throw new Error('closedTurn: multimodal prefill did not report landed media spans for every input; @lloyal-labs/lloyal.node >= 4.6.0 is required');
+    }
+  }
+  return result.media;
 }
 
 // ── Pricing and forking an agent ────────────────────────────────
@@ -443,12 +464,13 @@ export class Executor {
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
           throw err;
         }
+        const landed = landedMediaSpans(result, plan.delta.bitmaps.length);
         const before = d.spine.position;
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
         if (plan.attachments.length > 0) d.available.admit(plan.attachments);
         const byKey = new Map<string, { p0: number; p1: number }[]>();
-        for (const span of result.media) {
+        for (const span of landed) {
           const key = plan.entryKeys[span.input];
           if (key === undefined) continue;
           const spans = byKey.get(key) ?? [];
@@ -474,7 +496,6 @@ export class Executor {
     const before = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     try {
       d.spine.evictSync(p0, p1);
-      d.mediaPlacements.prune(d.spine.ledger, d.spine.floor);
     } catch (err) {
       const reason = toError(err).message;
       d.emit.trace({ kind: 'spineEvictRefused', p0, p1, reason });
@@ -489,8 +510,10 @@ export class Executor {
   /** Exact media-span eviction; the native contract owns the refusal reason. */
   private *evictMutation(req: SpineEvictRequest): Operation<void> {
     const result = yield* this.evictSpan(req.p0, req.p1);
-    if (result.ok) req.resolve(result.cells);
-    else req.reject(new EvictionRefused(result.reason, result.reason));
+    if (result.ok) {
+      this.d.mediaPlacements.prune(mediaLiveness(this.d.spine.ledger, this.d.spine.floor));
+      req.resolve(result.cells);
+    } else req.reject(new EvictionRefused(result.reason, result.reason));
   }
 
   /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
@@ -507,6 +530,7 @@ export class Executor {
       if (result.ok) evicted.push({ ...span, cells: result.cells });
       else refused.push({ ...span, reason: result.reason });
     }
+    if (evicted.length > 0) d.mediaPlacements.prune(mediaLiveness(d.spine.ledger, d.spine.floor));
     req.resolve({ evicted, refused });
   }
 

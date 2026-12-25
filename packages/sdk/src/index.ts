@@ -1,6 +1,6 @@
 export { Branch, BranchSampleError } from './Branch';
-export { ledgerLiveCells, mediaSpansLive, mediaSpansFrom, evictableMediaSpans, assertEvictionKeep } from './ledger';
-export type { MediaEvictionSpan, MediaEvictionBounds } from './ledger';
+export { ledgerLiveCells, mediaLiveness, mediaSpansLive, mediaSpansFrom, evictableMediaSpans, assertEvictionKeep } from './ledger';
+export type { MediaEvictionSpan, MediaEvictionBounds, MediaLiveness } from './ledger';
 export type { ForkOpts } from './Branch';
 export { BranchStore } from './BranchStore';
 export { Session } from './Session';
@@ -8,7 +8,7 @@ export { Rerank, RerankCalibrationError, RerankInternalError, RETRIEVAL_INSTRUCT
 export type { RerankOpts, RerankTruncation, RerankInstruction } from './Rerank';
 export { buildUserDelta, buildUserDeltaMultimodal, buildAssistantDelta, buildToolResultDelta,
          buildToolResultDeltaMultimodal, buildTurnDelta, mediaContent, deltaCells,
-         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta, snapshotMultimodalInput } from './deltas';
+         MEDIA_MARKER, mediaKind, buildEmbedDelta, embedCells, embedDelta, snapshotMultimodalInput, assertAudioAdmission } from './deltas';
 export type { DeltaOpts, UserDeltaOpts, MultimodalDeltaOpts, UserMultimodalDeltaOpts, MultimodalDelta } from './deltas';
 
 // ── Enums + constants ────────────────────────────────────────

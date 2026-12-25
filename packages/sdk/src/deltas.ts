@@ -89,6 +89,25 @@ export function snapshotMultimodalInput(input: MultimodalInput): MultimodalInput
   };
 }
 
+/**
+ * The one batch audio admission rule: every audio input needs valid bytes and
+ * a positive aggregate byte budget, checked before any input is copied.
+ */
+export function assertAudioAdmission(inputs: readonly MultimodalInput[], audioLimits?: AudioLimits): void {
+  const recordings: Uint8Array[] = [];
+  for (const input of inputs) {
+    if (input instanceof Uint8Array || input.kind !== 'audio') continue;
+    if (!(input.bytes instanceof Uint8Array)) throw new TypeError('Media bytes must be a Uint8Array or Buffer');
+    recordings.push(input.bytes);
+  }
+  if (recordings.length === 0) return;
+  if (!audioLimits || !Number.isSafeInteger(audioLimits.maxBytes) || audioLimits.maxBytes <= 0) {
+    throw new RangeError('Audio requires a positive safe-integer byte limit');
+  }
+  const bytes = recordings.reduce((sum, recording) => sum + recording.byteLength, 0);
+  if (bytes > audioLimits.maxBytes) throw new RangeError('Audio exceeds the aggregate byte limit');
+}
+
 function snapshotBytes(bytes: Uint8Array): Uint8Array {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Media bytes must be a Uint8Array or Buffer');
   return new Uint8Array(bytes);
@@ -96,14 +115,7 @@ function snapshotBytes(bytes: Uint8Array): Uint8Array {
 
 function multimodalDelta(sep: number[], prompt: string, inputs: readonly MultimodalInput[], audioLimits?: AudioLimits): MultimodalDelta {
   // Bound the owned copy here; decoded-sample admission remains native.
-  const audioBytes = inputs.flatMap(input => !(input instanceof Uint8Array) && input.kind === 'audio' ? [input.bytes] : []);
-  if (audioBytes.length > 0) {
-    if (!audioLimits || !Number.isSafeInteger(audioLimits.maxBytes) || audioLimits.maxBytes <= 0) {
-      throw new RangeError('Audio requires a positive safe-integer byte limit');
-    }
-    const bytes = audioBytes.reduce((sum, recording) => sum + recording.byteLength, 0);
-    if (bytes > audioLimits.maxBytes) throw new RangeError('Audio exceeds the aggregate byte limit');
-  }
+  assertAudioAdmission(inputs, audioLimits);
   return {
     sep, prompt, bitmaps: inputs.map(snapshotMultimodalInput),
     ...(audioLimits ? { audioLimits: { ...audioLimits } } : {}),

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { run } from 'effection';
 import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
-import { attachmentId, asAttachment, composeVideo } from '@lloyal-labs/media';
+import { attachmentId, asAttachment, composeVideo, representationsOf } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import { liveVisualAttention, prepareSnapshot } from '../src/visual';
@@ -45,6 +45,21 @@ describe('prepareSnapshot', () => {
     expect((prepared.entries[0]!.input as { frames: Uint8Array[] }).frames).toEqual([png(1), png(2)]);
     expect(prepared.entries[0]!.attachments).toEqual([...roots, detail]);
     expect(prepared.entries[0]!.detailId).toBe(attachmentId(detail));
+  });
+
+  it('reads each frame blob once while checking and materializing the snapshot', () => {
+    const { store, roots, detail } = storeAndRoots();
+    const reads = new Map<string, number>();
+    const originalGet = store.get.bind(store);
+    store.get = (digest: string) => {
+      reads.set(digest, (reads.get(digest) ?? 0) + 1);
+      return originalGet(digest);
+    };
+    prepareSnapshot(store, snapshotOf(roots, detail));
+    for (const root of roots) {
+      const rep = representationsOf(store.getManifest(root.digest)!).find((d) => d.mediaType === 'image/png')!;
+      expect(reads.get(rep.digest)).toBe(1);
+    }
   });
 
   it('keeps a single frame as a plain image input', () => {

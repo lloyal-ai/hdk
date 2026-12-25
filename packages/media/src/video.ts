@@ -80,8 +80,10 @@ export function frameRootRefusal(store: AttachmentStore, root: Attachment): stri
   return 'refused' in checked ? checked.refused : undefined;
 }
 
-/** The frame roots and their shared size, or the refusal why they cannot be one video's frame group. */
-export type VideoFramesCheck = { frames: Descriptor[]; size: { width: number; height: number } } | { refused: string };
+/** The frame roots, their verified bytes and their shared size, or the refusal why they cannot be one video's frame group. */
+export type VideoFramesCheck =
+  | { frames: Descriptor[]; bytes: Uint8Array[]; size: { width: number; height: number } }
+  | { refused: string };
 
 /** Check a video's frames as one group: single image roots of one size, with times that increase. */
 export function checkVideoFrames(store: AttachmentStore, frames: readonly { root: Attachment; tMs: number }[]): VideoFramesCheck {
@@ -92,9 +94,12 @@ export function checkVideoFrames(store: AttachmentStore, frames: readonly { root
     if ('refused' in checked) return { refused: checked.refused };
     reps.push(checked.rep);
   }
+  const bytes: Uint8Array[] = [];
   const sizes = reps.map((rep) => {
-    const bytes = store.get(rep.digest);
-    return bytes ? imageSize(bytes) : null;
+    const read = store.get(rep.digest);
+    if (!read) return null;
+    bytes.push(read);
+    return imageSize(read);
   });
   const [first] = sizes;
   if (!first || sizes.some((size) => !size || size.width !== first.width || size.height !== first.height)) {
@@ -102,7 +107,7 @@ export function checkVideoFrames(store: AttachmentStore, frames: readonly { root
   }
   const times = timelineRefusal(frames.map((frame) => frame.tMs));
   if (times) return { refused: times };
-  return { frames: reps, size: first };
+  return { frames: reps, bytes, size: first };
 }
 
 /** The one representation an admitted recording carries, or a refusal naming the window. */

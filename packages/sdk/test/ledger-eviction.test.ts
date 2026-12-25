@@ -44,59 +44,92 @@ describe('evictableMediaSpans', () => {
     expect(() => evictableMediaSpans([media(0, 6)], 0, bounds)).toThrow(RangeError);
   });
 
-  it('selects only live, nonempty spans inside branch bounds over ordered ledgers with runs', () => {
-    const op = fc.oneof(
-      fc.record({
-        kind: fc.constant('media' as const),
-        len: fc.integer({ min: 1, max: 4 }),
-        runs: fc.array(fc.record({ offset: fc.integer({ min: 0, max: 3 }), cells: fc.integer({ min: 1, max: 16 }) }), { maxLength: 3 }),
-      }),
-      fc.record({
-        kind: fc.constant('evicted' as const),
-        len: fc.integer({ min: 1, max: 4 }),
-        runs: fc.constant([] as Array<{ offset: number; cells: number }>),
-      }),
-    );
-    const recordSet = fc.array(op, { maxLength: 30 }).map((ops) => {
-      let cursor = 0;
-      return ops.map((item) => {
-        const p0 = cursor;
-        const p1 = cursor + item.len;
-        cursor = p1;
-        const runs: BranchLedgerRecord['runs'] = item.kind === 'media'
-          ? item.runs.map((run) => ({ position: p0 + (run.offset % item.len), cells: run.cells }))
-          : [];
-        return item.kind === 'media' ? media(p0, p1, runs) : evicted(p0, p1);
-      });
+  it('selects live media over overlapping evictions and protects the newest keep records', () => {
+    const mediaSpec = fc.record({
+      len: fc.integer({ min: 1, max: 5 }),
+      gap: fc.integer({ min: 0, max: 2 }),
+      runs: fc.array(fc.record({
+        offset: fc.integer({ min: 0, max: 4 }),
+        cells: fc.integer({ min: 1, max: 16 }),
+      }), { maxLength: 3 }),
     });
+    const evictedSpec = fc.record({
+      p0: fc.integer({ min: 0, max: 50 }),
+      len: fc.integer({ min: 1, max: 8 }),
+    });
+    const ledgerArb = fc.tuple(
+      fc.array(mediaSpec, { maxLength: 12 }),
+      fc.array(evictedSpec, { maxLength: 12 }),
+    ).map(([mediaSpecs, evictedSpecs]) => {
+      let cursor = 0;
+      const mediaRecords = mediaSpecs.map((item) => {
+        const p0 = cursor;
+        const p1 = p0 + item.len;
+        cursor = p1 + item.gap;
+        const runs: BranchLedgerRecord['runs'] = item.runs.map((run) => ({
+          position: p0 + (run.offset % item.len),
+          cells: run.cells,
+        }));
+        return media(p0, p1, runs);
+      });
+      const evictedRecords = evictedSpecs.map((item) => evicted(item.p0, item.p0 + item.len));
+      return [...mediaRecords, ...evictedRecords];
+    });
+
     fc.assert(fc.property(
-      recordSet,
-      fc.integer({ min: 0, max: 40 }),
-      fc.integer({ min: 0, max: 40 }),
+      ledgerArb,
+      fc.integer({ min: 0, max: 60 }),
+      fc.integer({ min: 0, max: 80 }),
       fc.integer({ min: 0, max: 4 }),
       (ledger, ownedFrom, tail, keep) => {
         const spans = evictableMediaSpans(ledger, keep, { ownedFrom, tail });
+        const evictedRanges = ledger.filter((r) => r.kind === 'evicted').map((r) => [r.p0, r.p1] as const);
+        const isEvicted = (p: number): boolean => evictedRanges.some(([a, z]) => p >= a && p < z);
+        const hasLiveCell = (record: BranchLedgerRecord, p: number): boolean =>
+          record.runs.length === 0 || record.runs.some((run) => run.position === p && run.cells > 0);
+        const livePositions = (record: BranchLedgerRecord, upperExclusive: number): number[] => {
+          const positions: number[] = [];
+          for (let p = Math.max(record.p0, ownedFrom); p < Math.min(record.p1, upperExclusive); p += 1) {
+            if (!isEvicted(p) && hasLiveCell(record, p)) positions.push(p);
+          }
+          return positions;
+        };
+        const mediaRecords = ledger.filter((r) => r.kind === 'media');
+        const counted = mediaRecords.filter((record) => livePositions(record, tail + 1).length > 0);
+        const selected = counted.slice(0, Math.max(0, counted.length - keep));
+        const expected = new Set<number>();
+        for (const record of selected) {
+          for (const p of livePositions(record, tail)) expected.add(p);
+        }
+
+        const covered = new Set<number>();
         for (const span of spans) {
           expect(span.p1).toBeGreaterThan(span.p0);
           expect(span.p0).toBeGreaterThanOrEqual(ownedFrom);
           expect(span.p1).toBeLessThanOrEqual(tail);
-          // Every selected span has live media cells and is not already evicted.
           expect(mediaSpansLive(ledger, [span])).toBe(true);
+          for (let p = Math.max(span.p0, ownedFrom); p < Math.min(span.p1, tail); p += 1) {
+            if (isEvicted(p)) continue;
+            if (mediaRecords.some((record) => p >= record.p0 && p < record.p1 && hasLiveCell(record, p))) {
+              covered.add(p);
+            }
+          }
         }
-        for (let i = 0; i < spans.length; i++) {
-          for (let j = i + 1; j < spans.length; j++) {
+        expect([...covered].sort((a, b) => a - b)).toEqual([...expected].sort((a, b) => a - b));
+
+        for (let i = 0; i < spans.length; i += 1) {
+          for (let j = i + 1; j < spans.length; j += 1) {
             expect(spans[i]!.p1 <= spans[j]!.p0 || spans[j]!.p1 <= spans[i]!.p0).toBe(true);
           }
         }
-        // Applying the selection as evictions makes the next selection disjoint from it.
         const next = evictableMediaSpans(
           [...ledger, ...spans.map((s) => evicted(s.p0, s.p1))],
           keep,
           { ownedFrom, tail },
         );
         for (const span of next) {
-          for (const selected of spans) {
-            expect(span.p1 <= selected.p0 || selected.p1 <= span.p0).toBe(true);
+          for (const selectedSpan of spans) {
+            expect(span.p1 <= selectedSpan.p0 || selectedSpan.p1 <= span.p0).toBe(true);
           }
         }
       },
