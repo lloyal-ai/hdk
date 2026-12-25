@@ -2,6 +2,7 @@ import type { ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } fr
 // `ToolRetryError` is no longer named here: a completion carries how the call
 // ended; recognising a transient failure is the frame's (`hooks.ts`).
 import type { Attachment } from '@lloyal-labs/media';
+import type { MediaEvictionSpan } from '@lloyal-labs/sdk';
 import type { Branch } from '@lloyal-labs/sdk';
 import type { Agent, ToolHistoryEntry, FormatConfig } from './Agent';
 import type { ContextPressure } from './pressure';
@@ -159,7 +160,7 @@ export interface ClosedTurnEntry {
 /** How the pool resolved one closed turn before scheduling it. */
 export type ClosedTurnPlan =
   | { rail: 'token'; tokens: number[]; cells: number; alreadyLive: boolean }
-  | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; mediaKeys: readonly string[] };
+  | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
 export interface ClosedTurnRequest {
   kind: 'closedTurn';
@@ -187,12 +188,20 @@ export interface SpineEvictOldRequest {
 
 export type SpineMutation = SpineAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
 
+/** One admitted observation key and the ledger spans its own input landed. */
+export interface ClosedTurnMedia {
+  key: string;
+  spans: readonly MediaEvictionSpan[];
+}
+
 /** Outcome of one ordered closed-turn append. */
 export interface ClosedTurnOutcome {
   moved: number;
   alreadyLive: boolean;
   /** Media keys whose entries were actually admitted by this call. */
   admittedKeys: readonly string[];
+  /** Per-key ledger spans admitted by this call; empty for note-only turns. */
+  media: readonly ClosedTurnMedia[];
 }
 
 /** Outcome of one old-media cleanup lane request. */

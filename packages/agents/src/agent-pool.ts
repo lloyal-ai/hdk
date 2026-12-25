@@ -24,7 +24,7 @@ import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -356,7 +356,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
       *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
-        return yield* action<{ moved: number; alreadyLive: boolean; admittedKeys: readonly string[] }>((resolve, reject) => {
+        return yield* action<ClosedTurnOutcome>((resolve, reject) => {
           const req: ClosedTurnRequest = {
             kind: 'closedTurn', content,
             entries: entries.map((entry) => ({
@@ -508,7 +508,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
             req.plan = {
               rail: 'media', delta, cells,
               attachments: fresh.flatMap(({ entry }) => entry.attachments ?? []),
-              mediaKeys: fresh.flatMap(({ entry }) => entry.mediaKey !== undefined ? [entry.mediaKey] : []),
+              entryKeys: fresh.map(({ entry }) => entry.mediaKey),
             };
           }
           req.planRevision = mediaPlacements.revision;

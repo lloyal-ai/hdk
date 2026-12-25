@@ -53,7 +53,7 @@ export { reduce, waitUntilSettled, makePermits } from './combinators';
 export type { Permits } from './combinators';
 export { parallel, chain, fanout, dag } from './orchestrators';
 export type { SpawnSpec, ChainStep, DAGNode, Orchestrator, PoolContext, MediaEvictionOutcome } from './orchestrators';
-export type { ClosedTurnEntry, ClosedTurnOutcome } from './state';
+export type { ClosedTurnEntry, ClosedTurnMedia, ClosedTurnOutcome } from './state';
 export { extractSpineSeed, extractSpineCheckpoint, reconstructBranch, replayTurns, replayAgentTurns } from './replay';
 export type { AgentTurnRecord } from './replay';
 export type { BranchCheckpoint, SpineTurn } from './replay';

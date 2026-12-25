@@ -10,7 +10,7 @@
  */
 import type { Operation } from 'effection';
 import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
-import type { PoolContext } from '@lloyal-labs/lloyal-agents';
+import type { PoolContext, ClosedTurnMedia } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { LivePerceptionView } from './perception';
@@ -72,6 +72,8 @@ export type VisualAdmission =
       roots: readonly Attachment[];
       /** Detail ids whose media was staged by this call; empty when already live. Full window ids stay on snapshot.moments. */
       detailIds: readonly string[];
+      /** Per-observation ledger spans admitted by this call; empty when already live. */
+      media: readonly ClosedTurnMedia[];
     }
   | {
       kind: 'empty';
@@ -137,6 +139,7 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
         moved: admission.moved,
         roots: staged.flatMap((entry) => entry.attachments),
         detailIds: staged.map((entry) => entry.detailId),
+        media: admission.media,
       };
     };
 

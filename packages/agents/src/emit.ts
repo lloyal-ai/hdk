@@ -3,6 +3,7 @@ import type { ParseChatOutputResult } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { Agent } from './Agent';
 import type { AgentEvent } from './types';
+import type { ClosedTurnMedia } from './state';
 import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
 import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
@@ -97,7 +98,7 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
-  | { kind: 'closedTurn'; cells: number; positionAfter: number }
+  | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[] }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'closedTurnRefused'; cells: number }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
@@ -297,7 +298,7 @@ export function project(t: Transition): Emission[] {
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
     case 'closedTurn':
-      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter } }];
+      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter, ...(t.media ? { media: t.media } : {}) } }];
     case 'closedNote':
       return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurnRefused':

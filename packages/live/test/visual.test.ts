@@ -89,7 +89,7 @@ describe('liveVisualAttention', () => {
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]) {
         if (refuse) throw new ClosedTurnRefused(10);
         requests.push(entries);
-        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []) };
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []), media: [] };
       },
     } as unknown as PoolContext;
 
@@ -119,10 +119,10 @@ describe('liveVisualAttention', () => {
     const pool = {
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
         const fresh = entries.filter((entry) => !entry.mediaKey || !live.has(entry.mediaKey));
-        if (fresh.length === 0) return { moved: 2, alreadyLive: true, admittedKeys: [] };
+        if (fresh.length === 0) return { moved: 2, alreadyLive: true, admittedKeys: [], media: [] };
         appends++;
         for (const entry of fresh) if (entry.mediaKey) live.add(entry.mediaKey);
-        return { moved: 8, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []) };
+        return { moved: 8, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
       },
     } as unknown as PoolContext;
     await run(function* () {
@@ -154,10 +154,10 @@ describe('liveVisualAttention', () => {
     const pool = {
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
         const fresh = entries.filter((entry) => !entry.mediaKey || !live.has(entry.mediaKey));
-        if (fresh.length === 0) return { moved: 3, alreadyLive: true, admittedKeys: [] };
+        if (fresh.length === 0) return { moved: 3, alreadyLive: true, admittedKeys: [], media: [] };
         appends++;
         for (const entry of fresh) if (entry.mediaKey) live.add(entry.mediaKey);
-        return { moved: 9, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []) };
+        return { moved: 9, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
       },
     } as unknown as PoolContext;
     const first = snapshotOf(roots, detail);

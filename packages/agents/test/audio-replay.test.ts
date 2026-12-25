@@ -36,7 +36,7 @@ it.each(['resolve', 'reject'] as const)('audio replay forwards its admission bud
   const halting = task.halt();
   await new Promise(resolve => setTimeout(resolve, 10));
   const prunedBeforeSettlement = branch.disposed;
-  if (outcome === 'resolve') decode.resolve([{ tokensDecoded: 8, positionAdvance: 8 }]);
+  if (outcome === 'resolve') decode.resolve([{ tokensDecoded: 8, positionAdvance: 8, media: [] }]);
   else decode.reject(new Error('native decode failed'));
   await halting;
   expect(prunedBeforeSettlement).toBe(false);

@@ -3,7 +3,7 @@ import type { Operation, Task, Signal, Queue } from 'effection';
 import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
-  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans, mediaSpansFrom,
+  buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans,
 } from '@lloyal-labs/sdk';
 import type { Attachment, AttachmentStore, ContentIngress, PreparedContent } from '@lloyal-labs/media';
 import { waitUntilSettled } from './combinators';
@@ -415,7 +415,7 @@ export class Executor {
           m.req.resolve(m.tokens.length);
         } else {
           d.emit.trace({ kind: 'closedNote', userContent: m.req.content, deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [] });
+          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [], media: [] });
         }
       }
     }
@@ -437,7 +437,6 @@ export class Executor {
         yield* ensure(() => {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
-        const ledgerBefore = carrier.ledger.length;
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
         if (result?.error) {
           const err = new Error(result.error);
@@ -445,13 +444,22 @@ export class Executor {
           throw err;
         }
         const before = d.spine.position;
-        const landed = mediaSpansFrom(carrier.ledger, ledgerBefore);
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
         if (plan.attachments.length > 0) d.available.admit(plan.attachments);
-        if (plan.mediaKeys.length > 0) d.mediaPlacements.record(plan.mediaKeys, landed);
-        req.resolve({ moved, alreadyLive: false, admittedKeys: plan.mediaKeys });
-        d.emit.trace({ kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
+        const byKey = new Map<string, { p0: number; p1: number }[]>();
+        for (const span of result.media) {
+          const key = plan.entryKeys[span.input];
+          if (key === undefined) continue;
+          const spans = byKey.get(key) ?? [];
+          spans.push({ p0: span.p0, p1: span.p1 });
+          byKey.set(key, spans);
+        }
+        const admittedKeys = [...byKey.keys()];
+        const media = [...byKey].map(([key, spans]) => ({ key, spans }));
+        if (media.length > 0) d.mediaPlacements.record(media);
+        req.resolve({ moved, alreadyLive: false, admittedKeys, media });
+        d.emit.trace({ kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position, ...(media.length > 0 ? { media } : {}) });
       } catch (err) {
         const e = toError(err);
         req.reject(e);

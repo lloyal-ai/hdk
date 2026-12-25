@@ -315,7 +315,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
-  it('records every media key on one placement and clears them together on eviction', async () => {
+  it('tracks each key against its own landed span across partial eviction', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* ctx.appendClosedTurnToSpine('keyed pair', [
         { input: image, mediaKey: 'obs-1' },
@@ -323,22 +323,33 @@ describe('spine closed multimodal intake and media eviction', () => {
       ]);
       expect(first.alreadyLive).toBe(false);
       expect(first.admittedKeys).toEqual(['obs-1', 'obs-2']);
+      expect(first.media.map((m) => m.key)).toEqual(['obs-1', 'obs-2']);
       const duplicate = yield* ctx.appendClosedTurnToSpine('keyed pair', [
         { input: image, mediaKey: 'obs-1' },
         { input: image, mediaKey: 'obs-2' },
       ]);
       expect(duplicate.alreadyLive).toBe(true);
       expect(duplicate.admittedKeys).toEqual([]);
-      const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
-      yield* ctx.evictMedia(media.p0, media.p0 + 1);
+      const [firstMedia, secondMedia] = ctx.spine.ledger.filter((r) => r.kind === 'media');
+      yield* ctx.evictMedia(firstMedia!.p0, firstMedia!.p0 + 1);
       const again = yield* ctx.appendClosedTurnToSpine('keyed pair', [
         { input: image, mediaKey: 'obs-1' },
         { input: image, mediaKey: 'obs-2' },
       ]);
       expect(again.alreadyLive).toBe(false);
-      expect(again.admittedKeys).toEqual(['obs-1', 'obs-2']);
+      expect(again.admittedKeys).toEqual(['obs-1']);
+      const survivor = yield* ctx.appendClosedTurnToSpine('survivor', [{ input: image, mediaKey: 'obs-2' }]);
+      expect(survivor.alreadyLive).toBe(true);
+      expect(survivor.admittedKeys).toEqual([]);
+      yield* ctx.evictMedia(secondMedia!.p0, secondMedia!.p1);
+      const reAdmitted = yield* ctx.appendClosedTurnToSpine('re-admitted', [{ input: image, mediaKey: 'obs-2' }]);
+      expect(reAdmitted.alreadyLive).toBe(false);
+      expect(reAdmitted.admittedKeys).toEqual(['obs-2']);
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(run.error).toBeUndefined();
+    const closed = run.traceEvents.filter((e) => e.type === 'spine:closedTurn');
+    expect(closed[0]?.media?.map((m) => m.key)).toEqual(['obs-1', 'obs-2']);
     expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });

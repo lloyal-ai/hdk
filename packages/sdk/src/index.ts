@@ -38,7 +38,7 @@ export type {
   SessionContext,
   BranchLedgerRun,
   BranchLedgerRecord,
-  MultimodalInput, VideoNote, AudioLimits, MultimodalPrefillResult, DecodeError,
+  MultimodalInput, VideoNote, AudioLimits, MultimodalMediaSpan, MultimodalPrefillResult, DecodeError,
   Produced,
   RerankOptions,
   RerankResult,
