@@ -365,6 +365,53 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(seen.map((a) => a.digest)).toEqual([root.digest]);
   });
 
+  it('copies attachment descriptors at enqueue so later mutations cannot change staged metadata', async () => {
+    const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'d'.repeat(64)}`, size: 1, annotations: { role: 'frame' } })!;
+    const originalDigest = root.digest;
+    let seen: readonly Attachment[] = [];
+    class Probe extends Tool<Record<string, never>> {
+      readonly name = 'probe';
+      readonly description = 'read available attachments';
+      readonly parameters: JsonSchema = { type: 'object', properties: {} };
+      *execute(_args: Record<string, never>, context?: ToolContext): Operation<unknown> {
+        seen = context?.attachments ?? [];
+        return { ok: true };
+      }
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const prefillStarted = new Promise<void>((resolve) => { started = resolve; });
+    const run = await runPool({
+      scripts: [{ tokens: [STOP] }, { tokens: [1, STOP], toolCall: { name: 'probe', arguments: '{}' } }],
+      policy: callsOnce('idle'),
+      tools: new Map<string, Tool>([['probe', new Probe()]]),
+      instrument: (ctx) => {
+        const orig = ctx._storePrefillMultimodal.bind(ctx);
+        let held = false;
+        ctx._storePrefillMultimodal = async (handles, sep, prompts, inputs, limits) => {
+          if (!held) { held = true; started(); await gate; }
+          return orig(handles, sep, prompts, inputs, limits);
+        };
+      },
+      orchestrate: function* (ctx: PoolContext): Operation<void> {
+        const append = yield* spawn(function* () {
+          yield* ctx.appendClosedTurnToSpine('frame with attachments', [{ input: image, attachments: [root] }]);
+        });
+        yield* call(() => prefillStarted);
+        root.digest = `sha256:${'e'.repeat(64)}`;
+        root.annotations!.role = 'mutated';
+        release();
+        yield* append;
+        const agent = yield* ctx.spawn({ content: 'probe', systemPrompt: 'probe' });
+        yield* ctx.waitFor(agent);
+      },
+    });
+    expect(run.error).toBeUndefined();
+    expect(seen.map((a) => a.digest)).toEqual([originalDigest]);
+    expect(seen[0]!.annotations).toEqual({ role: 'frame' });
+  });
+
   it('dedupes a live keyed entry into a note-only turn and re-admits after eviction', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
