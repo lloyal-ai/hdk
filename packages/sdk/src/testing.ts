@@ -802,6 +802,8 @@ export class MockSessionContext implements SessionContext {
 
   /** Every `formatChat` payload, so a test can assert what reached the prompt. */
   formatChatCalls: string[] = [];
+  /** The format options paired with each {@link formatChatCalls} entry. */
+  formatChatOptions: Array<FormatChatOptions | string | undefined> = [];
   _branchSetLogits(handle: number, _logits: Float32Array): void { this._changed(handle); }
 
   _branchForkHead(handle: number): number {
@@ -903,8 +905,9 @@ export class MockSessionContext implements SessionContext {
 
   // ── Chat formatting ───────────────────────────────────────────
 
-  formatChatSync(msgs: string, _opts?: FormatChatOptions | string): FormattedChatResult {
+  formatChatSync(msgs: string, opts?: FormatChatOptions | string): FormattedChatResult {
     this.formatChatCalls.push(msgs);
+    this.formatChatOptions.push(opts);
     return {
       prompt: `<formatted>${msgs}</formatted>`,
       format: 2 as ChatFormat, // >1 to pass tool-calling support check

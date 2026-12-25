@@ -254,6 +254,32 @@ describe('replay primitives — round-trip', () => {
   });
 });
 
+describe('replay of a note-only closed turn', () => {
+  it('extracts and reconstructs spine:closedNote with buildUserDelta(closed:true)', async () => {
+    const events: TraceEvent[] = [
+      ...makeTrace(),
+      {
+        traceId: 4, parentTraceId: 1, ts: performance.now(),
+        type: 'spine:closedNote', userContent: 'note-only closed turn', deltaTokens: 5, positionAfter: 44,
+      },
+    ];
+    const checkpoint = extractSpineCheckpoint(events);
+    expect(checkpoint.turns.at(-1)).toEqual({ kind: 'closedNote', userContent: 'note-only closed turn' });
+    const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });
+    const store = new BranchStore(ctx);
+    const position = await withTestScope(function* () {
+      return (yield* reconstructBranch(checkpoint)).position;
+    }, { ctx, store });
+    const noteIndex = ctx.formatChatCalls.findIndex((messages) => messages.includes('note-only closed turn'));
+    expect(position).toBeGreaterThan(0);
+    expect(noteIndex).toBeGreaterThan(-1);
+    const messages = JSON.parse(ctx.formatChatCalls[noteIndex]!) as Array<{ role: string; content: unknown }>;
+    expect(messages[0]).toEqual({ role: 'system', content: '' });
+    const opts = ctx.formatChatOptions[noteIndex];
+    expect(typeof opts === 'object' && opts !== null ? opts.addGenerationPrompt : undefined).toBe(false);
+  });
+});
+
 describe('replay of an agent turn in which it wrote nothing', () => {
   it('puts nothing on the branch: no step and no cells, as the live turn committed no token', async () => {
     const ctx = new MockSessionContext({ nCtx: 16384, cellsUsed: 0 });

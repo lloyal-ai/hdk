@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createQueue, run, sleep } from 'effection';
 import type { Attachment } from '@lloyal-labs/media';
-import { openLivePerception } from '../src/perception';
+import { openLivePerception, perceptionView } from '../src/perception';
 import type { LiveFact, LiveStream } from '../src/stream';
 
 const root = (name: string): Attachment => ({
@@ -79,6 +79,21 @@ describe('LivePerception', () => {
       yield* flush();
       expect(p.recentObservations().map((o) => o.track)).toEqual(['screen']);
       expect(p.snapshotForUtterance({ source: 'camera', track: 'camera', startMs: 500, endMs: 1_000 })?.current?.track).toBe('camera');
+    });
+  });
+
+  it('exposes a read-only perception view without mutators', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      const view = perceptionView(p);
+      expect(Object.keys(view).sort()).toEqual([
+        'current', 'observedThrough', 'recentObservations', 'recentTranscripts', 'snapshotForUtterance', 'utteranceWindow',
+      ]);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [0], detail: root('cam-detail') } as LiveFact);
+      yield* flush();
+      expect(view.current('camera')?.source).toBe('camera');
     });
   });
 

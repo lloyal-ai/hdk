@@ -251,6 +251,7 @@ describe('what a view may send on a stream', () => {
   it('is frames of a video track: a non-empty group of roots with their times, a detail frame, and optional telemetry', () => {
     const root = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'a'.repeat(64)}`, size: 10 };
     const detail = { mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 20 };
+    const sparseRoots = (root: unknown): unknown[] => { const roots: unknown[] = [root]; roots.length = 2; return roots; };
     expect(isLiveStreamCommand({ type: 'frames', track: 'camera', roots: [root], times: [0], detail })).toBe(true);
     expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root, root], times: [0, 1000], detail, changedPixels: 73 })).toBe(true);
     expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root], times: [1000], detail, changedPixels: 0 })).toBe(true);
@@ -269,6 +270,7 @@ describe('what a view may send on a stream', () => {
       { type: 'frames', track: 'a track', roots: [root], times: [0], detail },
       { type: 'frames', roots: [root], times: [0], detail },
       { type: 'frames', track: 'camera', roots: [root], times: [0] },
+      { type: 'frames', track: 'camera', roots: sparseRoots(root), times: [0, 1000], detail },
     ]) expect(isLiveStreamCommand(other), JSON.stringify(other)).toBe(false);
   });
 
