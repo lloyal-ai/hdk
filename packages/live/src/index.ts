@@ -13,4 +13,4 @@ export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, M
 export { LivePerception } from './perception';
 export type { LivePerceptionOptions, LivePerceptionView } from './perception';
 export { prepareSnapshot, liveVisualAttention } from './visual';
-export type { LiveVisualAttentionOptions, PreparedSnapshot, VisualAdmission, VisualAttention } from './visual';
+export type { LiveVisualAttentionOptions, PreparedObservation, PreparedSnapshot, VisualAdmission, VisualAttention } from './visual';

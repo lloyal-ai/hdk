@@ -1,8 +1,8 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDeltaMultimodal, assertEvictionKeep } from '@lloyal-labs/sdk';
-import type { AudioLimits, MultimodalInput } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep } from '@lloyal-labs/sdk';
+import type { AudioLimits } from '@lloyal-labs/sdk';
 import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
 import { useTraceScope } from './trace-scope';
@@ -24,7 +24,7 @@ import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, emptyPending,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -354,17 +354,17 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, inputs: readonly MultimodalInput[], opts?: { audioLimits?: AudioLimits; attachments?: readonly Attachment[]; mediaKey?: string }) {
+      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
-        const delta = buildUserDeltaMultimodal(ctx, content, [...inputs], {
-          closed: true,
-          ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
-        });
-        return yield* action<{ moved: number; alreadyLive: boolean }>((resolve, reject) => {
-          const req: Extract<SpineAppendRequest, { rail: 'media' }> = {
-            kind: 'append', rail: 'media', delta, resolve, reject, discarded: false,
-            ...(opts?.attachments ? { attachments: [...opts.attachments] } : {}),
-            ...(opts?.mediaKey !== undefined ? { mediaKey: opts.mediaKey } : {}),
+        return yield* action<{ moved: number; alreadyLive: boolean; admittedKeys: readonly string[] }>((resolve, reject) => {
+          const req: ClosedTurnRequest = {
+            kind: 'closedTurn', content,
+            entries: entries.map((entry) => ({
+              ...entry,
+              ...(entry.attachments ? { attachments: [...entry.attachments] } : {}),
+            })),
+            resolve, reject, discarded: false,
+            ...(opts?.audioLimits !== undefined ? { audioLimits: opts.audioLimits } : {}),
           };
           pending.spine.push(req);
           wake.add();
@@ -486,11 +486,38 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         /** What arrived from outside the loop since it last looked. What an orchestrator decided goes first: an
          *  agent whose work is kept by the spine or pruned is over from then, so a completion of its own is
          *  dropped at intake. */
+        /** Resolve a closed turn against current spine liveness; deferred requests re-resolve when fresh entries change. */
+        const resolveClosedTurn = function* (req: ClosedTurnRequest): Operation<void> {
+          const fresh: Array<{ index: number; entry: ClosedTurnEntry }> = [];
+          req.entries.forEach((entry, index) => {
+            if (entry.mediaKey === undefined || !mediaPlacements.hasLive(entry.mediaKey, spine.ledger, spine.floor)) {
+              fresh.push({ index, entry });
+            }
+          });
+          if (req.plan && req.planRevision === mediaPlacements.revision) return;
+          if (fresh.length === 0) {
+            const tokens = buildUserDelta(ctx, req.content, { closed: true }).tokens;
+            req.plan = { rail: 'token', tokens, cells: tokens.length, alreadyLive: req.entries.length > 0 };
+          } else {
+            const delta = buildUserDeltaMultimodal(ctx, req.content, fresh.map(({ entry }) => entry.input), {
+              closed: true,
+              ...(req.audioLimits !== undefined ? { audioLimits: req.audioLimits } : {}),
+            });
+            const cells = yield* measureCells(ctx, delta);
+            req.plan = {
+              rail: 'media', delta, cells,
+              attachments: fresh.flatMap(({ entry }) => entry.attachments ?? []),
+              mediaKeys: fresh.flatMap(({ entry }) => entry.mediaKey !== undefined ? [entry.mediaKey] : []),
+            };
+          }
+          req.planRevision = mediaPlacements.revision;
+        };
+
         const takeIn = function* (): Operation<void> {
           for (const req of fates.splice(0)) yield* executor.decide(req);
           for (const req of pending.spine) {
-            if (req.discarded || req.kind !== 'append' || req.rail !== 'media' || req.cells !== undefined) continue;
-            try { req.cells = yield* measureCells(ctx, req.delta); }
+            if (req.discarded || req.kind !== 'closedTurn') continue;
+            try { yield* resolveClosedTurn(req); }
             catch (err) { req.reject(err instanceof Error ? err : new Error(String(err))); req.discarded = true; }
           }
           for (const c of completed.splice(0)) yield* executor.intake(c);

@@ -29,8 +29,8 @@ import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged } from './state';
+  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnPlan, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -365,18 +365,35 @@ export class Executor {
         i++;
         continue;
       }
-      if (req.rail === 'media') {
+      const rail = mutationRail(req);
+      if (rail === 'media' && req.kind === 'closedTurn') {
         yield* this.appendSpineMedia(req);
         i++;
         continue;
       }
+      if (req.kind === 'closedTurn' && !req.plan) {
+        req.reject(new Error('closedTurn: request was scheduled without a plan'));
+        i++;
+        continue;
+      }
+      type TokenBatchItem =
+        | { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] }
+        | { kind: 'closedTurn'; req: ClosedTurnRequest; plan: Extract<ClosedTurnPlan, { rail: 'token' }>; tokens: number[] };
       // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
-      const batch: Extract<SpineAppendRequest, { rail: 'token' }>[] = [];
+      const batch: TokenBatchItem[] = [];
       while (i < reqs.length) {
         const next = reqs[i]!;
-        if (next.kind !== 'append' || next.rail !== 'token') break;
-        if (!next.discarded) batch.push(next);
-        i++;
+        if (next.kind === 'append') {
+          if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
+          i++;
+          continue;
+        }
+        if (next.kind === 'closedTurn' && next.plan?.rail === 'token') {
+          if (!next.discarded) batch.push({ kind: 'closedTurn', req: next, plan: next.plan, tokens: next.plan.tokens });
+          i++;
+          continue;
+        }
+        break;
       }
       if (batch.length === 0) continue;
       const tokens = batch.flatMap((m) => m.tokens);
@@ -385,26 +402,32 @@ export class Executor {
         yield* prefill(d.store, [[d.spine, tokens]]);
       } catch (err) {
         const e = toError(err);
-        for (const m of batch) m.reject(e);
+        for (const m of batch) m.req.reject(e);
         out.fatal = { err };
         return;
       }
       let positionAfter = before;
       for (const m of batch) {
         positionAfter += m.tokens.length;
-        d.emit.trace({ kind: 'extended', userContent: m.userContent, assistantContent: m.assistantContent,
-          deltaTokens: m.tokens.length, positionAfter });
-        m.resolve(m.tokens.length);
+        if (m.kind === 'append') {
+          d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
+            deltaTokens: m.tokens.length, positionAfter });
+          m.req.resolve(m.tokens.length);
+        } else {
+          d.emit.trace({ kind: 'closedTurn', cells: m.tokens.length, positionAfter });
+          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [] });
+        }
       }
     }
   }
 
   /** Media append: fork a carrier so a failed multimodal prefill never poisons the spine, prefill it, then
    *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
-  private *appendSpineMedia(req: Extract<SpineAppendRequest, { rail: 'media' }>): Operation<void> {
+  private *appendSpineMedia(req: ClosedTurnRequest): Operation<void> {
     const d = this.d;
-    if (req.mediaKey !== undefined && d.mediaPlacements.hasLive(req.mediaKey, d.spine.ledger, d.spine.floor)) {
-      req.resolve({ moved: 0, alreadyLive: true });
+    const plan = req.plan;
+    if (!plan || plan.rail !== 'media') {
+      req.reject(new Error('closedTurn: request was scheduled without a media plan'));
       return;
     }
     yield* scoped(function* () {
@@ -415,7 +438,7 @@ export class Executor {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
         const ledgerBefore = carrier.ledger.length;
-        const [result] = yield* prefillMultimodal(d.store, [[carrier, req.delta]]);
+        const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
         if (result?.error) {
           const err = new Error(result.error);
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
@@ -425,14 +448,14 @@ export class Executor {
         const landed = mediaSpansFrom(carrier.ledger, ledgerBefore);
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
-        if (req.attachments && req.attachments.length > 0) d.available.admit(req.attachments);
-        if (req.mediaKey !== undefined) d.mediaPlacements.record(req.mediaKey, landed);
-        req.resolve({ moved, alreadyLive: false });
-        d.emit.trace({ kind: 'closedTurn', cells: req.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
+        if (plan.attachments.length > 0) d.available.admit(plan.attachments);
+        if (plan.mediaKeys.length > 0) d.mediaPlacements.record(plan.mediaKeys, landed);
+        req.resolve({ moved, alreadyLive: false, admittedKeys: plan.mediaKeys });
+        d.emit.trace({ kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position });
       } catch (err) {
         const e = toError(err);
         req.reject(e);
-        d.emit.trace({ kind: 'closedTurnFailed', cells: req.cells ?? 0, reason: e.message });
+        d.emit.trace({ kind: 'closedTurnFailed', cells: plan.cells ?? 0, reason: e.message });
       }
     });
   }

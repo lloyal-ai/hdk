@@ -1,4 +1,4 @@
-import type { ParsedToolCall, MultimodalDelta } from '@lloyal-labs/sdk';
+import type { ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } from '@lloyal-labs/sdk';
 // `ToolRetryError` is no longer named here: a completion carries how the call
 // ended; recognising a transient failure is the frame's (`hooks.ts`).
 import type { Attachment } from '@lloyal-labs/media';
@@ -141,25 +141,36 @@ export function spawnCells(req: SpawnRequest): number {
  * exact media span. One queue, one Schedule lane, one executor pass — who may
  * move the spine and how it is priced/refused is not split by mutation kind.
  */
-export type SpineAppendRequest =
-  | {
-      kind: 'append'; rail: 'token';
-      tokens: number[]; userContent: string; assistantContent: string;
-      /** Cells this delta costs (the token count); filled at request creation. */
-      cells: number;
-      resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
-    }
-  | {
-      kind: 'append'; rail: 'media';
-      delta: MultimodalDelta;
-      /** Cells the delta will cost; measured on the pool loop before admission. */
-      cells?: number;
-      /** Roots staged atomically when this turn commits, before the caller is resolved. */
-      attachments?: readonly Attachment[];
-      /** Pool-owned liveness key for the media spans this append commits. */
-      mediaKey?: string;
-      resolve: (outcome: { moved: number; alreadyLive: boolean }) => void; reject: (err: Error) => void; discarded: boolean;
-    };
+export type SpineAppendRequest = {
+  kind: 'append'; rail: 'token';
+  tokens: number[]; userContent: string; assistantContent: string;
+  /** Cells this delta costs (the token count); filled at request creation. */
+  cells: number;
+  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+};
+
+/** One observation/media input in a closed visual turn. Keyed entries dedup against live placements. */
+export interface ClosedTurnEntry {
+  input: MultimodalInput;
+  attachments?: readonly Attachment[];
+  mediaKey?: string;
+}
+
+/** How the pool resolved one closed turn before scheduling it. */
+export type ClosedTurnPlan =
+  | { rail: 'token'; tokens: number[]; cells: number; alreadyLive: boolean }
+  | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; mediaKeys: readonly string[] };
+
+export interface ClosedTurnRequest {
+  kind: 'closedTurn';
+  content: string;
+  entries: readonly ClosedTurnEntry[];
+  audioLimits?: AudioLimits;
+  plan?: ClosedTurnPlan;
+  /** Placement revision the plan was resolved against; deferred requests re-resolve when liveness changes. */
+  planRevision?: number;
+  resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
+}
 
 export interface SpineEvictRequest {
   kind: 'evict';
@@ -174,12 +185,14 @@ export interface SpineEvictOldRequest {
   reject: (err: Error) => void; discarded: boolean;
 }
 
-export type SpineMutation = SpineAppendRequest | SpineEvictRequest | SpineEvictOldRequest;
+export type SpineMutation = SpineAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
 
 /** Outcome of one ordered closed-turn append. */
 export interface ClosedTurnOutcome {
   moved: number;
   alreadyLive: boolean;
+  /** Media keys whose entries were actually admitted by this call. */
+  admittedKeys: readonly string[];
 }
 
 /** Outcome of one old-media cleanup lane request. */
@@ -193,9 +206,21 @@ export function isEvictionMutation(m: SpineMutation): m is SpineEvictRequest | S
   return m.kind === 'evict' || m.kind === 'evictOld';
 }
 
+/** The one rail classification for a spine mutation: eviction, token append, or media append. */
+export type SpineRail = 'evict' | 'token' | 'media';
+
+export function mutationRail(m: SpineMutation): SpineRail | undefined {
+  if (isEvictionMutation(m)) return 'evict';
+  if (m.kind === 'append') return 'token';
+  return m.plan?.rail;
+}
+
 /** What admission spends on a spine mutation: an append's cells, or nothing for an eviction. */
 export function mutationCells(m: SpineMutation): number {
-  return isEvictionMutation(m) ? 0 : m.rail === 'token' ? m.tokens.length : (m.cells ?? Infinity);
+  const rail = mutationRail(m);
+  if (rail === 'evict') return 0;
+  if (m.kind === 'closedTurn') return m.plan?.cells ?? Infinity;
+  return m.kind === 'append' ? m.tokens.length : Infinity;
 }
 
 /** Why the spine did not take an agent's branch: the wire union is the vocabulary. */

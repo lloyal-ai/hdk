@@ -35,7 +35,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     let spinePosition = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       beforePosition = ctx.spine.position;
-      moved = (yield* ctx.appendClosedTurnToSpine('frame at 0m1.00s', [image])).moved;
+      moved = (yield* ctx.appendClosedTurnToSpine('frame at 0m1.00s', [{ input: image }])).moved;
       spinePosition = ctx.spine.position;
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
@@ -50,7 +50,7 @@ describe('spine closed multimodal intake and media eviction', () => {
   it('defers intake while a live turn child holds the spine, then appends after it settles', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const agent = yield* ctx.spawn({ content: 'answer the reader', systemPrompt: 'You answer.' });
-      yield* ctx.appendClosedTurnToSpine('frame during a turn', [image]);
+      yield* ctx.appendClosedTurnToSpine('frame during a turn', [{ input: image }]);
       yield* ctx.waitFor(agent);
     };
     const run = await runPool({
@@ -75,7 +75,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     let afterPosition = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       beforePosition = ctx.spine.position;
-      try { yield* ctx.appendClosedTurnToSpine('failing frame', [image]); }
+      try { yield* ctx.appendClosedTurnToSpine('failing frame', [{ input: image }]); }
       catch (err) { message = err instanceof Error ? err.message : String(err); }
       afterPosition = ctx.spine.position;
     };
@@ -94,7 +94,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     let positionBefore = 0;
     let positionAfter = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      yield* ctx.appendClosedTurnToSpine('a frame', [image]);
+      yield* ctx.appendClosedTurnToSpine('a frame', [{ input: image }]);
       const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
       positionBefore = ctx.spine.position;
       freed = yield* ctx.evictMedia(media.p0, media.p0 + 1);
@@ -113,7 +113,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const sibling = ctx.spine.forkSync();
       try {
-        yield* ctx.appendClosedTurnToSpine('frame after sibling fork', [image]);
+        yield* ctx.appendClosedTurnToSpine('frame after sibling fork', [{ input: image }]);
         const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
         freed = yield* ctx.evictMedia(media.p0, media.p0 + 1);
       } finally {
@@ -128,7 +128,7 @@ describe('spine closed multimodal intake and media eviction', () => {
   it('refuses a tail-evicting or invalid span through the native branch contract', async () => {
     let message = '';
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      yield* ctx.appendClosedTurnToSpine('a frame', [image]);
+      yield* ctx.appendClosedTurnToSpine('a frame', [{ input: image }]);
       try { yield* ctx.evictMedia(0, 999_999); }
       catch (err) { message = err instanceof Error ? err.message : String(err); }
     };
@@ -148,7 +148,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     const audio = new Uint8Array([1, 2, 3, 4]);
     let moved = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      moved = (yield* ctx.appendClosedTurnToSpine('listen to this', [{ kind: 'audio', bytes: audio }], {
+      moved = (yield* ctx.appendClosedTurnToSpine('listen to this', [{ input: { kind: 'audio', bytes: audio } }], {
         audioLimits: { maxBytes: 1024, maxSamples: 16_000 },
       })).moved;
     };
@@ -175,7 +175,7 @@ describe('spine closed multimodal intake and media eviction', () => {
       policy: probePolicy,
       tools: new Map<string, Tool>([['probe', new Probe()]]),
       orchestrate: function* (ctx: PoolContext): Operation<void> {
-        yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments: [root] });
+        yield* ctx.appendClosedTurnToSpine('frame with attachments', [{ input: image, attachments: [root] }]);
         const agent = yield* ctx.spawn({ content: 'probe', systemPrompt: 'probe' });
         yield* ctx.waitFor(agent);
       },
@@ -188,7 +188,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     let invalid: unknown;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       try { yield* ctx.evictOldMedia(-1); } catch (error) { invalid = error; }
-      const append = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('a frame', [image]); });
+      const append = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('a frame', [{ input: image }]); });
       const evict = yield* spawn(function* () { cleanup = yield* ctx.evictOldMedia(0); });
       yield* append;
       yield* evict;
@@ -207,7 +207,7 @@ describe('spine closed multimodal intake and media eviction', () => {
   it('respects native maxPosition tail clipping for old-media eviction', async () => {
     let cleanup: { evicted: readonly { p0: number; p1: number; cells: number }[]; refused: readonly { p0: number; p1: number; reason: string }[] } | undefined;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      yield* ctx.appendClosedTurnToSpine('tail at the end', [image]);
+      yield* ctx.appendClosedTurnToSpine('tail at the end', [{ input: image }]);
       cleanup = yield* ctx.evictOldMedia(0);
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
@@ -247,7 +247,7 @@ describe('spine closed multimodal intake and media eviction', () => {
       },
       orchestrate: function* (ctx: PoolContext): Operation<void> {
         const append = yield* spawn(function* () {
-          try { yield* ctx.appendClosedTurnToSpine('frame with attachments', [image], { attachments }); } catch { /* canceled */ }
+          try { yield* ctx.appendClosedTurnToSpine('frame with attachments', [{ input: image, attachments }]); } catch { /* canceled */ }
         });
         yield* call(() => prefillStarted);
         attachments.length = 0;
@@ -262,18 +262,80 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(seen.map((a) => a.digest)).toEqual([root.digest]);
   });
 
-  it('records media placement by key and re-admits after eviction', async () => {
+  it('dedupes a live keyed entry into a note-only turn and re-admits after eviction', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
-      const first = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
+      const first = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
       expect(first.moved).toBeGreaterThan(0);
       expect(first.alreadyLive).toBe(false);
-      const duplicate = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
-      expect(duplicate).toEqual({ moved: 0, alreadyLive: true });
+      expect(first.admittedKeys).toEqual(['visual-1']);
+      const beforeMedia = ctx.spine.ledger.filter((r) => r.kind === 'media').length;
+      const duplicate = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
+      expect(duplicate.moved).toBeGreaterThan(0);
+      expect(duplicate.alreadyLive).toBe(true);
+      expect(duplicate.admittedKeys).toEqual([]);
+      expect(ctx.spine.ledger.filter((r) => r.kind === 'media')).toHaveLength(beforeMedia);
       const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
       yield* ctx.evictMedia(media.p0, media.p0 + 1);
-      const again = yield* ctx.appendClosedTurnToSpine('keyed frame', [image], { mediaKey: 'visual-1' });
+      const again = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
       expect(again.moved).toBeGreaterThan(0);
       expect(again.alreadyLive).toBe(false);
+      expect(again.admittedKeys).toEqual(['visual-1']);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
+  it('admits only fresh entries of a mixed keyed turn and prices note-only turns on the token rail', async () => {
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      const first = yield* ctx.appendClosedTurnToSpine('first', [{ input: image, mediaKey: 'obs-1' }]);
+      expect(first.admittedKeys).toEqual(['obs-1']);
+      const before = ctx.spine.ledger.filter((r) => r.kind === 'media').length;
+      const mixed = yield* ctx.appendClosedTurnToSpine('mixed', [
+        { input: image, mediaKey: 'obs-1' },
+        { input: image, mediaKey: 'obs-2' },
+      ]);
+      expect(mixed.alreadyLive).toBe(false);
+      expect(mixed.admittedKeys).toEqual(['obs-2']);
+      expect(ctx.spine.ledger.filter((r) => r.kind === 'media')).toHaveLength(before + 1);
+      const prefillCount = ctx.spine.position;
+      const duplicate = yield* ctx.appendClosedTurnToSpine('duplicate', [{ input: image, mediaKey: 'obs-2' }]);
+      expect(duplicate.alreadyLive).toBe(true);
+      expect(duplicate.admittedKeys).toEqual([]);
+      expect(duplicate.moved).toBeGreaterThan(0);
+      expect(ctx.spine.position).toBeGreaterThan(prefillCount);
+      expect(ctx.spine.ledger.filter((r) => r.kind === 'media')).toHaveLength(before + 1);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(run.ctx.multimodalPrefills).toHaveLength(2);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(3);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:extend')).toHaveLength(0);
+    expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
+  it('records every media key on one placement and clears them together on eviction', async () => {
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      const first = yield* ctx.appendClosedTurnToSpine('keyed pair', [
+        { input: image, mediaKey: 'obs-1' },
+        { input: image, mediaKey: 'obs-2' },
+      ]);
+      expect(first.alreadyLive).toBe(false);
+      expect(first.admittedKeys).toEqual(['obs-1', 'obs-2']);
+      const duplicate = yield* ctx.appendClosedTurnToSpine('keyed pair', [
+        { input: image, mediaKey: 'obs-1' },
+        { input: image, mediaKey: 'obs-2' },
+      ]);
+      expect(duplicate.alreadyLive).toBe(true);
+      expect(duplicate.admittedKeys).toEqual([]);
+      const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
+      yield* ctx.evictMedia(media.p0, media.p0 + 1);
+      const again = yield* ctx.appendClosedTurnToSpine('keyed pair', [
+        { input: image, mediaKey: 'obs-1' },
+        { input: image, mediaKey: 'obs-2' },
+      ]);
+      expect(again.alreadyLive).toBe(false);
+      expect(again.admittedKeys).toEqual(['obs-1', 'obs-2']);
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');

@@ -39,19 +39,19 @@ describe('prepareSnapshot', () => {
   it('materializes a frame group as one relative-timeline video input', () => {
     const { store, roots, detail } = storeAndRoots();
     const prepared = prepareSnapshot(store, snapshotOf(roots, detail));
-    expect(prepared.inputs).toHaveLength(1);
-    expect(prepared.inputs[0]).toMatchObject({ kind: 'video', timestampsMs: [0, 100], timestampIntervalMs: 0 });
-    expect(prepared.inputs[0]).toHaveProperty('frames');
-    expect(prepared.roots).toEqual([...roots, detail]);
-    expect(prepared.detailIds).toEqual([attachmentId(detail)]);
+    expect(prepared.entries).toHaveLength(1);
+    expect(prepared.entries[0]!.input).toMatchObject({ kind: 'video', timestampsMs: [0, 100], timestampIntervalMs: 0 });
+    expect(prepared.entries[0]!.input).toHaveProperty('frames');
+    expect(prepared.entries[0]!.attachments).toEqual([...roots, detail]);
+    expect(prepared.entries[0]!.detailId).toBe(attachmentId(detail));
   });
 
   it('keeps a single frame as a plain image input', () => {
     const { store, roots, detail } = storeAndRoots();
     const prepared = prepareSnapshot(store, snapshotOf([roots[0]!], detail));
-    expect(prepared.inputs).toHaveLength(1);
-    expect(prepared.inputs[0]).toBeInstanceOf(Uint8Array);
-    expect(prepared.roots).toEqual([roots[0]!, detail]);
+    expect(prepared.entries).toHaveLength(1);
+    expect(prepared.entries[0]!.input).toBeInstanceOf(Uint8Array);
+    expect(prepared.entries[0]!.attachments).toEqual([roots[0]!, detail]);
   });
 
   it('throws when a root or detail root was not in the store', () => {
@@ -80,18 +80,15 @@ describe('liveVisualAttention', () => {
     expect(() => prepareSnapshot(store, snapshotOf(roots, video))).toThrow();
   });
 
-  it('returns admitted/refused/empty outcomes and carries roots on the committed request', async () => {
+  it('returns admitted/refused/empty outcomes and carries entries on the committed request', async () => {
     const { store, roots, detail } = storeAndRoots();
-    const requests: Array<{ attachments?: readonly Attachment[]; mediaKey?: string }> = [];
-    const live = new Set<string>();
+    const requests: Array<readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]> = [];
     let refuse = false;
     const pool = {
-      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { attachments?: readonly Attachment[]; mediaKey?: string }) {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]) {
         if (refuse) throw new ClosedTurnRefused(10);
-        if (opts?.mediaKey && live.has(opts.mediaKey)) return { moved: 0, alreadyLive: true };
-        requests.push(opts ?? {});
-        if (opts?.mediaKey) live.add(opts.mediaKey);
-        return { moved: 4, alreadyLive: false };
+        requests.push(entries);
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []) };
       },
     } as unknown as PoolContext;
 
@@ -103,7 +100,9 @@ describe('liveVisualAttention', () => {
         expect(admitted.moved).toBe(4);
         expect(admitted.roots).toEqual([...roots, detail]);
       }
-      expect(requests).toEqual([{ attachments: [...roots, detail], mediaKey: expect.any(String) }]);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toHaveLength(1);
+      expect(requests[0]![0]).toEqual({ input: expect.anything(), attachments: [...roots, detail], mediaKey: expect.any(String) });
       expect((yield* visual.admitSnapshot(undefined, 'nothing')).kind).toBe('empty');
       refuse = true;
       const refused = yield* visual.admitSnapshot({ ...snapshotOf(roots, detail), observations: [{ ...snapshotOf(roots, detail).observations[0]!, id: 'obs-2', sequence: 2, timeMs: 2_000, endMs: 2_100, timesMs: [2_000, 2_100] }] }, 'a frame');
@@ -117,11 +116,12 @@ describe('liveVisualAttention', () => {
     const live = new Set<string>();
     let appends = 0;
     const pool = {
-      *appendClosedTurnToSpine(_content: string, _inputs: readonly unknown[], opts?: { mediaKey?: string }) {
-        if (opts?.mediaKey && live.has(opts.mediaKey)) return { moved: 0, alreadyLive: true };
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        const fresh = entries.filter((entry) => !entry.mediaKey || !live.has(entry.mediaKey));
+        if (fresh.length === 0) return { moved: 2, alreadyLive: true, admittedKeys: [] };
         appends++;
-        if (opts?.mediaKey) live.add(opts.mediaKey);
-        return { moved: 8, alreadyLive: false };
+        for (const entry of fresh) if (entry.mediaKey) live.add(entry.mediaKey);
+        return { moved: 8, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []) };
       },
     } as unknown as PoolContext;
     await run(function* () {
@@ -133,7 +133,8 @@ describe('liveVisualAttention', () => {
       if (first.kind === 'admitted') expect(first.moved).toBe(8);
       expect(second.kind).toBe('admitted');
       if (second.kind === 'admitted') {
-        expect(second.moved).toBe(0);
+        expect(second.moved).toBe(2);
+        expect(second.alreadyLive).toBe(true);
         expect(second.roots).toEqual([]);
         expect(second.detailIds).toEqual([]);
       }
@@ -142,6 +143,46 @@ describe('liveVisualAttention', () => {
       const third = yield* visual.admitSnapshot(snap, 'frame');
       expect(third.kind).toBe('admitted');
       expect(appends).toBe(2);
+    });
+  });
+
+  it('lets the pool dedupe per observation across overlapping snapshots and stage only fresh observations', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const live = new Set<string>();
+    let appends = 0;
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        const fresh = entries.filter((entry) => !entry.mediaKey || !live.has(entry.mediaKey));
+        if (fresh.length === 0) return { moved: 3, alreadyLive: true, admittedKeys: [] };
+        appends++;
+        for (const entry of fresh) if (entry.mediaKey) live.add(entry.mediaKey);
+        return { moved: 9, alreadyLive: false, admittedKeys: fresh.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []) };
+      },
+    } as unknown as PoolContext;
+    const first = snapshotOf(roots, detail);
+    const second = {
+      ...first,
+      observations: [{
+        ...first.observations[0]!,
+        id: 'obs-2', sequence: 2, timeMs: 2_000, endMs: 2_100,
+        timesMs: [2_000, 2_100], roots: [roots[1]!, roots[0]!], detail,
+      }],
+    } satisfies PerceptionSnapshot;
+    const both = { ...first, observations: [first.observations[0]!, second.observations[0]!] } satisfies PerceptionSnapshot;
+
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store });
+      expect((yield* visual.admitSnapshot(both, 'both')).kind).toBe('admitted');
+      expect(appends).toBe(1);
+      const overlapping = yield* visual.admitSnapshot(second, 'reused');
+      expect(overlapping.kind).toBe('admitted');
+      if (overlapping.kind === 'admitted') {
+        expect(overlapping.alreadyLive).toBe(true);
+        expect(overlapping.moved).toBe(3);
+        expect(overlapping.roots).toEqual([]);
+        expect(overlapping.detailIds).toEqual([]);
+      }
+      expect(appends).toBe(1);
     });
   });
 

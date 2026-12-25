@@ -10,7 +10,7 @@ import { type ContextPressure } from './pressure';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches, mutationCells, spineHeld, isEvictionMutation,
+  leases, keepsStretches, mutationCells, mutationRail, spineHeld,
 } from './state';
 
 /**
@@ -227,22 +227,27 @@ export class DefaultScheduler implements Scheduler {
       const req = pending.spine[i]!;
       if (req.discarded) continue;
       const cost = mutationCells(req);
+      const rail = mutationRail(req);
       let admit = true;
-      if (isEvictionMutation(req)) {
+      if (rail === 'evict') {
         if (topologyMoved || spineIsHeld) admit = false;
-      } else if (req.rail === 'token') {
-        if (cost > headroom) admit = false;
-      } else {
+      } else if (rail === 'token') {
+        // A closed turn's token plan depends on liveness; defer it behind any earlier topology mutation in this lane.
+        if (req.kind === 'closedTurn' && topologyMoved) admit = false;
+        if (!Number.isFinite(cost) || cost > headroom) admit = false;
+      } else if (rail === 'media') {
         if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
+      } else {
+        admit = false;
       }
       if (!admit) {
         for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
         break;
       }
       S.spine.push(req);
-      if (isEvictionMutation(req)) {
+      if (rail === 'evict') {
         topologyMoved = true;
-      } else if (req.rail === 'token') {
+      } else if (rail === 'token') {
         headroom -= cost; room -= cost; spent += cost;
       } else {
         headroom -= cost; room -= cost; spent += cost; sequences -= 1; topologyMoved = true;

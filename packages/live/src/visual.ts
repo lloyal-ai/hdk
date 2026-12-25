@@ -16,17 +16,21 @@ import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/m
 import type { LivePerceptionView } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
 
+const observationKey = (o: PerceptionSnapshot['observations'][number]): string =>
+  JSON.stringify([o.source, o.track, o.timeMs, o.timesMs, o.roots.map((r) => r.digest), o.detail.digest]);
+
+/** One prepared observation: its liveness key, projector input, staged roots, and detail id. */
+export interface PreparedObservation {
+  key: string;
+  input: ProjectorInput;
+  attachments: readonly Attachment[];
+  detailId: string;
+}
+
 /** A snapshot after media verification and input assembly: ready to append to a branch. */
 export interface PreparedSnapshot {
   snapshot: PerceptionSnapshot;
-  /** Temporal identity of the prepared turn without the caller note. */
-  mediaIdentity: string;
-  /** One input per selected observation: its image, or one video input for a frame group. */
-  inputs: readonly ProjectorInput[];
-  /** Every observation root plus its detail root, in staging order. */
-  roots: readonly Attachment[];
-  /** Model-facing 12-hex detail ids, in observation order. */
-  detailIds: readonly string[];
+  entries: readonly PreparedObservation[];
 }
 
 /**
@@ -34,9 +38,7 @@ export interface PreparedSnapshot {
  * Synchronous and pure over the store and snapshot; a missing or mismatched root throws.
  */
 export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnapshot): PreparedSnapshot {
-  const inputs: ProjectorInput[] = [];
-  const roots: Attachment[] = [];
-  const detailIds: string[] = [];
+  const entries: PreparedObservation[] = [];
   for (const observation of snapshot.observations) {
     const groupRefusal = frameGroupRefusal(observation.roots.length, observation.timesMs);
     if (groupRefusal) throw new Error(`live visual: ${observation.id} ${groupRefusal}`);
@@ -44,16 +46,17 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
     if ('refused' in checked) throw new Error(`live visual: ${observation.id} ${checked.refused}`);
     const frameInputs = materializeImages(store, observation.roots);
     materializeImages(store, [observation.detail]);
-    if (frameInputs.length === 1) {
-      inputs.push(frameInputs[0]!);
-    } else {
-      inputs.push(videoInput(frameInputs, observation.timesMs, { originMs: observation.timeMs }));
-    }
-    roots.push(...observation.roots, observation.detail);
-    detailIds.push(attachmentId(observation.detail));
+    const input = frameInputs.length === 1
+      ? frameInputs[0]!
+      : videoInput(frameInputs, observation.timesMs, { originMs: observation.timeMs });
+    entries.push({
+      key: observationKey(observation),
+      input,
+      attachments: [...observation.roots, observation.detail],
+      detailId: attachmentId(observation.detail),
+    });
   }
-  const mediaIdentity = JSON.stringify(snapshot.observations.map((o) => [o.source, o.track, o.timeMs, o.timesMs, o.roots.map((r) => r.digest), o.detail.digest]));
-  return { snapshot, mediaIdentity, inputs, roots, detailIds };
+  return { snapshot, entries };
 }
 
 /** What happened to a requested visual snapshot on the spine. */
@@ -61,13 +64,13 @@ export type VisualAdmission =
   | {
       kind: 'admitted';
       snapshot: PerceptionSnapshot;
-      /** Whether this snapshot's media was already live and no append ran. */
+      /** Whether this snapshot's media was already live and only the note was appended. */
       alreadyLive: boolean;
-      /** Cells moved by this call; 0 when already live. */
+      /** Cells moved by this call, including note-only cells when already live. */
       moved: number;
-      /** Roots staged by this call; empty when already live. */
+      /** Media roots staged by this call; empty when already live. */
       roots: readonly Attachment[];
-      /** Detail ids staged by this call; empty when already live. Full window ids stay on snapshot.moments. */
+      /** Detail ids whose media was staged by this call; empty when already live. Full window ids stay on snapshot.moments. */
       detailIds: readonly string[];
     }
   | {
@@ -115,18 +118,26 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
         return snapshot ? { kind: 'empty', snapshot } : { kind: 'empty' };
       }
       const prepared = prepareSnapshot(store, snapshot);
-      const mediaKey = JSON.stringify([note, prepared.mediaIdentity]);
-      let admission: { moved: number; alreadyLive: boolean };
+      let admission;
       try {
-        admission = yield* options.pool.appendClosedTurnToSpine(note, prepared.inputs, { attachments: prepared.roots, mediaKey });
+        admission = yield* options.pool.appendClosedTurnToSpine(note, prepared.entries.map((entry) => ({
+          input: entry.input,
+          attachments: entry.attachments,
+          mediaKey: entry.key,
+        })));
       } catch (error) {
         if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
         throw error;
       }
-      if (admission.alreadyLive) {
-        return { kind: 'admitted', snapshot, alreadyLive: true, moved: 0, roots: [], detailIds: [] };
-      }
-      return { kind: 'admitted', snapshot, alreadyLive: false, moved: admission.moved, roots: prepared.roots, detailIds: prepared.detailIds };
+      const admitted = new Set(admission.admittedKeys);
+      const staged = prepared.entries.filter((entry) => admitted.has(entry.key));
+      return {
+        kind: 'admitted', snapshot,
+        alreadyLive: admission.alreadyLive,
+        moved: admission.moved,
+        roots: staged.flatMap((entry) => entry.attachments),
+        detailIds: staged.map((entry) => entry.detailId),
+      };
     };
 
     return {
