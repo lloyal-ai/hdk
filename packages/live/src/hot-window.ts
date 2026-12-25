@@ -261,14 +261,12 @@ export class HotWindow {
    * Select a bounded turn snapshot from the utterance window. The utterance span and lookback use stream ms;
    * still screens fall back to the last known frame at or before `endMs`. Never waits for a fresh frame.
    */
-  snapshotForUtterance(opts: {
-    source?: string;
-    track?: string;
+  protected validateSnapshotOptions(opts: {
     startMs: number;
     endMs: number;
     lookbackMs?: number;
     slots?: number;
-  }): PerceptionSnapshot | undefined {
+  }): void {
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
     assertLookback(lookbackMs, 'HotWindow.snapshotForUtterance');
@@ -278,6 +276,19 @@ export class HotWindow {
       throw new RangeError('HotWindow.snapshotForUtterance: need finite startMs <= endMs');
     }
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
+  }
+
+  snapshotForUtterance(opts: {
+    source?: string;
+    track?: string;
+    startMs: number;
+    endMs: number;
+    lookbackMs?: number;
+    slots?: number;
+  }): PerceptionSnapshot | undefined {
+    this.validateSnapshotOptions(opts);
+    const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
+    const slots = opts.slots ?? this.defaultSlots;
     const window = { startMs: opts.startMs - lookbackMs, endMs: opts.endMs };
     const source = opts.source;
     const track = opts.track;

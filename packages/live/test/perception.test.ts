@@ -51,6 +51,16 @@ describe('LivePerception', () => {
     });
   });
 
+  it('validates snapshot options before returning undefined on an empty stream', async () => {
+    const h = streamOf({ camera: { source: 'camera', startedAt: 0, sampleRate: 16_000 } }, {});
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      expect(() => p.snapshotForUtterance({ startMs: 0, endMs: NaN })).toThrow(RangeError);
+      expect(() => p.snapshotForUtterance({ startMs: 0, endMs: 1000, slots: 0 })).toThrow(RangeError);
+      expect(() => p.snapshotForUtterance({ startMs: 0, endMs: 1000, lookbackMs: -1 })).toThrow(RangeError);
+    });
+  });
+
   it('selects the active stream video track when source and track are omitted', async () => {
     const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
     const screen = { source: 'screen', startedAt: 5_000, sampleRate: 16_000 };

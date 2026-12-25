@@ -114,6 +114,7 @@ export class LivePerception extends HotWindow {
     slots?: number;
   }): PerceptionSnapshot | undefined {
     if (opts.track !== undefined) return super.snapshotForUtterance(opts);
+    this.validateSnapshotOptions(opts);
     const active = this.stream.videoTracks().filter((t) => opts.source === undefined || t.source === opts.source);
     const activeTracks = new Set(active.map((t) => t.track));
     const current = newestFrame(this.eligibleFrames(opts.endMs, (o) => activeTracks.has(o.track)));
