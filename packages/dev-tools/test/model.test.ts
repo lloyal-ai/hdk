@@ -714,6 +714,28 @@ describe('the spine row', () => {
     expect(saved).toBe(784 + (784 + 1761) + (784 + 1761 + 500));
   });
 
+  it('a closed note grows the spine and later forks inherit it', () => {
+    const m = createPaneModel();
+    foldEvent(m, { type: 'query', query: 'q' }, 10);
+    foldEvent(m, { type: 'agent:trace', agentId: -1, event: {
+      traceId: 1, parentTraceId: null, ts: 0, type: 'branch:create',
+      branchHandle: 65537, parentHandle: null, position: 0, role: 'spine',
+    } }, 20);
+    foldEvent(m, { type: 'agent:trace', agentId: -1, event: {
+      traceId: 2, parentTraceId: null, ts: 0, type: 'branch:prefill',
+      branchHandle: 65537, cells: 784, role: 'spineHeader',
+    } }, 30);
+    foldEvent(m, { type: 'agent:spawn', agentId: 3, parentAgentId: 65537 }, 40);
+    foldEvent(m, { type: 'agent:trace', agentId: -1, event: {
+      traceId: 3, parentTraceId: null, ts: 0, type: 'spine:closedNote',
+      userContent: 'note', deltaTokens: 321, positionAfter: 1105,
+    } }, 50);
+    expect(m.spine!.growth.map((g) => g.tokens)).toEqual([784, 321]);
+    expect(m.spine!.spineCells).toBe(784 + 321);
+    foldEvent(m, { type: 'agent:spawn', agentId: 4, parentAgentId: 65537 }, 60);
+    expect(m.lanes.get(4)!.inherited).toBe(784 + 321);
+  });
+
   it('a kept branch: spine:fastForward grows the spine by what it took and later forks inherit it', () => {
     const m = createPaneModel();
     foldEvent(m, { type: 'query', query: 'q' }, 10);
