@@ -417,7 +417,8 @@ export function* serveStream(
       const refused = (reason: string): void => {
         trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'refused', reason });
       };
-      const sharedDetail = detail.digest === roots.at(-1)!.digest;
+      const lastRoot = roots.at(-1);
+      const sharedDetail = lastRoot !== undefined && detail.digest === lastRoot.digest;
       const res = yield* admitted(sharedDetail ? [...roots] : [...roots, detail]);
       if ('refused' in res) { refused(res.refused); return; }
       const store = yield* Attachments.expect();
