@@ -55,6 +55,17 @@ describe('HotWindow bounds and retention', () => {
     expect(transcripts.map((t) => t.id)).toEqual(['h1', 'h2']);
   });
 
+  it('contains rejected async handoff callbacks and async error hooks', async () => {
+    const errors: unknown[] = [];
+    const w = new HotWindow({
+      onObservation: async () => { throw new Error('async observer'); },
+      onHandoffError: async (error) => { errors.push(error); throw new Error('hook failed'); },
+    });
+    w.observeFrames('camera', frame([0]), 0, 'camera');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errors).toHaveLength(1);
+  });
+
   it('orders current and snapshot selection by stream time, not arrival order', () => {
     const w = new HotWindow({ maxObservations: 2, slots: 6 });
     w.observeFrames('camera', frame([2_000]), 0, 'camera');

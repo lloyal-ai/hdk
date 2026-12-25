@@ -101,7 +101,7 @@ export interface HotWindowOptions {
   maxTranscripts?: number;
   lookbackMs?: number;
   slots?: number;
-  /** Called when an observation/transcript handoff callback throws; the window stays isolated either way. */
+  /** Called when an observation/transcript handoff callback throws or rejects; the window stays isolated either way. */
   onHandoffError?(error: unknown): void;
 }
 
@@ -153,12 +153,24 @@ export class HotWindow {
     this.onHandoffError = opts.onHandoffError;
   }
 
+  private static promiseLike(value: unknown): value is PromiseLike<unknown> {
+    return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
+  }
+
+  private reportHandoffError(error: unknown): void {
+    try {
+      const reported = (this.onHandoffError as ((error: unknown) => unknown) | undefined)?.(error);
+      if (HotWindow.promiseLike(reported)) void Promise.resolve(reported).catch(() => undefined);
+    } catch { /* a broken error reporter cannot unwind the window either */ }
+  }
+
   /** One guarded handoff boundary: a broken observer cannot unwind the stream or hide its failure. */
   private handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
     try {
-      callback?.(value);
+      const result = (callback as ((value: T) => unknown) | undefined)?.(value);
+      if (HotWindow.promiseLike(result)) void Promise.resolve(result).catch((error) => this.reportHandoffError(error));
     } catch (error) {
-      try { this.onHandoffError?.(error); } catch { /* a broken error reporter cannot unwind the window either */ }
+      this.reportHandoffError(error);
     }
   }
 
