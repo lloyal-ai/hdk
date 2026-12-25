@@ -33,7 +33,7 @@ import type { Attachment } from '@lloyal-labs/media';
 import { admitted } from '@lloyal-labs/rig';
 import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
-import { LivePerception } from './perception';
+import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
@@ -527,7 +527,7 @@ export function* serveStream(
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
     ...(join && facts ? [(function* () {
-      yield* scoped(() => join({ ...stream, facts }, perception ? { perception } : {}));
+      yield* scoped(() => join({ ...stream, facts }, perception ? { perception: perceptionView(perception) } : {}));
       yield* suspend();
     })()] : []),
   ]);

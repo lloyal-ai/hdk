@@ -35,6 +35,18 @@ export interface LivePerceptionView {
   ): { startMs: number; endMs: number; offsetMs: number } | undefined;
 }
 
+/** A read-only view over a perception window: mutators stay with the stream. */
+export function perceptionView(perception: LivePerception): LivePerceptionView {
+  return {
+    recentObservations: () => perception.recentObservations(),
+    recentTranscripts: () => perception.recentTranscripts(),
+    current: (source, track) => perception.current(source, track),
+    observedThrough: (source, track) => perception.observedThrough(source, track),
+    snapshotForUtterance: (opts) => perception.snapshotForUtterance(opts),
+    utteranceWindow: (heard, span) => perception.utteranceWindow(heard, span),
+  };
+}
+
 export interface LivePerceptionOptions extends HotWindowOptions {
   /** Every admitted frame group, including ones shifted out of the hot ring: recall/index handoff. */
   onObservation?(observation: FrameObservation): void;
