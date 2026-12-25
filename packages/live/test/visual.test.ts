@@ -14,14 +14,14 @@ import type { PerceptionSnapshot } from '../src/hot-window';
 const folders: string[] = [];
 afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
 
-const png = (): Uint8Array => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]);
+const png = (marker = 0): Uint8Array => new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, marker]);
 
 function storeAndRoots(): { store: FileAttachmentStore; roots: Attachment[]; detail: Attachment } {
   const folder = mkdtempSync(join(tmpdir(), 'live-visual-'));
   folders.push(folder);
   const store = new FileAttachmentStore(folder);
-  const image = (): Attachment => store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
-  return { store, roots: [image(), image()], detail: image() };
+  const image = (marker: number): Attachment => store.putAttachment({ representations: [store.putBlob(png(marker), 'image/png')] });
+  return { store, roots: [image(1), image(2)], detail: image(3) };
 }
 
 const snapshotOf = (roots: readonly Attachment[], detail: Attachment): PerceptionSnapshot => ({
@@ -42,6 +42,7 @@ describe('prepareSnapshot', () => {
     expect(prepared.entries).toHaveLength(1);
     expect(prepared.entries[0]!.input).toMatchObject({ kind: 'video', timestampsMs: [0, 100], timestampIntervalMs: 0 });
     expect(prepared.entries[0]!.input).toHaveProperty('frames');
+    expect((prepared.entries[0]!.input as { frames: Uint8Array[] }).frames).toEqual([png(1), png(2)]);
     expect(prepared.entries[0]!.attachments).toEqual([...roots, detail]);
     expect(prepared.entries[0]!.detailId).toBe(attachmentId(detail));
   });
