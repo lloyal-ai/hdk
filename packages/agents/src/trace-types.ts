@@ -1,6 +1,7 @@
 import type { ToolHistoryEntry } from './Agent';
 import type { AgentTurnRecord } from './replay';
 import type { Attachment } from '@lloyal-labs/media';
+import type { ClosedTurnMedia } from './media-spans';
 
 /**
  * Monotonically increasing trace ID
@@ -55,8 +56,6 @@ interface TraceEventBase {
  *
  * @category Agents
  */
-import type { ClosedTurnMedia } from './state';
-
 export interface TraceVocabulary {
   // ── Scope events ────────────────────────────
   'scope:open': { name: string; meta?: Record<string, unknown> }

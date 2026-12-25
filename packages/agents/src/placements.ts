@@ -1,6 +1,6 @@
 import { mediaSpansLive } from '@lloyal-labs/sdk';
 import type { BranchLedgerRecord, MediaEvictionSpan } from '@lloyal-labs/sdk';
-import type { ClosedTurnMedia } from './state';
+import type { ClosedTurnMedia } from './media-spans';
 
 /** Pool-owned media placements: each caller key records the spans its own input landed. */
 export class MediaPlacements {

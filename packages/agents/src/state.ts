@@ -2,7 +2,6 @@ import type { ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits } fr
 // `ToolRetryError` is no longer named here: a completion carries how the call
 // ended; recognising a transient failure is the frame's (`hooks.ts`).
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionSpan } from '@lloyal-labs/sdk';
 import type { Branch } from '@lloyal-labs/sdk';
 import type { Agent, ToolHistoryEntry, FormatConfig } from './Agent';
 import type { ContextPressure } from './pressure';
@@ -11,6 +10,7 @@ import type { Outcome, Completion } from './Tool';
 import type { AgentTaskSpec, AgentExitReason } from './types';
 import type { ReplayStep, AgentTurnRecord } from './replay';
 import type { TraceEvent } from './trace-types';
+import type { ClosedTurnMedia } from './media-spans';
 
 /**
  * The pool's vocabulary as VALUES — what the scheduler reads, what it
@@ -187,12 +187,6 @@ export interface SpineEvictOldRequest {
 }
 
 export type SpineMutation = SpineAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
-
-/** One admitted observation key and the ledger spans its own input landed. */
-export interface ClosedTurnMedia {
-  key: string;
-  spans: readonly MediaEvictionSpan[];
-}
 
 /** Outcome of one ordered closed-turn append. */
 export interface ClosedTurnOutcome {
