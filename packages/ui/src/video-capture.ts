@@ -94,7 +94,9 @@ export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
           for (const frame of group.frames) {
             roots.push(attachmentOf(yield* until(ingestMedia(origin, frame.bytes, { signal }))));
           }
-          const detail = attachmentOf(yield* until(ingestMedia(origin, group.detail, { signal })));
+          const detail = group.detail === undefined
+            ? roots.at(-1)!
+            : attachmentOf(yield* until(ingestMedia(origin, group.detail, { signal })));
           if (!signal.aborted) {
             opts.onFrames({
               roots,

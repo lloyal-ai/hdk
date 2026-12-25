@@ -270,8 +270,10 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       const positionInGroup = resized ? 1 : group.length + 1;
       if (policy.detailEdgePx !== undefined && positionInGroup === policy.groupSize) {
         const detailSize = fitEdge(frame.displayWidth, frame.displayHeight, policy.detailEdgePx);
-        detail = new OffscreenCanvas(detailSize.width, detailSize.height);
-        detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+        if (detailSize.width !== size.width || detailSize.height !== size.height) {
+          detail = new OffscreenCanvas(detailSize.width, detailSize.height);
+          detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+        }
       }
     });
     if (resized) {
@@ -293,10 +295,11 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
         const changedPixels = policy.mode.kind === 'gated' && baseline !== undefined ? Math.max(...sending.map((item) => item.changedPixels)) : undefined;
         const latest = sending.at(-1)!;
         const encoded = await encodeGroup(sending, policy.detailEdgePx !== undefined ? latest.detail : undefined);
+        const detail = encoded.detail;
         if (!policy.signal?.aborted) {
           yield {
             frames: encoded.frames,
-            ...(encoded.detail ? { detail: encoded.detail } : {}),
+            ...(detail ? { detail } : {}),
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
@@ -335,7 +338,8 @@ export async function* captureFrames(
 /** A group of live frames ready to upload: the frame-edge JPEGs, their times, the detail JPEG, and telemetry. */
 export interface CapturedLiveGroup {
   frames: SampledFrame[];
-  detail: Uint8Array;
+  /** Detail JPEG when distinct from the latest frame; absent when the latest frame is the detail. */
+  detail?: Uint8Array;
   changedPixels?: number;
 }
 
@@ -375,7 +379,7 @@ export async function* captureLiveFrames(
   })) {
     yield {
       frames: group.frames,
-      detail: group.detail!,
+      ...(group.detail ? { detail: group.detail } : {}),
       ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
     };
   }

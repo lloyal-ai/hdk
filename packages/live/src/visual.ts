@@ -11,7 +11,7 @@
 import type { Operation } from 'effection';
 import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
-import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, videoInput } from '@lloyal-labs/media';
+import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { LivePerceptionView } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
@@ -52,7 +52,7 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
     entries.push({
       key: observationKey(observation),
       input,
-      attachments: [...observation.roots, observation.detail],
+      attachments: uniqueAttachments([...observation.roots, observation.detail]),
       detailId: attachmentId(observation.detail),
     });
   }

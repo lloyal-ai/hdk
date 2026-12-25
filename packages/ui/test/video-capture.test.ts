@@ -196,7 +196,9 @@ describe('capturing a live video track', () => {
     expect(sent[1]!.times).toEqual([4000, 5000]);
     expect(sent[1]!.roots).toHaveLength(2);
     expect(sent[1]!.changedPixels).toBe(1280 * 720);
-    expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([1280, 1280, 1280, 1280, 1280, 1280]);
+    expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([1280, 1280, 1280, 1280]);
+    expect(sent[0]!.detail).toBe(sent[0]!.roots.at(-1));
+    expect(sent[1]!.detail).toBe(sent[1]!.roots.at(-1));
     expect(uploads.every((upload) => upload.origin === 'http://content' && upload.signal !== undefined)).toBe(true);
     expect(frames.every((f) => f.closes === 1)).toBe(true);
   });

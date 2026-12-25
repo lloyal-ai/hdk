@@ -417,11 +417,12 @@ export function* serveStream(
       const refused = (reason: string): void => {
         trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'refused', reason });
       };
-      const res = yield* admitted([...roots, detail]);
+      const sharedDetail = detail.digest === roots.at(-1)!.digest;
+      const res = yield* admitted(sharedDetail ? [...roots] : [...roots, detail]);
       if ('refused' in res) { refused(res.refused); return; }
       const store = yield* Attachments.expect();
-      const group = res.roots.slice(0, -1);
-      const detailRoot = res.roots.at(-1)!;
+      const group = sharedDetail ? res.roots : res.roots.slice(0, -1);
+      const detailRoot = sharedDetail ? group.at(-1)! : res.roots.at(-1)!;
       const detailRefusal = frameRootRefusal(store, detailRoot);
       if (detailRefusal) { refused(detailRefusal); return; }
       const checked = checkVideoFrames(store, group.map((root, i) => ({ root, tMs: times[i]! })));
