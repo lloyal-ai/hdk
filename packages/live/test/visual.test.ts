@@ -96,6 +96,26 @@ describe('liveVisualAttention', () => {
     expect(() => prepareSnapshot(store, snapshotOf(roots, video))).toThrow();
   });
 
+  it('reports staged roots and detail ids once when a snapshot repeats a key', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]) {
+        return { moved: 4, alreadyLive: false, admittedKeys: [entries[0]!.mediaKey!], media: [] };
+      },
+    } as unknown as PoolContext;
+    const snap = snapshotOf(roots, detail);
+    const repeated = { ...snap, observations: [snap.observations[0]!, snap.observations[0]!] };
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store });
+      const admitted = yield* visual.admitSnapshot(repeated, 'a frame');
+      expect(admitted.kind).toBe('admitted');
+      if (admitted.kind === 'admitted') {
+        expect(admitted.roots).toEqual([...roots, detail]);
+        expect(admitted.detailIds).toEqual([attachmentId(detail)]);
+      }
+    });
+  });
+
   it('returns admitted/refused/empty outcomes and carries entries on the committed request', async () => {
     const { store, roots, detail } = storeAndRoots();
     const requests: Array<readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]> = [];

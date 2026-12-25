@@ -44,7 +44,16 @@ function liveCellsIn(
     return cost;
   };
   let total = costWithoutEvictions(p0, p1);
-  for (const [a, z] of merged) {
+  let lo = 0;
+  let hi = merged.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (merged[mid]![1] <= p0) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo; i < merged.length; i++) {
+    const [a, z] = merged[i]!;
+    if (a >= p1) break;
     const s = Math.max(a, p0);
     const e = Math.min(z, p1);
     if (e <= s) continue;

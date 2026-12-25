@@ -124,6 +124,36 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(run.traceEvents.some((e) => e.type === 'spine:closedTurn')).toBe(false);
   });
 
+  it('decodes a repeated media key once and records one placement for it', async () => {
+    let outcome: { admittedKeys: readonly string[]; media: readonly { key: string; spans: readonly unknown[] }[] } | undefined;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      outcome = yield* ctx.appendClosedTurnToSpine('same observation twice', [
+        { input: image, mediaKey: 'obs-1' },
+        { input: image, mediaKey: 'obs-1' },
+      ]);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(run.ctx.multimodalPrefills[0].bitmapCounts).toEqual([1]);
+    expect(outcome?.admittedKeys).toEqual(['obs-1']);
+    expect(outcome?.media).toHaveLength(1);
+    expect(run.ctx._branchLedger(run.rootHandle).filter((r) => r.kind === 'media')).toHaveLength(1);
+  });
+
+  it('caches a closed-turn plan while unrelated placement revisions change', async () => {
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      const first = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('first', [{ input: image, mediaKey: 'obs-1' }]); });
+      const second = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('second', [{ input: image, mediaKey: 'obs-2' }]); });
+      const third = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('third', [{ input: image, mediaKey: 'obs-3' }]); });
+      yield* first;
+      yield* second;
+      yield* third;
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    const measurements = run.nativeCalls.filter((call) => call.op === 'cellsMultimodal');
+    expect(measurements).toHaveLength(3);
+    expect(run.ctx.multimodalPrefills).toHaveLength(3);
+  });
+
   it('evicts an exact media span and reports cells freed, leaving the spine intact', async () => {
     let freed = 0;
     let positionBefore = 0;

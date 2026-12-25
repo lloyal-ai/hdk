@@ -168,8 +168,8 @@ export interface ClosedTurnRequest {
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
   plan?: ClosedTurnPlan;
-  /** Placement revision the plan was resolved against; deferred requests re-resolve when liveness changes. */
-  planRevision?: number;
+  /** Fresh entry indexes the plan was built from; deferred requests re-resolve only when this selection changes. */
+  planEntryIndexes?: readonly number[];
   resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
 }
 

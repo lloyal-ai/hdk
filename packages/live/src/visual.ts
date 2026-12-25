@@ -39,7 +39,11 @@ export interface PreparedSnapshot {
  */
 export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnapshot): PreparedSnapshot {
   const entries: PreparedObservation[] = [];
+  const seen = new Set<string>();
   for (const observation of snapshot.observations) {
+    const key = observationKey(observation);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const groupRefusal = frameGroupRefusal(observation.roots.length, observation.timesMs);
     if (groupRefusal) throw new Error(`live visual: ${observation.id} ${groupRefusal}`);
     const checked = checkVideoFrames(store, observation.roots.map((root, i) => ({ root, tMs: observation.timesMs[i]! })));
@@ -52,7 +56,7 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
       ? frameInputs[0]!
       : videoInput(frameInputs, observation.timesMs, { originMs: observation.timeMs });
     entries.push({
-      key: observationKey(observation),
+      key,
       input,
       attachments: uniqueAttachments([...observation.roots, observation.detail]),
       detailId: attachmentId(observation.detail),

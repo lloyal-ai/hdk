@@ -491,13 +491,20 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         /** Resolve a closed turn against current spine liveness; deferred requests re-resolve when fresh entries change. */
         const resolveClosedTurn = function* (req: ClosedTurnRequest): Operation<void> {
           const fresh: Array<{ index: number; entry: ClosedTurnEntry }> = [];
+          const seenKeys = new Set<string>();
           const liveness = mediaLiveness(spine.ledger, spine.floor);
           req.entries.forEach((entry, index) => {
+            if (entry.mediaKey !== undefined) {
+              if (seenKeys.has(entry.mediaKey)) return;
+              seenKeys.add(entry.mediaKey);
+            }
             if (entry.mediaKey === undefined || !mediaPlacements.hasLive(entry.mediaKey, liveness)) {
               fresh.push({ index, entry });
             }
           });
-          if (req.plan && req.planRevision === mediaPlacements.revision) return;
+          const freshIndexes = fresh.map(({ index }) => index);
+          if (req.plan && req.planEntryIndexes?.length === freshIndexes.length
+              && req.planEntryIndexes.every((index, position) => index === freshIndexes[position])) return;
           if (fresh.length === 0) {
             const tokens = buildUserDelta(ctx, req.content, { closed: true }).tokens;
             req.plan = { rail: 'token', tokens, cells: tokens.length, alreadyLive: req.entries.length > 0 };
@@ -513,7 +520,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
               entryKeys: fresh.map(({ entry }) => entry.mediaKey),
             };
           }
-          req.planRevision = mediaPlacements.revision;
+          req.planEntryIndexes = freshIndexes;
         };
 
         const takeIn = function* (): Operation<void> {
