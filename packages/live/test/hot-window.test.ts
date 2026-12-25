@@ -190,6 +190,8 @@ describe('HotWindow bounds and retention', () => {
     expect(() => w.snapshotForUtterance({ startMs: Number.NaN, endMs: 1 })).toThrow(RangeError);
     expect(() => w.snapshotForUtterance({ startMs: 2, endMs: 1 })).toThrow(RangeError);
     expect(() => w.snapshotForUtterance({ startMs: 0, endMs: 1, lookbackMs: -1 })).toThrow(RangeError);
+    expect(() => w.snapshotForUtterance({ startMs: -0.0625, endMs: 1 })).toThrow(RangeError);
+    expect(() => w.snapshotForUtterance({ startMs: 1_000.0625, endMs: 1_500.5 })).not.toThrow();
   });
 
 

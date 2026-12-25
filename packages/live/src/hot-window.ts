@@ -39,6 +39,10 @@ function assertSlots(slots: number, label: string): void {
   if (!Number.isSafeInteger(slots) || slots < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
 }
 
+function assertBoundMs(value: number, label: string): void {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need finite nonnegative startMs <= endMs`);
+}
+
 export type FrameGroupInput = Omit<LiveFrames, 'type' | 'track'>;
 export type HeardInput = Pick<LiveHeard, 'id' | 'text' | 'startSample' | 'endSample' | 'language'> & {
   sampleRate: number;
@@ -268,7 +272,9 @@ export class HotWindow {
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
     assertLookback(lookbackMs, 'HotWindow.snapshotForUtterance');
-    if (!isMs(opts.startMs) || !isMs(opts.endMs) || opts.startMs > opts.endMs) {
+    assertBoundMs(opts.startMs, 'HotWindow.snapshotForUtterance');
+    assertBoundMs(opts.endMs, 'HotWindow.snapshotForUtterance');
+    if (opts.startMs > opts.endMs) {
       throw new RangeError('HotWindow.snapshotForUtterance: need finite startMs <= endMs');
     }
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
