@@ -483,15 +483,20 @@ export function* serveStream(
   }
   /** The harness's held subscription from the record. */
   const facts = join ? (yield* record) : undefined;
-  const stream: Omit<LiveStream, 'facts'> = {
+  const stream: LiveStream = {
     ...about,
-    tracks,
+    facts: facts!,
+    get tracks() {
+      const snapshot = new Map<string, LiveTrack & { readonly startedAt: number }>();
+      for (const [name, track] of tracks) snapshot.set(name, { ...track });
+      return snapshot;
+    },
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];
       for (const [track, view] of viewTracks) {
         if (view.kind === 'video' && !view.ended) {
           const live = tracks.get(track);
-          if (live) active.push(live);
+          if (live) active.push({ ...live });
         }
       }
       return active;
@@ -528,7 +533,7 @@ export function* serveStream(
     fromView(),
     ...(speaking ? [voices(speaking.speech)] : []),
     ...(join && facts ? [(function* () {
-      yield* scoped(() => join({ ...stream, facts }, perception ? { perception: perceptionView(perception) } : {}));
+      yield* scoped(() => join(stream, perception ? { perception: perceptionView(perception) } : {}));
       yield* suspend();
     })()] : []),
   ]);
