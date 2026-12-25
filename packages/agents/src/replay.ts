@@ -3,7 +3,7 @@ import type { Operation } from 'effection';
 import { prefill, prefillBranch, prefillBranchMultimodal, measureCells, spawnSuffix } from './execute';
 import {
   Branch, buildToolResultDelta,
-  buildToolResultDeltaMultimodal, buildTurnDelta, MEDIA_MARKER,
+  buildToolResultDeltaMultimodal, buildTurnDelta, buildUserDelta, MEDIA_MARKER,
 } from '@lloyal-labs/sdk';
 import type { MultimodalDelta, MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Attachments } from './context';
@@ -21,6 +21,7 @@ import { materialize, ContentLost } from '@lloyal-labs/media';
  */
 export type SpineTurn =
   | { kind: 'extend'; userContent: string; assistantContent: string }
+  | { kind: 'closedNote'; userContent: string }
   | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean; ending?: string };
 
 /**
@@ -121,11 +122,13 @@ export function extractSpineCheckpoint(
   }
   const turns: BranchCheckpoint['turns'] = [];
   for (const e of events) {
-    if (e.type !== 'spine:extend' && e.type !== 'spine:fastForward') continue;
+    if (e.type !== 'spine:extend' && e.type !== 'spine:closedNote' && e.type !== 'spine:fastForward') continue;
     if (!inPool(e)) continue;
     turns.push(e.type === 'spine:extend'
       ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
-      : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) });
+      : e.type === 'spine:closedNote'
+        ? { kind: 'closedNote', userContent: e.userContent }
+        : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) });
   }
   return {
     seedPrompt: seed.seedPrompt,
@@ -287,8 +290,10 @@ export function* replayTurns(
       yield* runReplay(branch, [{ kind: 'tokens', tokens: suffix }, ...steps]);
       continue;
     }
-    const delta = buildTurnDelta(ctx, turn.userContent, turn.assistantContent);
-    yield* prefill(store, [[branch, delta]]);
+    const tokens = turn.kind === 'closedNote'
+      ? buildUserDelta(ctx, turn.userContent, { closed: true }).tokens
+      : buildTurnDelta(ctx, turn.userContent, turn.assistantContent);
+    yield* prefill(store, [[branch, tokens]]);
   }
 }
 

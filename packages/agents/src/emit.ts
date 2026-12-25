@@ -98,6 +98,7 @@ export type Transition =
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
   | { kind: 'closedTurn'; cells: number; positionAfter: number }
+  | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'closedTurnRefused'; cells: number }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
@@ -297,6 +298,8 @@ export function project(t: Transition): Emission[] {
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
     case 'closedTurn':
       return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter } }];
+    case 'closedNote':
+      return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurnRefused':
       return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells } }];
     case 'closedTurnFailed':

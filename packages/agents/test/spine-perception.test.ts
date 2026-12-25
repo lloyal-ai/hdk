@@ -308,7 +308,8 @@ describe('spine closed multimodal intake and media eviction', () => {
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(run.ctx.multimodalPrefills).toHaveLength(2);
-    expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(3);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(2);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedNote')).toHaveLength(1);
     expect(run.traceEvents.filter((e) => e.type === 'spine:extend')).toHaveLength(0);
     expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
