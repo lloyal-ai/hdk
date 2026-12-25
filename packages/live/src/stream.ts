@@ -278,8 +278,8 @@ export function* serveStream(
 
   let perception: LivePerception | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
-    perception?.observeFact(fact);
-    yield* record.send(fact);
+    try { perception?.observeFact(fact); }
+    finally { yield* record.send(fact); }
   };
 
   /** A track is on the stream from when it is announced. */
