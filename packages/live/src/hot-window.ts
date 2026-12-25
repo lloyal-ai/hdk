@@ -101,6 +101,8 @@ export interface HotWindowOptions {
   maxTranscripts?: number;
   lookbackMs?: number;
   slots?: number;
+  /** Called when an observation/transcript handoff callback throws; the window stays isolated either way. */
+  onHandoffError?(error: unknown): void;
 }
 
 /** Inclusive overlap of two time spans. */
@@ -131,6 +133,7 @@ export class HotWindow {
   readonly defaultSlots: number;
   protected readonly onObservation?: (observation: FrameObservation) => void;
   protected readonly onTranscript?: (transcript: TranscriptObservation) => void;
+  private readonly onHandoffError?: (error: unknown) => void;
 
   constructor(opts: HotWindowOptions & { onObservation?: (observation: FrameObservation) => void; onTranscript?: (transcript: TranscriptObservation) => void } = {}) {
     const maxObservations = opts.maxObservations ?? 24;
@@ -147,6 +150,16 @@ export class HotWindow {
     this.defaultSlots = defaultSlots;
     this.onObservation = opts.onObservation;
     this.onTranscript = opts.onTranscript;
+    this.onHandoffError = opts.onHandoffError;
+  }
+
+  /** One guarded handoff boundary: a broken observer cannot unwind the stream or hide its failure. */
+  private handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
+    try {
+      callback?.(value);
+    } catch (error) {
+      try { this.onHandoffError?.(error); } catch { /* a broken error reporter cannot unwind the window either */ }
+    }
   }
 
   /** Record one gated video frame group (already validated/admitted at live ingress). */
@@ -179,7 +192,7 @@ export class HotWindow {
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
     const copy = copyObservation(observation);
-    this.onObservation?.(copy);
+    this.handoff(this.onObservation, copy);
     return copy;
   }
 
@@ -203,7 +216,7 @@ export class HotWindow {
     this.transcripts.push(transcript);
     while (this.transcripts.length > this.maxTranscripts) this.transcripts.shift();
     const copy = { ...transcript };
-    this.onTranscript?.(copy);
+    this.handoff(this.onTranscript, copy);
     return copy;
   }
 
