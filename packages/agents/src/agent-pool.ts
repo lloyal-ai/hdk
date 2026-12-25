@@ -22,6 +22,7 @@ import type { SpawnEntry } from './spawns';
 import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
 import type { Tool } from './Tool';
+import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
   type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
@@ -363,7 +364,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
             entries: entries.map((entry) => ({
               ...entry,
               input: snapshotMultimodalInput(entry.input),
-              ...(entry.attachments ? { attachments: [...entry.attachments] } : {}),
+              ...(entry.attachments ? { attachments: entry.attachments.map(copyDescriptor) } : {}),
             })),
             resolve, reject, discarded: false,
             ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
