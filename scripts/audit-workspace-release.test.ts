@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { auditWorkspaceRelease } from './workspace-release.lib.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { auditWorkspaceRelease, loadWorkspaceRelease } from './workspace-release.lib.mjs';
 
 type Manifest = { name: string; version: string; dependencies?: Record<string, string>; peerDependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 const pkg = (name: string, version: string, deps: Record<string, string> = {}): Manifest => ({
@@ -33,6 +36,17 @@ const fixture = (): { manifests: Array<{ dir: string; pkg: Manifest }>; lock: { 
 };
 
 describe('workspace release audit', () => {
+  it('fails when an explicitly listed workspace manifest is missing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'workspace-audit-'));
+    try {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/missing'] }));
+      writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ packages: {} }));
+      expect(() => loadWorkspaceRelease(root)).toThrow(/packages[\\/]missing[\\/]package\.json/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('accepts a closed graph', () => {
     const { manifests, lock } = fixture();
     expect(auditWorkspaceRelease({ manifests, lock })).toEqual([]);

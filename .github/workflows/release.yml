@@ -28,6 +28,7 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - run: npm ci
+      - run: npm run audit:workspace
       - run: npm run build
 
       - name: Verify dist outputs

@@ -8,7 +8,7 @@ export function loadWorkspaceRelease(root) {
   const dirs = [];
   for (const pattern of rootPkg.workspaces) {
     if (!pattern.endsWith('/*')) {
-      if (fs.existsSync(path.join(root, pattern, 'package.json'))) dirs.push(pattern);
+      dirs.push(pattern);
       continue;
     }
     const parent = pattern.slice(0, -2);
