@@ -476,6 +476,7 @@ describe('a stream, as the harness holds it', () => {
     } } }, function* (s) {
       const view = s.hand(yield* s.open());
       yield* sleep(5);
+      expect((cached as unknown as { backing?: unknown }).backing).toBeUndefined();
       expect(cached?.has('camera')).toBe(false);
       view.say(CAMERA);
       yield* s.until(() => cached?.has('camera') === true);
