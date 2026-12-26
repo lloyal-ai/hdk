@@ -284,6 +284,7 @@ export function createOnnxOcr(
             [terms.rec.std, terms.rec.std, terms.rec.std],
           );
           const out = await rec.run({ [recInput]: new onnx.Tensor('float32', tensor, [1, 3, terms.rec.height, targetW]) });
+          signal.throwIfAborted();
           const result = out[recOutput];
           const dims = result?.dims;
           if (!result || !dims) throw new Error('onnx-ocr: recogniser returned no output shape');

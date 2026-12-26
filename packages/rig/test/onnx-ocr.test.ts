@@ -30,7 +30,7 @@ class Tensor {
 }
 
 /** A detector that marks one horizontal band, and a recogniser that answers "AB". */
-function fakeEngine(opts: { recWait?: Promise<void>; mapStride?: { x?: number; y?: number } } = {}) {
+function fakeEngine(opts: { recWait?: Promise<void>; mapStride?: { x?: number; y?: number }; regions?: 1 | 2 } = {}) {
   const opened: string[] = [];
   const released: string[] = [];
   let recCalls = 0;
@@ -62,7 +62,9 @@ function fakeEngine(opts: { recWait?: Promise<void>; mapStride?: { x?: number; y
               const right0 = Math.max(left1 + 2, mw - Math.max(2, Math.round(mw * 0.15625)));
               const right1 = mw - Math.max(1, Math.round(mw * 0.03125));
               for (let y = top; y < top + bandH; y += 1) for (let x = left0; x < left1; x += 1) data[y * mw + x] = 0.9;
-              for (let y = high; y < high + bandH; y += 1) for (let x = right0; x < right1; x += 1) data[y * mw + x] = 0.9;
+              if (opts.regions !== 1) {
+                for (let y = high; y < high + bandH; y += 1) for (let x = right0; x < right1; x += 1) data[y * mw + x] = 0.9;
+              }
               return { fetch_name_0: { data, dims: [1, 1, mh, mw] } };
             }
             if (opts.recWait) await opts.recWait;
@@ -178,15 +180,19 @@ describe('OCR on the ONNX runtime', () => {
         yield* Attachments.set(store);
         const ocr = yield* createOnnxOcr(dir, {}, { load: () => engine.module });
         const first = yield* spawn(function* () { return yield* ocr.read(image); });
-        for (let i = 0; i < 200 && engine.fed.length < 2; i += 1) yield* sleep(1);
-        expect(engine.fed).toHaveLength(2);
-        const second = yield* spawn(function* () { return yield* ocr.read(image); });
-        yield* sleep(10);
-        expect(engine.fed).toHaveLength(2);
-        release();
-        const [a, b] = [yield* first, yield* second];
-        expect(a.text).toBe('AB\nCD');
-        expect(b.lines).toHaveLength(2);
+        try {
+          for (let i = 0; i < 200 && engine.fed.length < 2; i += 1) yield* sleep(1);
+          expect(engine.fed).toHaveLength(2);
+          const second = yield* spawn(function* () { return yield* ocr.read(image); });
+          yield* sleep(10);
+          expect(engine.fed).toHaveLength(2);
+          release();
+          const [a, b] = [yield* first, yield* second];
+          expect(a.text).toBe('AB\nCD');
+          expect(b.lines).toHaveLength(2);
+        } finally {
+          release();
+        }
       });
       expect(engine.fed).toHaveLength(6);
     } finally {
@@ -195,7 +201,7 @@ describe('OCR on the ONNX runtime', () => {
     }
   });
 
-  it('drains an active read before releasing sessions when the owner closes', async () => {
+  it('drains and aborts a final recognizer read before releasing sessions when the owner closes', async () => {
     const dir = materialised();
     const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
     try {
@@ -205,7 +211,7 @@ describe('OCR on the ONNX runtime', () => {
       const image = store.putAttachment({ representations: [rep] });
       let release!: () => void;
       const recWait = new Promise<void>((done) => { release = done; });
-      const engine = fakeEngine({ recWait });
+      const engine = fakeEngine({ recWait, regions: 1 });
       const [scope, destroy] = createScope();
       let ocr!: Ocr;
       await new Promise<void>((ready) => {
@@ -219,17 +225,21 @@ describe('OCR on the ONNX runtime', () => {
         yield* Attachments.set(store);
         return yield* ocr.read(image);
       });
-      await sleep(5);
-      let ended = false;
-      const ending = destroy().then(() => { ended = true; });
-      await sleep(5);
-      expect(ended).toBe(false);
-      expect(engine.released).toEqual([]);
-      release();
-      const error = await read.catch((e: unknown) => e);
-      expect(error).toMatchObject({ name: 'AbortError' });
-      await ending;
-      expect(engine.released.map((path) => path.split('/').pop()).sort()).toEqual(['det.onnx', 'rec.onnx']);
+      try {
+        await sleep(5);
+        let ended = false;
+        const ending = destroy().then(() => { ended = true; });
+        await sleep(5);
+        expect(ended).toBe(false);
+        expect(engine.released).toEqual([]);
+        release();
+        const error = await read.catch((e: unknown) => e);
+        expect(error).toMatchObject({ name: 'AbortError' });
+        await ending;
+        expect(engine.released.map((path) => path.split('/').pop()).sort()).toEqual(['det.onnx', 'rec.onnx']);
+      } finally {
+        release();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(mediaRoot, { recursive: true, force: true });
