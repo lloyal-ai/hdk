@@ -21,6 +21,6 @@ export interface OcrReading {
  * @category Rig
  */
 export interface Ocr {
-  /** Read one admitted image root. */
+  /** Read one admitted JPEG or PNG image root. */
   read(image: Attachment): Operation<OcrReading>;
 }

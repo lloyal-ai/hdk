@@ -55,6 +55,7 @@ export async function withRgbImage<T>(
     const image = rgbOf(data, info);
     const decoded = data;
     let closed = false;
+    let pixelBudget = MAX_INPUT_PIXELS;
     const inFlight = createInFlight();
     const ops: RgbImageOps = {
       resample(width, height, region) {
@@ -63,9 +64,14 @@ export async function withRgbImage<T>(
         if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
           return Promise.reject(new RangeError('resample: width and height must be positive safe integers'));
         }
-        if (width * height > MAX_INPUT_PIXELS) {
+        const pixels = width * height;
+        if (pixels > MAX_INPUT_PIXELS) {
           return Promise.reject(new RangeError(`resample: ${width}x${height} exceeds the ${MAX_INPUT_PIXELS}-pixel ceiling`));
         }
+        if (pixels > pixelBudget) {
+          return Promise.reject(new RangeError(`resample: this callback's ${MAX_INPUT_PIXELS}-pixel output budget is exhausted`));
+        }
+        pixelBudget -= pixels;
         if (region !== undefined) {
           const { left, top } = region;
           if (![left, top, region.width, region.height].every((n) => Number.isSafeInteger(n) && n >= 0) ||

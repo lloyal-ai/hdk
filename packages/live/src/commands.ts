@@ -43,6 +43,9 @@ export interface LiveCommandsOptions extends TranscriptionPolicy {
   /** What the harness does on a stream. It is run once for each stream that opens, handed the stream, and ended
    *  with it: whatever it started on the stream goes when the stream does. */
   join?: (stream: LiveStream, context: LiveJoinContext) => Operation<void>;
+  /** Whether the live consumer reads the 1280px detail frame and supplies its OCR text. Only then is the `ocr`
+   *  capability advertised and screen capture allowed to use 640px prefill frames. */
+  ocrDetail?: boolean;
 }
 
 /** What a view is told of the services a stream carries. */
@@ -74,7 +77,7 @@ interface Opened {
 }
 
 /** The commands that describe, open and close a live stream. */
-export function useLiveCommands({ wire, retain, models = {}, listeners = [], perception, join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
+export function useLiveCommands({ wire, retain, models = {}, listeners = [], perception, join, bias, transcript, ocrDetail = false }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
     const { speech, transcription, 'transcription-turn-detection': turns, vision, ocr } = (yield* Services.get()) ?? {};
@@ -92,7 +95,7 @@ export function useLiveCommands({ wire, retain, models = {}, listeners = [], per
       } : {},
       { listeners },
       ...(vision ? [{ offered: { vision: true as const } }] : []),
-      ...(ocr ? [{ offered: { ocr: true as const } }] : []),
+      ...(ocr && ocrDetail ? [{ offered: { ocr: true as const } }] : []),
     ];
     const speaking = carried.find((part) => part.speaking)?.speaking;
     const hearing = carried.flatMap((part) => part.listeners ?? []);

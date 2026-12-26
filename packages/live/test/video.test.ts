@@ -74,6 +74,9 @@ describe('what a harness says it can see', () => {
   it('advertises OCR beside vision from the bound service', async () => {
     const ocr = { *read() { throw new Error('not read'); } };
     expect(await session({ speech: false, vision: SIGHT, ocr }, describe)).toEqual([
+      '{"type":"live:capabilities","capabilities":{"enabled":true,"retain":false,"vision":true}}',
+    ]);
+    expect(await session({ speech: false, vision: SIGHT, ocr, options: { ocrDetail: true } }, describe)).toEqual([
       '{"type":"live:capabilities","capabilities":{"enabled":true,"retain":false,"vision":true,"ocr":true}}',
     ]);
   });

@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { ensure, resource } from 'effection';
 import type { Operation } from 'effection';
-import { materializeImages } from '@lloyal-labs/media';
+import { materializeImages, sniffMediaType } from '@lloyal-labs/media';
 import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { createInFlight, withRgbImage } from '@lloyal-labs/media/node';
@@ -166,39 +166,47 @@ export function createOnnxOcr(
           if (n >= terms.det.minPixels) components.push({ x0, y0, x1, y1, n });
         }
       }
-      // Group character/word regions into horizontal text lines by vertical overlap.
+      // Group character/word regions into horizontal text lines by vertical overlap and horizontal proximity.
+      // Components are sorted by top edge, so groups whose bottom is above the current component can be retired.
       components.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
-      const groups: Component[][] = [];
+      interface Group { x0: number; y0: number; x1: number; y1: number; }
+      const active: Group[] = [];
+      const groups: Group[] = [];
       for (const c of components) {
+        for (let i = active.length - 1; i >= 0; i -= 1) {
+          if (active[i]!.y1 <= c.y0) {
+            groups.push(active[i]!);
+            active.splice(i, 1);
+          }
+        }
         const cHeight = c.y1 - c.y0;
-        let best: Component[] | undefined;
+        let best: Group | undefined;
         let bestOverlap = 0;
-        for (const group of groups) {
-          const gy0 = Math.min(...group.map((b) => b.y0));
-          const gy1 = Math.max(...group.map((b) => b.y1));
-          const gx0 = Math.min(...group.map((b) => b.x0));
-          const gx1 = Math.max(...group.map((b) => b.x1));
-          const overlap = Math.min(c.y1, gy1) - Math.max(c.y0, gy0);
-          const minHeight = Math.min(cHeight, gy1 - gy0);
-          const gap = Math.max(c.x0 - gx1, gx0 - c.x1, 0);
-          const near = gap <= Math.max(cHeight, gy1 - gy0) * terms.det.lineGap;
+        for (const group of active) {
+          const overlap = Math.min(c.y1, group.y1) - Math.max(c.y0, group.y0);
+          const minHeight = Math.min(cHeight, group.y1 - group.y0);
+          const gap = Math.max(c.x0 - group.x1, group.x0 - c.x1, 0);
+          const near = gap <= Math.max(cHeight, group.y1 - group.y0) * terms.det.lineGap;
           if (near && overlap > minHeight * terms.det.lineOverlap && overlap > bestOverlap) {
             best = group;
             bestOverlap = overlap;
           }
         }
-        if (best) best.push(c);
-        else groups.push([c]);
+        if (best) {
+          best.x0 = Math.min(best.x0, c.x0);
+          best.x1 = Math.max(best.x1, c.x1);
+          best.y0 = Math.min(best.y0, c.y0);
+          best.y1 = Math.max(best.y1, c.y1);
+        } else {
+          active.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1 });
+        }
       }
+      groups.push(...active);
       const sx = width / dw;
       const sy = height / dh;
-      return groups.map((group) => {
-        const x0 = Math.min(...group.map((b) => b.x0)) * sx;
-        const x1 = Math.max(...group.map((b) => b.x1)) * sx;
-        const y0 = Math.min(...group.map((b) => b.y0)) * sy;
-        const y1 = Math.max(...group.map((b) => b.y1)) * sy;
-        return { x0, y0, x1, y1 };
-      }).filter((b) => b.x1 - b.x0 >= terms.det.minBox && b.y1 - b.y0 >= terms.det.minBox);
+      return groups.map((group) => ({
+        x0: group.x0 * sx, y0: group.y0 * sy, x1: group.x1 * sx, y1: group.y1 * sy,
+      })).filter((b) => b.x1 - b.x0 >= terms.det.minBox && b.y1 - b.y0 >= terms.det.minBox);
     }
 
     function decode(data: ArrayLike<number>, dims: readonly number[]): { text: string; score: number } {
@@ -232,13 +240,40 @@ export function createOnnxOcr(
       return { text, score: kept > 0 ? score / kept : 0 };
     }
 
+    /** Order lines by visual row (vertical overlap), then left-to-right within a row. */
+    function orderLines(boxes: LineBox[]): LineBox[] {
+      interface Row { y0: number; y1: number; boxes: LineBox[]; }
+      const active: Row[] = [];
+      const done: Row[] = [];
+      for (const box of [...boxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+        // Rows whose bottom is above this box's top can never overlap a later box: retire them from the sweep.
+        for (let i = active.length - 1; i >= 0; i -= 1) {
+          if (active[i]!.y1 <= box.y0) done.push(active.splice(i, 1)[0]!);
+        }
+        const height = box.y1 - box.y0;
+        const row = active.find((candidate) => {
+          const overlap = Math.min(box.y1, candidate.y1) - Math.max(box.y0, candidate.y0);
+          const minHeight = Math.min(height, candidate.y1 - candidate.y0);
+          return overlap > minHeight * 0.5;
+        });
+        if (row) {
+          row.boxes.push(box);
+          row.y0 = Math.min(row.y0, box.y0);
+          row.y1 = Math.max(row.y1, box.y1);
+        } else {
+          active.push({ y0: box.y0, y1: box.y1, boxes: [box] });
+        }
+      }
+      const rows = [...done, ...active].sort((a, b) => a.y0 - b.y0);
+      return rows.flatMap((row) => row.boxes.sort((a, b) => a.x0 - b.x0));
+    }
+
     async function recognize(bytes: Uint8Array, signal: AbortSignal): Promise<OcrReading> {
       return withRgbImage(bytes, async (rgb, pixels) => {
         const { width, height } = rgb;
         signal.throwIfAborted();
-        const boxes = await detect(rgb, pixels, width, height);
+        const boxes = orderLines(await detect(rgb, pixels, width, height));
         signal.throwIfAborted();
-        boxes.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
         const lines: OcrLine[] = [];
         for (const box of boxes) {
           const pad = Math.max(2, Math.round((box.y1 - box.y0) * terms.rec.padRatio));
@@ -274,6 +309,10 @@ export function createOnnxOcr(
         if (closing) throw new Error('onnx-ocr: the service is closing');
         const store = yield* Attachments.expect();
         const [bytes] = materializeImages(store, [image]);
+        const mediaType = sniffMediaType(bytes);
+        if (mediaType !== 'image/jpeg' && mediaType !== 'image/png') {
+          throw new Error(`ocr: ${mediaType} is not an OCR image format; use JPEG or PNG`);
+        }
         const controller = new AbortController();
         const promise = active.track(recognize(bytes, controller.signal));
         return yield* waitUntilSettled(promise, () => controller.abort());

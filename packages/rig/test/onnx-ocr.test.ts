@@ -21,7 +21,7 @@ const FILES = { det: 'det.onnx', rec: 'rec.onnx', dict: 'dict.txt', licence: 'LI
 function materialised(): string {
   const dir = mkdtempSync(join(tmpdir(), 'onnx-ocr-'));
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ version: 1, family: 'pp-ocrv6', files: FILES }));
-  for (const name of Object.values(FILES)) writeFileSync(join(dir, name), name === 'dict.txt' ? 'A\nB\n' : 'bytes');
+  for (const name of Object.values(FILES)) writeFileSync(join(dir, name), name === 'dict.txt' ? 'A\nB\nC\nD\n' : 'bytes');
   return dir;
 }
 
@@ -33,6 +33,7 @@ class Tensor {
 function fakeEngine(opts: { recWait?: Promise<void> } = {}) {
   const opened: string[] = [];
   const released: string[] = [];
+  let recCalls = 0;
   const fed: { path: string; dims: readonly number[] }[] = [];
   const module: OnnxModule = {
     Tensor,
@@ -49,18 +50,19 @@ function fakeEngine(opts: { recWait?: Promise<void> } = {}) {
             if (det) {
               const [, , h, w] = tensor.dims as [number, number, number, number];
               const data = new Float32Array(h * w);
-              // Two widely separated regions on the same row must stay two lines, not one stretched crop.
-              for (let y = Math.floor(h * 0.25); y < Math.floor(h * 0.375); y += 1) {
-                for (let x = 2; x < 10; x += 1) data[y * w + x] = 0.9;
-                for (let x = w - 10; x < w - 2; x += 1) data[y * w + x] = 0.9;
-              }
+              // Two widely separated regions on the same visual row, with the right one a pixel higher, must stay
+              // separate lines and still be ordered left then right.
+              for (let y = 16; y < 24; y += 1) for (let x = 2; x < 10; x += 1) data[y * w + x] = 0.9;
+              for (let y = 15; y < 23; y += 1) for (let x = w - 10; x < w - 2; x += 1) data[y * w + x] = 0.9;
               return { fetch_name_0: { data, dims: [1, 1, h, w] } };
             }
             if (opts.recWait) await opts.recWait;
             const t = 4;
-            const classes = 4;
+            const classes = 6;
             const data = new Float32Array(t * classes);
-            [0, 1, 2, 0].forEach((label, step) => { data[step * classes + label] = 0.9; });
+            const labels = recCalls === 0 ? [0, 1, 2, 0] : [0, 3, 4, 0];
+            recCalls += 1;
+            labels.forEach((label, step) => { data[step * classes + label] = 0.9; });
             return { fetch_name_0: { data, dims: [1, t, classes] } };
           },
           async release() { released.push(path); },
@@ -85,7 +87,7 @@ describe('OCR on the ONNX runtime', () => {
         yield* Attachments.set(store);
         const ocr = yield* createOnnxOcr(dir, {}, { load: () => engine.module });
         const reading = yield* ocr.read(image);
-        expect(reading.text).toBe('AB\nAB');
+        expect(reading.text).toBe('AB\nCD');
         expect(reading.lines).toHaveLength(2);
         expect(reading.lines[0]?.score).toBeCloseTo(0.9, 6);
       });
@@ -163,6 +165,25 @@ describe('OCR on the ONNX runtime', () => {
       await read;
       await ending;
       expect(engine.released.map((path) => path.split('/').pop()).sort()).toEqual(['det.onnx', 'rec.onnx']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an admitted image format the OCR decoder does not read', async () => {
+    const dir = materialised();
+    const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
+    try {
+      const store = new FileAttachmentStore(mediaRoot);
+      const bmp = new Uint8Array([0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0]);
+      const image = store.putAttachment({ representations: [store.putBlob(bmp, 'image/bmp')] });
+      const engine = fakeEngine();
+      await expect(run(function* () {
+        yield* Attachments.set(store);
+        const ocr = yield* createOnnxOcr(dir, {}, { load: () => engine.module });
+        yield* ocr.read(image);
+      })).rejects.toThrow(/image\/bmp is not an OCR image format/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(mediaRoot, { recursive: true, force: true });
