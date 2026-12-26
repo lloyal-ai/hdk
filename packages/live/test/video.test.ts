@@ -71,6 +71,25 @@ describe('what a harness says it can see', () => {
     ]);
   });
 
+  it('advertises OCR beside vision from the bound service', async () => {
+    const ocr = { *read() { throw new Error('not read'); } };
+    expect(await session({ speech: false, vision: SIGHT, ocr }, describe)).toEqual([
+      '{"type":"live:capabilities","capabilities":{"enabled":true,"retain":false,"vision":true}}',
+    ]);
+    expect(await session({ speech: false, vision: SIGHT, ocr, options: { ocrDetail: true } }, describe)).toEqual([
+      '{"type":"live:capabilities","capabilities":{"enabled":true,"retain":false,"vision":true,"ocr":true}}',
+    ]);
+  });
+
+  it('does not advertise OCR without vision, even when speech serves and the consumer opts into detail', async () => {
+    const ocr = { *read() { throw new Error('not read'); } };
+    const [line] = await session({ ocr, options: { ocrDetail: true } }, describe);
+    const { capabilities } = JSON.parse(line!) as { capabilities: { enabled: boolean; vision?: boolean; ocr?: boolean } };
+    expect(capabilities.enabled).toBe(true);
+    expect(capabilities.vision).toBeUndefined();
+    expect(capabilities.ocr).toBeUndefined();
+  });
+
   it('does not advertise vision when the service is unbound', async () => {
     expect(await session({ speech: false }, describe)).toEqual(['{"type":"live:capabilities","capabilities":{"enabled":false}}']);
   });

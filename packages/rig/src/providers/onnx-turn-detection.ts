@@ -10,29 +10,16 @@
 import { resource } from 'effection';
 import type { Operation } from 'effection';
 import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
-import { acquire } from '../acquire';
 import { at, readManifest } from '../model-files';
 import type { FamilyServing } from '../model-files';
 import type { AddonDeps } from './addon';
-import { onnxModule } from './onnx';
+import { onnxModule, openOnnxSession } from './onnx';
+import type { OnnxModule } from './onnx';
 import { WHISPER_FEATURES, whisperFeatures } from './whisper-features';
 import type { TurnDetector } from '../turn-detection';
 import type { ModelBlock } from './index';
 
 export type OnnxTurnDetectorLoadOpts = Partial<ModelBlock<'transcription-turn-detection'>>;
-
-/** The part of `onnxruntime-node` this provider uses. Passed in, so a test needs no native addon. */
-export interface OnnxModule {
-  readonly InferenceSession: { create(path: string, options?: unknown): Promise<OnnxSession> };
-  readonly Tensor: new (type: 'float32', data: Float32Array, dims: readonly number[]) => unknown;
-}
-
-export interface OnnxSession {
-  readonly inputNames: readonly string[];
-  readonly outputNames: readonly string[];
-  run(feeds: Record<string, unknown>): Promise<Record<string, { readonly data: ArrayLike<number | bigint> }>>;
-  release(): Promise<void>;
-}
 
 /**
  * What each turn detection family is, in the engine's terms. One table, keyed on the family the manifest declares,
@@ -70,9 +57,7 @@ export function createOnnxTurnDetector(
     const family = ENGINE_FAMILIES[manifest.family];
     const onnx = onnxModule(deps);
     // One turn is judged at a time and the model is small: a second pool of threads would only wait on the first.
-    const session = yield* acquire(() => onnx.InferenceSession.create(at(modelDir, manifest.files, 'model'), {
-      executionMode: 'sequential', interOpNumThreads: 1, graphOptimizationLevel: 'all',
-    }), (made) => made.release());
+    const session = yield* openOnnxSession(onnx, at(modelDir, manifest.files, 'model'));
     const [input, output] = [session.inputNames[0]!, session.outputNames[0]!];
     const window = family.seconds * family.sampleRate;
 

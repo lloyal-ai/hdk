@@ -20,6 +20,7 @@ import type { Service, ServiceMap, Trunk } from '../services';
 import type { TranscriptionRunner } from '../runtimes';
 import { catalogEntry } from '../models';
 import type { EmbeddingPooling } from '../retrieval';
+import { sharpNeeds } from '@lloyal-labs/media/node';
 import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
@@ -28,6 +29,7 @@ import { sherpaNeeds } from './sherpa';
 import { createSherpaTranscriber } from './sherpa-transcription';
 import { createSherpaSpeech } from './sherpa-speech';
 import { createOnnxTurnDetector } from './onnx-turn-detection';
+import { createOnnxOcr } from './onnx-ocr';
 import { onnxNeeds } from './onnx';
 
 /** A service's block as the layering resolved it — its selection and its tuning, typed from `modelSettings`. */
@@ -177,6 +179,16 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
         archive: 'bundle',
         needs: onnxNeeds,
         bind: (artifact, block, _companion, env) => createOnnxTurnDetector(artifact, block, { env }),
+      },
+    },
+  },
+  ocr: {
+    name: 'OCR model',
+    runtimes: {
+      onnx: {
+        archive: 'bundle',
+        needs: ({ env }) => onnxNeeds({ env }) ?? sharpNeeds(),
+        bind: (artifact, block, _companion, env) => createOnnxOcr(artifact, block, { env }),
       },
     },
   },

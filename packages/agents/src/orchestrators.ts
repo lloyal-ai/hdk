@@ -102,14 +102,14 @@ export interface PoolContext {
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
    * media inputs; keyed entries whose media is already live are skipped and the turn becomes note-only when no
    * fresh entry remains. The pool prices the resolved turn (token vs media), stages only fresh attachments,
-   * takes a sequence only for media, and defers while spine topology is held. `audioLimits` is required when
-   * inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill
+   * takes a sequence only for media, and defers while spine topology is held. `alreadyLiveContent` replaces
+   * `content` only when every keyed entry is already live; `audioLimits` is required when inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill
    * leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,
     entries: readonly ClosedTurnEntry[],
-    opts?: { audioLimits?: AudioLimits },
+    opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string },
   ): Operation<ClosedTurnOutcome>;
 
   /**

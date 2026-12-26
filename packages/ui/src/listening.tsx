@@ -30,6 +30,7 @@ import { cell, perBridge, whileUsed } from './per-bridge.js';
 import { sentenceOf } from './sentence.js';
 import { beginScope } from './scope.js';
 import { liveVideo } from './live-video.js';
+import type { LiveVideoCaptureOptions } from './live-video.js';
 import type { VideoGateProfile } from '@lloyal-labs/media';
 import type { VideoSource, VideoSourceKind } from './video-capture.js';
 
@@ -52,12 +53,7 @@ export interface ListeningOptions {
   /** Bundler-resolved asset URL of the worklet, the one dictation is given. */
   workletUrl: string;
   /** How the call's video is captured and grouped. */
-  video?: {
-    /** Consecutive frames in one group: 1 for a single-frame model, 2 for a fused pair. Default 2. */
-    groupSize?: 1 | 2;
-    /** Override the gate profile for a source. */
-    gates?: Partial<Record<VideoSourceKind, VideoGateProfile>>;
-  };
+  video?: Omit<LiveVideoCaptureOptions, 'ocr'>;
 }
 
 /** Listening as a control sees it: one state shared by the page, and the actions on it. */
@@ -116,7 +112,7 @@ const USER = { track: 'user', participant: 'user' } as const;
 
 /** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
 interface Listener extends LiveFeature<State> {
-  start(workletUrl: string, sampleRate: number, video?: ListeningOptions['video']): void;
+  start(workletUrl: string, sampleRate: number, video?: LiveVideoCaptureOptions): void;
   stop(): void;
   mute(muted: boolean, by: string): void;
   write(text: string, attachments?: LiveWrite['attachments']): void;
@@ -163,7 +159,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
   /** A call, from the gesture that started it: the microphone captured at the harness's rate and sent as the view's
    *  track, the harness's voice heard on an audio device of its own, and what is said captioned. Whatever it is
    *  told is about itself, so nothing it does needs to ask which call is in hand. */
-  function calling(workletUrl: string, sampleRate: number, videoOptions?: ListeningOptions['video']): Call {
+  function calling(workletUrl: string, sampleRate: number, videoOptions?: LiveVideoCaptureOptions): Call {
     const scope = beginScope();
     // How far the harness's voice has sounded here is what tells the harness what was heard.
     const sound = liveSound(live, { played: (track, sample) => live.send({ type: 'played', track, sample }) });
@@ -324,6 +320,7 @@ export function useListening({ workletUrl, video }: ListeningOptions): Listening
   const live = useLive();
   const origin = useContentOrigin();
   const vision = live.capabilities?.enabled ? live.capabilities.vision : undefined;
+  const ocr = live.capabilities?.enabled ? live.capabilities.ocr === true : false;
   const videoEnabled = live.enabled === undefined ? undefined : live.enabled && vision === true;
   const videoAvailable = videoEnabled === true && available && origin !== null;
   return {
@@ -332,7 +329,10 @@ export function useListening({ workletUrl, video }: ListeningOptions): Listening
     ...state,
     videoEnabled,
     videoAvailable,
-    start: () => { if (available && capability) listener.start(workletUrl, capability.sampleRate, video); },
+    start: () => {
+      if (!available || !capability) return;
+      listener.start(workletUrl, capability.sampleRate, { ...(video ?? {}), ocr });
+    },
     stop: listener.stop,
     mute: listener.mute,
     write: listener.write,

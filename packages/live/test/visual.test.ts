@@ -222,4 +222,20 @@ describe('liveVisualAttention', () => {
     });
   });
 
+  it('passes the reused note to the pool when every observation is already live', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    let seen: { content: string; reused?: string } | undefined;
+    const pool = {
+      *appendClosedTurnToSpine(content: string, _entries: unknown, opts?: { alreadyLiveContent?: string }) {
+        seen = { content, ...(opts?.alreadyLiveContent !== undefined ? { reused: opts.alreadyLiveContent } : {}) };
+        return { moved: 2, alreadyLive: true, admittedKeys: [], media: [] };
+      },
+    } as unknown as PoolContext;
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store });
+      yield* visual.admitSnapshot(snapshotOf(roots, detail), 'full note', { alreadyLiveNote: 'short note' });
+    });
+    expect(seen).toEqual({ content: 'full note', reused: 'short note' });
+  });
+
 });

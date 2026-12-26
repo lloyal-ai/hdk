@@ -68,13 +68,18 @@ export function* reduce<T, A>(
  * yielding `finally`, so the rule is checked, not remembered.
  *
  * @param p - The promise returned by a native-backed SDK call.
+ * @param onTeardown - Runs on every exit of the scoped operation before the settle wait, for a caller that must
+ *   signal cancellation (an abort signal) so the pending work can settle. A throw from it never skips the wait.
  * @returns The resolved value on the normal path; the body rejection propagates.
  *
  * @category Agents
  */
-export function waitUntilSettled<T>(p: Promise<T>): Operation<T> {
+export function waitUntilSettled<T>(p: Promise<T>, onTeardown?: () => void): Operation<T> {
   return scoped(function* () {
-    yield* ensure(() => until(Promise.allSettled([p])));
+    yield* ensure(function* () {
+      try { onTeardown?.(); } catch { /* teardown cannot skip the settle wait */ }
+      yield* until(Promise.allSettled([p]));
+    });
     return yield* until(p);
   });
 }

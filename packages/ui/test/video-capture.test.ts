@@ -1,6 +1,7 @@
 /**
  * The generic live video feeder: the source-parameterized pixel gate before JPEG, grouping at 1 fps, uploads of
- * the group at its source edge (640 px camera, 1280 px screen) and the latest frame at 1280 px, and clean teardown.
+ * the group at its frame edge (640 px camera and OCR screen, 1280 px screen fallback), the latest frame at 1280 px
+ * detail, and clean teardown.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { suspend } from 'effection';
@@ -143,12 +144,12 @@ describe('the pixel-difference gate', () => {
     expect(gateProfileAtEdge({ lumaStep: 16, minPixels: 0 }, 1280).minPixels).toBe(0);
   });
 
-  it('scales the screen gate threshold to the actual 1280 px capture edge', () => {
+  it('scales the screen gate threshold to the 1280 px gate edge', () => {
     const scaled = gateProfileAtEdge(SCREEN_GATE, 1280);
     expect(scaled.minPixels).toBe(160);
     const before = new Uint8Array(1280 * 720);
     const partial = new Uint8Array(before.length);
-    for (let i = 0; i < 80; i += 1) partial[i] = 255;
+    for (let i = 0; i < 159; i += 1) partial[i] = 255;
     expect(gateFrame(before, partial, scaled).passed).toBe(false);
     for (let i = 0; i < 160; i += 1) partial[i] = 255;
     expect(gateFrame(before, partial, scaled).passed).toBe(true);
@@ -168,13 +169,49 @@ describe('the pixel-difference gate', () => {
 });
 
 describe('capturing a live video track', () => {
-  it('sends the first screen group at 1280 px plus detail, skips an unchanged group, and sends a changed one', async () => {
+  it('sends the first screen group at 640 px plus 1280 px detail, skips an unchanged group, and sends a changed one', async () => {
     installIngest();
     const frames = [
       frame(1, 0, 10), frame(2, 1_000_000, 10),
       frame(3, 2_000_000, 10), frame(4, 3_000_000, 10),
       frame(5, 4_000_000, 200), frame(6, 5_000_000, 10),
     ];
+    installFrames(frames);
+    const track = fakeTrack();
+    const sent: Omit<LiveFrames, 'type' | 'track'>[] = [];
+    let now = 1000;
+    const scope = beginScope();
+    const task = scope.run(function* () { yield* videoCapture({
+      source: { source: 'screen', track },
+      origin: 'http://content',
+      groupSize: 2,
+      ocr: true,
+      startedAt: 1000,
+      now: () => { const value = now; now += 1000; return value; },
+      onFrames: (payload) => sent.push(payload),
+      onEnded: () => {},
+    }); yield* suspend(); });
+    await until(() => sent.length === 2);
+    await scope.halt();
+    await task.catch(() => {});
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.times).toEqual([0, 1000]);
+    expect(sent[0]!.roots).toHaveLength(2);
+    expect(sent[0]!.changedPixels).toBeUndefined();
+    expect(sent[1]!.times).toEqual([4000, 5000]);
+    expect(sent[1]!.roots).toHaveLength(2);
+    expect(sent[1]!.changedPixels).toBe(1280 * 720);
+    expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([640, 640, 1280, 640, 640, 1280]);
+    expect(sent[0]!.detail).not.toBe(sent[0]!.roots.at(-1));
+    expect(sent[1]!.detail).not.toBe(sent[1]!.roots.at(-1));
+    expect(uploads.every((upload) => upload.origin === 'http://content' && upload.signal !== undefined)).toBe(true);
+    expect(frames.every((f) => f.closes === 1)).toBe(true);
+  });
+
+  it('keeps 1280 px screen frames when the harness has no OCR service', async () => {
+    installIngest();
+    const frames = [frame(1, 0, 10), frame(2, 1_000_000, 10), frame(3, 2_000_000, 200), frame(4, 3_000_000, 10)];
     installFrames(frames);
     const track = fakeTrack();
     const sent: Omit<LiveFrames, 'type' | 'track'>[] = [];
@@ -192,19 +229,9 @@ describe('capturing a live video track', () => {
     await until(() => sent.length === 2);
     await scope.halt();
     await task.catch(() => {});
-
-    expect(sent).toHaveLength(2);
-    expect(sent[0]!.times).toEqual([0, 1000]);
-    expect(sent[0]!.roots).toHaveLength(2);
-    expect(sent[0]!.changedPixels).toBeUndefined();
-    expect(sent[1]!.times).toEqual([4000, 5000]);
-    expect(sent[1]!.roots).toHaveLength(2);
-    expect(sent[1]!.changedPixels).toBe(1280 * 720);
     expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([1280, 1280, 1280, 1280]);
     expect(sent[0]!.detail).toBe(sent[0]!.roots.at(-1));
-    expect(sent[1]!.detail).toBe(sent[1]!.roots.at(-1));
-    expect(uploads.every((upload) => upload.origin === 'http://content' && upload.signal !== undefined)).toBe(true);
-    expect(frames.every((f) => f.closes === 1)).toBe(true);
+    expect(sent[1]!.changedPixels).toBe(1280 * 720);
   });
 
   it('supports single-frame groups and a camera source', async () => {

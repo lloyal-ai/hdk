@@ -11,12 +11,15 @@ import type { VideoGateProfile } from '@lloyal-labs/media';
 import type { VideoSource, VideoSourceKind } from './video-capture.js';
 import type { LiveStreamHandle } from './live-stream.js';
 
+export interface LiveVideoCaptureOptions {
+  groupSize?: 1 | 2;
+  gates?: Partial<Record<VideoSourceKind, VideoGateProfile>>;
+  ocr?: boolean;
+}
+
 export interface LiveVideoOptions {
   live: LiveStreamHandle;
-  video?: {
-    groupSize?: 1 | 2;
-    gates?: Partial<Record<VideoSourceKind, VideoGateProfile>>;
-  };
+  video?: LiveVideoCaptureOptions;
   /** The active source, or null when video is off. */
   onState(source: VideoSourceKind | null): void;
   /** A capture that failed while the source was still active. */
@@ -80,6 +83,7 @@ export function liveVideo({ live, video, onState, onError }: LiveVideoOptions): 
           origin,
           ...(video?.groupSize !== undefined ? { groupSize: video.groupSize } : {}),
           ...(video?.gates?.[source.source] !== undefined ? { profile: video.gates[source.source] } : {}),
+          ...(video?.ocr ? { ocr: true } : {}),
           startedAt,
           onFrames: (payload) => { if (active === entry) live.frames(meta, payload); },
           onEnded: () => { if (active === entry) stopActive(true, true); },

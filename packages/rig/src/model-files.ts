@@ -49,6 +49,7 @@ const FAMILIES = {
   pocket: { serves: 'speech', files: ['lmFlow', 'lmMain', 'encoder', 'decoder', 'textConditioner', 'vocabJson', 'tokenScoresJson', 'voice', 'licence'] },
   silero: { serves: 'transcription.detector', files: ['model', 'licence'] },
   'smart-turn': { serves: 'transcription-turn-detection', files: ['model', 'licence'] },
+  'pp-ocrv6': { serves: 'ocr', files: ['det', 'rec', 'dict', 'licence'] },
 } as const satisfies Record<string, { serves: Served; files: readonly string[] }>;
 
 /** A family a bundle may say it is. */

@@ -105,13 +105,15 @@ export interface VisualAttention {
     startMs: number;
     endMs: number;
     note: string;
+    alreadyLiveNote?: string;
     source?: string;
     track?: string;
     lookbackMs?: number;
     slots?: number;
   }): Operation<VisualAdmission>;
-  /** Admit an already selected snapshot (for a watch, check, or other trigger). */
-  admitSnapshot(snapshot: PerceptionSnapshot | undefined, note: string): Operation<VisualAdmission>;
+  /** Admit an already selected snapshot (for a watch, check, or other trigger). `alreadyLiveNote` is appended when every
+   *  keyed observation is already live; `note` is used otherwise. */
+  admitSnapshot(snapshot: PerceptionSnapshot | undefined, note: string, opts?: { alreadyLiveNote?: string }): Operation<VisualAdmission>;
 }
 
 /**
@@ -121,7 +123,7 @@ export interface VisualAttention {
 export function liveVisualAttention(options: LiveVisualAttentionOptions): Operation<VisualAttention> {
   return (function* () {
     const store = options.store ?? (yield* Attachments.expect());
-    const admitSnapshot = function* (snapshot: PerceptionSnapshot | undefined, note: string): Operation<VisualAdmission> {
+    const admitSnapshot = function* (snapshot: PerceptionSnapshot | undefined, note: string, opts?: { alreadyLiveNote?: string }): Operation<VisualAdmission> {
       if (!snapshot || snapshot.observations.length === 0) {
         return snapshot ? { kind: 'empty', snapshot } : { kind: 'empty' };
       }
@@ -132,7 +134,7 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           input: entry.input,
           attachments: entry.attachments,
           mediaKey: entry.key,
-        })));
+        })), opts?.alreadyLiveNote !== undefined ? { alreadyLiveContent: opts.alreadyLiveNote } : undefined);
       } catch (error) {
         if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
         throw error;
@@ -160,10 +162,10 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           ...(opts.lookbackMs !== undefined ? { lookbackMs: opts.lookbackMs } : {}),
           ...(opts.slots !== undefined ? { slots: opts.slots } : {}),
         });
-        return yield* admitSnapshot(snapshot, opts.note);
+        return yield* admitSnapshot(snapshot, opts.note, opts.alreadyLiveNote !== undefined ? { alreadyLiveNote: opts.alreadyLiveNote } : undefined);
       },
-      *admitSnapshot(snapshot, note) {
-        return yield* admitSnapshot(snapshot, note);
+      *admitSnapshot(snapshot, note, opts) {
+        return yield* admitSnapshot(snapshot, note, opts);
       },
     };
   })();

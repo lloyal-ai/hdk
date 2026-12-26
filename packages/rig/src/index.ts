@@ -45,6 +45,7 @@ export type { AdmitOpts, AdmitResult, AdmitSelect, AdmittedPassage } from './adm
 export { SERVICES, Services, service } from './services';
 export { LiveChannelsCtx } from './live-channels';
 export type { ServiceMap, Service, Trunk } from './services';
+export type { Ocr, OcrLine, OcrReading } from './ocr';
 // The ability contract: what a signed package declares and constructs, and the contexts its factory reads.
 export { AbilityRegistryCtx } from './ability-types';
 export type {

@@ -241,6 +241,8 @@ export const modelSettings = defineConfig({
   'model.speech.id': { yml: 'model.speech.id', applies: 'reload', describe: 'The catalog id of the speech model: what a harness answers aloud with.' },
   'model.speech.path': { yml: 'model.speech.path', path: true, applies: 'reload', describe: 'A local speech model bundle; outranks the catalog id.' },
   'model.speech.voice.path': { yml: 'model.speech.voice.path', path: true, applies: 'reload', describe: 'A recording of the voice to speak in, in place of the one the model ships with. The speaker must have agreed to it.' },
+  'model.ocr.id': { yml: 'model.ocr.id', applies: 'reload', describe: 'The catalog id of the OCR model bundle: text read from a detail image beside the vision input.' },
+  'model.ocr.path': { yml: 'model.ocr.path', path: true, applies: 'reload', describe: 'A local OCR model bundle; outranks the catalog id.' },
 });
 
 /** The model family as the layering resolves it: one block per model, present when a rung requested it. */
