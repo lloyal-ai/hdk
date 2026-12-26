@@ -49,12 +49,14 @@ const FAMILIES = {
   pocket: { serves: 'speech', files: ['lmFlow', 'lmMain', 'encoder', 'decoder', 'textConditioner', 'vocabJson', 'tokenScoresJson', 'voice', 'licence'] },
   silero: { serves: 'transcription.detector', files: ['model', 'licence'] },
   'smart-turn': { serves: 'transcription-turn-detection', files: ['model', 'licence'] },
+  'pp-ocrv6': { serves: 'ocr', files: ['det', 'rec', 'dict', 'licence'] },
 } as const satisfies Record<string, { serves: Served; files: readonly string[] }>;
 
 /** A family a bundle may say it is. */
 export type Family = keyof typeof FAMILIES;
 /** The families that serve one thing: what its reader states a configuration for. */
 export type FamilyServing<S extends Served> = { [F in Family]: (typeof FAMILIES)[F]['serves'] extends S ? F : never }[Family];
+
 
 /** What an archive says about itself. */
 const ManifestSchema = z.object({

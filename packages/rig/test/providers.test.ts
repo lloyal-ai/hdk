@@ -37,7 +37,7 @@ describe('the provider table', () => {
   it('every row names what it acquires, in a reader\'s words — the install\'s step label is made of it', () => {
     expect(Object.fromEntries(Object.entries(providers).map(([k, row]) => [k, row.name]))).toEqual({
       reranker: 'reranker', vision: 'vision projector', embedding: 'embedding model', transcription: 'transcription model',
-      'transcription-turn-detection': 'turn detection model', speech: 'speech model',
+      'transcription-turn-detection': 'turn detection model', speech: 'speech model', ocr: 'OCR model',
     });
   });
 
@@ -110,6 +110,18 @@ describe('the provider table', () => {
     expect(runtimes.onnx?.needs?.({ env: { LLOYAL_ONNX_MODULE: '/nowhere/onnxruntime-node' } }))
       .toMatch(/onnx: no-addon \(LLOYAL_ONNX_MODULE names \/nowhere\/onnxruntime-node, which does not resolve as onnxruntime-node\)/);
     expect(modelSettings['model.transcription-turn-detection.runner' as keyof typeof modelSettings]).toBeUndefined();
+  });
+
+  it('the OCR row has one ONNX runtime over a bundle, and needs the engine', () => {
+    const runtimes = (providers.ocr as unknown as {
+      runtimes: Record<string, { archive?: string; companion?: unknown; needs?: (of: { env: NodeJS.ProcessEnv }) => string | undefined }>;
+    }).runtimes;
+    expect(Object.keys(runtimes)).toEqual(['onnx']);
+    expect(runtimes.onnx?.archive).toBe('bundle');
+    expect(runtimes.onnx?.companion).toBeUndefined();
+    expect(runtimes.onnx?.needs?.({ env: { LLOYAL_ONNX_MODULE: '/nowhere/onnxruntime-node' } }))
+      .toMatch(/onnx: no-addon \(LLOYAL_ONNX_MODULE names \/nowhere\/onnxruntime-node/);
+    expect(modelSettings['model.ocr.runner' as keyof typeof modelSettings]).toBeUndefined();
   });
 
   it('the embedding row binds, and reads its pooling from the block, else the catalog, else refuses — at plan time through `refuse`, and again at bind', () => {

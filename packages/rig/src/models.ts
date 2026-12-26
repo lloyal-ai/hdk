@@ -213,6 +213,15 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     sizeBytes: 99_967_058,
   },
   {
+    id: 'pp-ocrv6-small', role: 'ocr', label: 'PP-OCRv6 Small · ONNX',
+    // Our repack: PaddleOCR's small detection and recognition ONNX models with the recognition dictionary and the
+    // Apache-2.0 licence both are shared under, as one .tar.gz whose manifest names every file.
+    format: 'bundle',
+    urls: ['https://models.lloyal.ai/pp-ocrv6-small-ebd69bbb.tar.gz'],
+    sha256: 'ebd69bbb8d0bcc90a14b6463d12328bcaf70a0243232fb52fd3c93ad3541e66b',
+    sizeBytes: 26_103_402,
+  },
+  {
     id: 'qwen3-asr-0.6b-q8', role: 'transcription', label: 'Qwen3-ASR 0.6B · Q8_0',
     urls: [
       'https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/Qwen3-ASR-0.6B-Q8_0.gguf',

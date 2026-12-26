@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from 'effection';
 import { createOnnxTurnDetector } from '../src/providers/onnx-turn-detection';
-import type { OnnxModule } from '../src/providers/onnx-turn-detection';
+import type { OnnxModule } from '../src/providers/onnx';
 import { whisperFeatures } from '../src/providers/whisper-features';
 
 /** A bundle on disk, as the resolver would have materialised it. */

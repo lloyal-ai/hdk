@@ -17,7 +17,8 @@ import { DERIVE_PREFIX } from './attachment';
 import type { AttachmentStore } from './store';
 import type { ContentIngress } from './ingress';
 import { PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE } from './media-type';
-import { loadSharp } from './sharp';
+import { withGatedImage, MAX_INPUT_PIXELS, NORMALIZE_TIMEOUT_SECONDS } from './gated-image';
+export { MAX_INPUT_PIXELS, NORMALIZE_TIMEOUT_SECONDS } from './gated-image';
 import { gate, abortError } from './gate';
 
 /**
@@ -30,31 +31,6 @@ import { gate, abortError } from './gate';
  * @category Media
  */
 export const DEFAULT_MAX_PIXELS = 4_194_304;
-
-/**
- * The decompression-bomb ceiling — what we are willing to DECODE, as opposed
- * to {@link DEFAULT_MAX_PIXELS}, which is what we are willing to ADMIT.
- *
- * Stated beside its sibling so the two are visibly related: this one is ~24×
- * larger, because a 17 MP camera photo is an ordinary input that must derive
- * successfully, while a 100 MP one is a file crafted to exhaust a host. Nothing
- * set this before, so the only bound was sharp's own ~268 MP default — a number
- * chosen by a library that does not know what a projector will accept.
- *
- * @category Media
- */
-export const MAX_INPUT_PIXELS = 100_000_000;
-
-/**
- * How long one decode may take.
- *
- * Distinct from the HTTP body timeout, which bounds TRANSFER: a fully received
- * 200 KB file can still take unbounded time to decode. `sharp.timeout()` was
- * available and unused.
- *
- * @category Media
- */
-export const NORMALIZE_TIMEOUT_SECONDS = 20;
 
 /**
  * @category Media
@@ -239,151 +215,139 @@ export const normalizeImage: NormalizeImage = async (bytes, opts = {}) => {
   const maxPixels = opts.maxPixels ?? DEFAULT_MAX_PIXELS;
   const quality = opts.quality ?? 82;
 
-  const sharp = loadSharp(
-    'normalizeImage: `sharp` is not installed. Add it to the harness that ' +
+  return withGatedImage(bytes, {
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    missing:
+      'normalizeImage: `sharp` is not installed. Add it to the harness that ' +
       'accepts image uploads (npm i sharp), or hand the projector bytes ' +
       `that are already ${PROJECTOR_FORMATS.map(f => f.replace(/^image\//, '')).join('/')} ` +
       'and within its pixel ceiling.',
-  );
+  }, async (_sharp, input) => {
+    let meta;
+    try {
+      meta = await input.metadata();
+    } catch (err) {
+      // sharp and the projector read OVERLAPPING but different sets. sharp reads
+      // webp/heif/tiff/svg, which the projector cannot; the projector reads
+      // bmp/tga/psd/hdr/pic/pnm, which sharp cannot. Refusing everything sharp
+      // fails on would cost a user their whole query for a file the model reads
+      // perfectly well.
+      //
+      // Handing bytes over is safe: `MtmdSource`'s constructor decodes every
+      // bitmap BEFORE `mtmd_tokenize` and before any `decode_segments`, throwing
+      // with the offending index and the branch untouched
+      // (`liblloyal/include/lloyal/mtmd.hpp`). An unreadable file fails at the
+      // same phase either way — this only decides who reports it.
+      //
+      // But only what we can IDENTIFY. The gate is the INTERSECTION of the two
+      // lists: sniffable AND projector-readable. Of the projector's exotics that
+      // is bmp alone — tga/psd/hdr/pic/pnm have no signature here, so they are
+      // refused rather than admitted unidentified and unmeasured. An earlier
+      // version tested `PROJECTOR_FORMATS.includes(...)` while that constant was
+      // DERIVED from the sniff table, so it read as covering six formats and
+      // covered one.
+      const sniffed = sniffMediaType(bytes);
+      if (sniffed === UNKNOWN_MEDIA_TYPE || !PROJECTOR_FORMATS.includes(sniffed)) throw err;
 
-  // A decompression bomb is a small file that declares an enormous image.
-  // Without this the only bound was sharp's ~268 MP default.
-  // Everything from here holds a decoded bitmap, so it runs under the
-  // process-wide gate. Released in a `finally`: a permit leaked on a FAILING
-  // upload is the failure mode that matters — a handful of bad files would
-  // exhaust the gate permanently and wedge the host, and bad files are exactly
-  // what arrives in volume.
-  const release = await gate.acquire(opts.signal);
-  try {
-  const input = sharp(bytes, { animated: false, limitInputPixels: MAX_INPUT_PIXELS })
-    .timeout({ seconds: NORMALIZE_TIMEOUT_SECONDS });
-  let meta;
-  try {
-    meta = await input.metadata();
-  } catch (err) {
-    // sharp and the projector read OVERLAPPING but different sets. sharp reads
-    // webp/heif/tiff/svg, which the projector cannot; the projector reads
-    // bmp/tga/psd/hdr/pic/pnm, which sharp cannot. Refusing everything sharp
-    // fails on would cost a user their whole query for a file the model reads
-    // perfectly well.
-    //
-    // Handing bytes over is safe: `MtmdSource`'s constructor decodes every
-    // bitmap BEFORE `mtmd_tokenize` and before any `decode_segments`, throwing
-    // with the offending index and the branch untouched
-    // (`liblloyal/include/lloyal/mtmd.hpp`). An unreadable file fails at the
-    // same phase either way — this only decides who reports it.
-    //
-    // But only what we can IDENTIFY. The gate is the INTERSECTION of the two
-    // lists: sniffable AND projector-readable. Of the projector's exotics that
-    // is bmp alone — tga/psd/hdr/pic/pnm have no signature here, so they are
-    // refused rather than admitted unidentified and unmeasured. An earlier
-    // version tested `PROJECTOR_FORMATS.includes(...)` while that constant was
-    // DERIVED from the sniff table, so it read as covering six formats and
-    // covered one.
-    const sniffed = sniffMediaType(bytes);
-    if (sniffed === UNKNOWN_MEDIA_TYPE || !PROJECTOR_FORMATS.includes(sniffed)) throw err;
+      // Identified, but nothing has MEASURED it — and the ceiling is part of the
+      // contract for every admitted representation, not only for what sharp can
+      // read. A header parse is cheap and is not a decode. Refusing names the
+      // file the user must replace; passing it through would break a promise
+      // this function makes, silently, on the one path nobody can downscale.
+      const dims = bmpDimensions(bytes);
+      if (!dims) {
+        throw new Error(
+          `normalizeImage: ${sniffed} is a format the projector reads but sharp ` +
+            'cannot, and its dimensions could not be established from the header, ' +
+            'so it cannot be admitted under a pixel ceiling.',
+        );
+      }
+      // The ABSOLUTE ceiling first — the same one sharp enforces on every other
+      // format through limitInputPixels. A caller may raise maxPixels; it may
+      // not open a decompression-bomb door the sharp path keeps shut.
+      if (dims.width * dims.height > MAX_INPUT_PIXELS) {
+        throw new Error(
+          `normalizeImage: ${dims.width}x${dims.height} exceeds the absolute ` +
+            `${MAX_INPUT_PIXELS}-pixel ceiling.`,
+        );
+      }
+      if (dims.width * dims.height > maxPixels) {
+        throw new Error(
+          `normalizeImage: ${dims.width}x${dims.height} exceeds the ${maxPixels}-pixel ` +
+            `ceiling, and ${sniffed} cannot be downscaled here — sharp does not read ` +
+            'it. Convert it to PNG or JPEG first.',
+        );
+      }
+      return {
+        bytes, derived: false, mime: sniffed, sourceMime: sniffed,
+        width: dims.width, height: dims.height, originalByteLength: bytes.byteLength,
+      };
+    }
+    // EXIF orientations 5-8 mean the stored pixels are transposed relative to
+    // how the image is meant to be seen. Since `.autoOrient()` below rotates
+    // BEFORE the resize, every measurement here has to be in DISPLAY terms — a
+    // ceiling computed on stored dimensions would be applied to a rotated image
+    // and miss by the aspect ratio.
+    const swapped = (meta.orientation ?? 1) >= 5;
+    const w = (swapped ? meta.height : meta.width) ?? 0;
+    const h = (swapped ? meta.width : meta.height) ?? 0;
+    if (w === 0 || h === 0) {
+      throw new Error('normalizeImage: not a decodable image (no dimensions)');
+    }
 
-    // Identified, but nothing has MEASURED it — and the ceiling is part of the
-    // contract for every admitted representation, not only for what sharp can
-    // read. A header parse is cheap and is not a decode. Refusing names the
-    // file the user must replace; passing it through would break a promise
-    // this function makes, silently, on the one path nobody can downscale.
-    const dims = bmpDimensions(bytes);
-    if (!dims) {
-      throw new Error(
-        `normalizeImage: ${sniffed} is a format the projector reads but sharp ` +
-          'cannot, and its dimensions could not be established from the header, ' +
-          'so it cannot be admitted under a pixel ceiling.',
-      );
+    // sharp names the format exactly as the mime subtype (`jpeg`, not `jpg`),
+    // so this is a prefix and not a translation table.
+    const mime = meta.format ? `image/${meta.format}` : '';
+    const pixels = w * h;
+
+    // THE ADMISSION POLICY. Byte-identical pass-through is permitted only when
+    // every one of these holds; otherwise the image is DERIVED and the original
+    // is retained as the source layer.
+    //
+    // The last two are not precautionary. `stb_image.h` — what mtmd loads with —
+    // contains zero EXIF/orientation matches and mtmd applies no rotation around
+    // `stbi_load_from_memory`; it ignores ICC entirely. So a tag we leave on is a
+    // tag NOBODY downstream reads, and a phone JPEG small enough to pass through
+    // reaches the model sideways with nothing left to say so. Size was never what
+    // made that safe or unsafe — which is exactly the asymmetry this removes.
+    const orientation = meta.orientation ?? 1;
+    const colourSafe = !meta.icc || isSrgbProfile(meta.icc);
+    const admissible =
+      PROJECTOR_FORMATS.includes(mime)
+      && pixels <= maxPixels
+      && orientation === 1
+      && colourSafe;
+
+    if (admissible) {
+      return { bytes, derived: false, mime, sourceMime: mime, width: w, height: h, originalByteLength: bytes.byteLength };
     }
-    // The ABSOLUTE ceiling first — the same one sharp enforces on every other
-    // format through limitInputPixels. A caller may raise maxPixels; it may
-    // not open a decompression-bomb door the sharp path keeps shut.
-    if (dims.width * dims.height > MAX_INPUT_PIXELS) {
-      throw new Error(
-        `normalizeImage: ${dims.width}x${dims.height} exceeds the absolute ` +
-          `${MAX_INPUT_PIXELS}-pixel ceiling.`,
-      );
-    }
-    if (dims.width * dims.height > maxPixels) {
-      throw new Error(
-        `normalizeImage: ${dims.width}x${dims.height} exceeds the ${maxPixels}-pixel ` +
-          `ceiling, and ${sniffed} cannot be downscaled here — sharp does not read ` +
-          'it. Convert it to PNG or JPEG first.',
-      );
-    }
+
+    // Preserve aspect: sharp fits inside the box, so deriving one side from the
+    // area ratio and letting it compute the other keeps the ratio exact.
+    const scale = pixels > maxPixels ? Math.sqrt(maxPixels / pixels) : 1;
+    const width = Math.max(1, Math.floor(w * scale));
+
+    const out = await input
+      // Apply EXIF orientation to the PIXELS before anything else. Re-encoding
+      // drops the tag (sharp strips metadata by default), so without this a
+      // portrait phone photo — `Orientation=6`, the common case — reaches the
+      // projector rotated 90° with nothing left to say so. Irrecoverable: the
+      // model sees a sideways image and cannot know it.
+      .autoOrient()
+      .resize({ width, withoutEnlargement: true })
+      .jpeg({ quality })
+      .toBuffer({ resolveWithObject: true });
+
     return {
-      bytes, derived: false, mime: sniffed, sourceMime: sniffed,
-      width: dims.width, height: dims.height, originalByteLength: bytes.byteLength,
+      bytes: new Uint8Array(out.data),
+      derived: true,
+      mime: 'image/jpeg',
+      sourceMime: mime,
+      width: out.info.width,
+      height: out.info.height,
+      originalByteLength: bytes.byteLength,
     };
-  }
-  // EXIF orientations 5-8 mean the stored pixels are transposed relative to
-  // how the image is meant to be seen. Since `.autoOrient()` below rotates
-  // BEFORE the resize, every measurement here has to be in DISPLAY terms — a
-  // ceiling computed on stored dimensions would be applied to a rotated image
-  // and miss by the aspect ratio.
-  const swapped = (meta.orientation ?? 1) >= 5;
-  const w = (swapped ? meta.height : meta.width) ?? 0;
-  const h = (swapped ? meta.width : meta.height) ?? 0;
-  if (w === 0 || h === 0) {
-    throw new Error('normalizeImage: not a decodable image (no dimensions)');
-  }
-
-  // sharp names the format exactly as the mime subtype (`jpeg`, not `jpg`),
-  // so this is a prefix and not a translation table.
-  const mime = meta.format ? `image/${meta.format}` : '';
-  const pixels = w * h;
-
-  // THE ADMISSION POLICY. Byte-identical pass-through is permitted only when
-  // every one of these holds; otherwise the image is DERIVED and the original
-  // is retained as the source layer.
-  //
-  // The last two are not precautionary. `stb_image.h` — what mtmd loads with —
-  // contains zero EXIF/orientation matches and mtmd applies no rotation around
-  // `stbi_load_from_memory`; it ignores ICC entirely. So a tag we leave on is a
-  // tag NOBODY downstream reads, and a phone JPEG small enough to pass through
-  // reaches the model sideways with nothing left to say so. Size was never what
-  // made that safe or unsafe — which is exactly the asymmetry this removes.
-  const orientation = meta.orientation ?? 1;
-  const colourSafe = !meta.icc || isSrgbProfile(meta.icc);
-  const admissible =
-    PROJECTOR_FORMATS.includes(mime)
-    && pixels <= maxPixels
-    && orientation === 1
-    && colourSafe;
-
-  if (admissible) {
-    return { bytes, derived: false, mime, sourceMime: mime, width: w, height: h, originalByteLength: bytes.byteLength };
-  }
-
-  // Preserve aspect: sharp fits inside the box, so deriving one side from the
-  // area ratio and letting it compute the other keeps the ratio exact.
-  const scale = pixels > maxPixels ? Math.sqrt(maxPixels / pixels) : 1;
-  const width = Math.max(1, Math.floor(w * scale));
-
-  const out = await input
-    // Apply EXIF orientation to the PIXELS before anything else. Re-encoding
-    // drops the tag (sharp strips metadata by default), so without this a
-    // portrait phone photo — `Orientation=6`, the common case — reaches the
-    // projector rotated 90° with nothing left to say so. Irrecoverable: the
-    // model sees a sideways image and cannot know it.
-    .autoOrient()
-    .resize({ width, withoutEnlargement: true })
-    .jpeg({ quality })
-    .toBuffer({ resolveWithObject: true });
-
-  return {
-    bytes: new Uint8Array(out.data),
-    derived: true,
-    mime: 'image/jpeg',
-    sourceMime: mime,
-    width: out.info.width,
-    height: out.info.height,
-    originalByteLength: bytes.byteLength,
-  };
-  } finally {
-    release();
-  }
+  });
 };
 
 /**

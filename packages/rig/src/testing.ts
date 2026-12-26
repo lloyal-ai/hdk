@@ -250,6 +250,9 @@ const STUBS: { [K in Service]: ServiceMap[K] } = {
     sampleRate: 24_000,
     speak() { throw new Error('provide a speech test double for this harness'); },
   },
+  ocr: {
+    *read() { throw new Error('provide an OCR test double for this harness'); },
+  },
 };
 
 /** The document folders under a library root, sorted. */
