@@ -17,9 +17,9 @@ import { DERIVE_PREFIX } from './attachment';
 import type { AttachmentStore } from './store';
 import type { ContentIngress } from './ingress';
 import { PROJECTOR_FORMATS, sniffMediaType, UNKNOWN_MEDIA_TYPE } from './media-type';
-import { withGatedImage, MAX_INPUT_PIXELS, NORMALIZE_TIMEOUT_SECONDS } from './gated-image';
+import { withGatedImage, MAX_INPUT_PIXELS } from './gated-image';
 export { MAX_INPUT_PIXELS, NORMALIZE_TIMEOUT_SECONDS } from './gated-image';
-import { gate, abortError } from './gate';
+import { abortError } from './gate';
 
 /**
  * The default pixel ceiling — mtmd's own (`image_max_pixels`, 2048²).

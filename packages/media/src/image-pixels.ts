@@ -6,8 +6,7 @@
  * @category Media
  */
 import { abortError } from './gate';
-import { withGatedImage } from './gated-image';
-import { MAX_INPUT_PIXELS, NORMALIZE_TIMEOUT_SECONDS } from './gated-image';
+import { withGatedImage, sharpPipeline, MAX_INPUT_PIXELS } from './gated-image';
 
 /** Decoded 8-bit RGB pixels, row-major. */
 export interface RgbImage {
@@ -69,8 +68,7 @@ export async function withRgbImage<T>(
             throw new RangeError('resample: region must lie within the image');
           }
         }
-        let pipeline = sharp(Buffer.from(image.data), { raw: { width: image.width, height: image.height, channels: 3 } })
-          .timeout({ seconds: NORMALIZE_TIMEOUT_SECONDS });
+        let pipeline = sharpPipeline(sharp, Buffer.from(image.data), { raw: { width: image.width, height: image.height, channels: 3 } });
         if (region !== undefined) pipeline = pipeline.extract(region);
         const resized = await pipeline.resize(width, height, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
         if (opts.signal?.aborted) throw abortError('withRgbImage');

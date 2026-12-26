@@ -95,22 +95,23 @@ describe('OCR on the ONNX runtime', () => {
 
   it('refuses a directory that is not a bundle, and a bundle of another family', async () => {
     const dir = materialised();
+    const bare = mkdtempSync(join(tmpdir(), 'onnx-ocr-bare-'));
+    const wrong = mkdtempSync(join(tmpdir(), 'onnx-ocr-wrong-'));
     try {
       const engine = fakeEngine();
       await expect(run(function* () {
-        yield* createOnnxOcr(mkdtempSync(join(tmpdir(), 'onnx-ocr-bare-')), {}, { load: () => engine.module });
+        yield* createOnnxOcr(bare, {}, { load: () => engine.module });
       })).rejects.toThrow(/not a materialised bundle/);
-      const wrong = mkdtempSync(join(tmpdir(), 'onnx-ocr-wrong-'));
-      try {
-        writeFileSync(join(wrong, 'manifest.json'), JSON.stringify({ version: 1, family: 'smart-turn', files: { model: 'm', licence: 'l' } }));
-        writeFileSync(join(wrong, 'm'), 'x');
-        writeFileSync(join(wrong, 'l'), 'x');
-        await expect(run(function* () {
-          yield* createOnnxOcr(wrong, {}, { load: () => engine.module });
-        })).rejects.toThrow(/serves transcription-turn-detection, not ocr/);
-      } finally { rmSync(wrong, { recursive: true, force: true }); }
+      writeFileSync(join(wrong, 'manifest.json'), JSON.stringify({ version: 1, family: 'smart-turn', files: { model: 'm', licence: 'l' } }));
+      writeFileSync(join(wrong, 'm'), 'x');
+      writeFileSync(join(wrong, 'l'), 'x');
+      await expect(run(function* () {
+        yield* createOnnxOcr(wrong, {}, { load: () => engine.module });
+      })).rejects.toThrow(/serves transcription-turn-detection, not ocr/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(bare, { recursive: true, force: true });
+      rmSync(wrong, { recursive: true, force: true });
     }
   });
 });

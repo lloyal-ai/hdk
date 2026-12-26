@@ -57,7 +57,6 @@ export type Family = keyof typeof FAMILIES;
 /** The families that serve one thing: what its reader states a configuration for. */
 export type FamilyServing<S extends Served> = { [F in Family]: (typeof FAMILIES)[F]['serves'] extends S ? F : never }[Family];
 
-
 /** What an archive says about itself. */
 const ManifestSchema = z.object({
   version: z.literal(1),
