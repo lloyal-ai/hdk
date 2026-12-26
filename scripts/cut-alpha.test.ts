@@ -39,27 +39,23 @@ describe('planAlphas', () => {
     // stayed green while the cutter stamped 4.0.0. A golden that cannot see
     // the table it is a golden OF proves nothing.
     const registry: Record<string, string> = {
-      '@lloyal-labs/sdk': '3.1.0', '@lloyal-labs/lloyal-agents': '5.5.1', '@lloyal-labs/rig': '5.5.0',
-      '@lloyal-labs/dev-tools': '0.4.3', '@lloyal-labs/lloyal.node': '3.1.1', '@lloyal-labs/binding': '0.1.0',
-      '@lloyal-labs/host': '0.1.0', '@lloyal-labs/relay': '0.1.0', '@lloyal-labs/live': '0.1.0',
+      '@lloyal-labs/lloyal-agents': '9.0.0', '@lloyal-labs/rig': '9.0.0',
+      '@lloyal-labs/lloyal.node': '4.6.0', '@lloyal-labs/binding': '0.7.0',
+      '@lloyal-labs/host': '0.7.0', '@lloyal-labs/relay': '0.5.0', '@lloyal-labs/live': '0.2.0',
+      '@lloyal-labs/media': '0.6.0', '@lloyal-labs/ui': '0.6.0', '@lloyal-labs/desktop': '0.6.0',
     };
     const manifests: Record<string, { name: string; version: string }> = {
-      'packages/media': { name: '@lloyal-labs/media', version: '0.1.0' },
-      'packages/sdk': { name: '@lloyal-labs/sdk', version: '3.1.0' },
-      'packages/agents': { name: '@lloyal-labs/lloyal-agents', version: '5.5.1' },
-      'packages/rig': { name: '@lloyal-labs/rig', version: '5.5.0' },
-      'packages/binding': { name: '@lloyal-labs/binding', version: '0.1.0' },
-      'packages/live': { name: '@lloyal-labs/live', version: '0.1.0' },
-      'packages/dev-tools': { name: '@lloyal-labs/dev-tools', version: '0.4.3' },
+      'packages/media': { name: '@lloyal-labs/media', version: '0.6.0' },
+      'packages/agents': { name: '@lloyal-labs/lloyal-agents', version: '9.0.0' },
+      'packages/rig': { name: '@lloyal-labs/rig', version: '9.0.0' },
+      'packages/binding': { name: '@lloyal-labs/binding', version: '0.7.0' },
+      'packages/live': { name: '@lloyal-labs/live', version: '0.2.0' },
       // Published and STABLE, so `nextBase` bumps rather than holding a base: they move for their
-      // binding pin, not for code of their own.
-      'packages/host': { name: '@lloyal-labs/host', version: '0.1.0' },
-      'packages/relay': { name: '@lloyal-labs/relay', version: '0.1.0' },
-      // Never published: absent from `registry` above, so `view` throws 404 and the fallback reads the
-      // manifest. Their triples already carry a prerelease, which is what keeps cut N at 0.1.0-alpha.N
-      // instead of bumping to 0.2.0 — the same branch media relies on, exercised here for a 404.
-      'packages/ui': { name: '@lloyal-labs/ui', version: '0.1.0-alpha.0' },
-      'packages/desktop': { name: '@lloyal-labs/desktop', version: '0.1.0-alpha.0' },
+      // binding/media pins, not for code of their own.
+      'packages/host': { name: '@lloyal-labs/host', version: '0.7.0' },
+      'packages/relay': { name: '@lloyal-labs/relay', version: '0.5.0' },
+      'packages/ui': { name: '@lloyal-labs/ui', version: '0.6.0' },
+      'packages/desktop': { name: '@lloyal-labs/desktop', version: '0.6.0' },
     };
     const view = (name: string) => { if (name in registry) return registry[name]; throw e404; };
     const alphas = planAlphas({
@@ -68,18 +64,15 @@ describe('planAlphas', () => {
       view,
     });
     expect(alphas).toEqual({
-      '@lloyal-labs/media': '0.2.0-alpha.1',
-      '@lloyal-labs/sdk': '4.0.0-alpha.1',
-      '@lloyal-labs/lloyal-agents': '6.0.0-alpha.1',
-      '@lloyal-labs/rig': '6.0.0-alpha.1',
-      '@lloyal-labs/binding': '0.2.0-alpha.1',
-      '@lloyal-labs/live': '0.2.0-alpha.1',
-      '@lloyal-labs/host': '0.2.0-alpha.1',
-      '@lloyal-labs/relay': '0.2.0-alpha.1',
-      '@lloyal-labs/dev-tools': '0.5.0-alpha.1',
-      '@lloyal-labs/ui': '0.1.0-alpha.1',
-      '@lloyal-labs/desktop': '0.1.0-alpha.1',
-      '@lloyal-labs/lloyal.node': '3.2.0-alpha.1',
+      '@lloyal-labs/media': '0.7.0-alpha.1',
+      '@lloyal-labs/lloyal-agents': '9.1.0-alpha.1',
+      '@lloyal-labs/rig': '9.1.0-alpha.1',
+      '@lloyal-labs/binding': '0.8.0-alpha.1',
+      '@lloyal-labs/live': '0.3.0-alpha.1',
+      '@lloyal-labs/host': '0.8.0-alpha.1',
+      '@lloyal-labs/relay': '0.6.0-alpha.1',
+      '@lloyal-labs/ui': '0.7.0-alpha.1',
+      '@lloyal-labs/desktop': '0.7.0-alpha.1',
     });
   });
 
@@ -257,14 +250,14 @@ describe('the abilities admit the set', () => {
   const RUNS_ON_STABLE = new Set<string>([]);
 
   it('every ability peer on a set member admits the version the NEXT cut stamps, and the stable where it claims to', () => {
-    // Registry before this arc: sdk 5.4.0, agents 8.4.1, media 0.5.1, rig 8.3.1, binding 0.6.0,
-    // live 0.1.0 and lloyal.node 4.5.0. CUTS and EXTERNAL plan the next alpha set and every
-    // ability peer must admit that stamped prerelease.
+    // Registry before this arc: sdk 6.0.0, agents 9.0.0, media 0.6.0, rig 9.0.0, binding 0.7.0,
+    // live 0.2.0, ui 0.6.0, desktop 0.6.0, host 0.7.0, relay 0.5.0 and lloyal.node 4.6.0.
+    // CUTS and EXTERNAL plan the next alpha set and every ability peer must admit that stamped prerelease.
     const registry: Record<string, string> = {
-      '@lloyal-labs/sdk': '5.4.0', '@lloyal-labs/lloyal-agents': '8.4.1', '@lloyal-labs/rig': '8.3.1',
-      '@lloyal-labs/dev-tools': '0.7.0', '@lloyal-labs/lloyal.node': '4.5.0', '@lloyal-labs/binding': '0.6.0',
-      '@lloyal-labs/media': '0.5.1', '@lloyal-labs/host': '0.6.1', '@lloyal-labs/relay': '0.4.0',
-      '@lloyal-labs/ui': '0.5.0', '@lloyal-labs/desktop': '0.5.0', '@lloyal-labs/live': '0.1.0',
+      '@lloyal-labs/sdk': '6.0.0', '@lloyal-labs/lloyal-agents': '9.0.0', '@lloyal-labs/rig': '9.0.0',
+      '@lloyal-labs/dev-tools': '0.8.0', '@lloyal-labs/lloyal.node': '4.6.0', '@lloyal-labs/binding': '0.7.0',
+      '@lloyal-labs/media': '0.6.0', '@lloyal-labs/host': '0.7.0', '@lloyal-labs/relay': '0.5.0',
+      '@lloyal-labs/ui': '0.6.0', '@lloyal-labs/desktop': '0.6.0', '@lloyal-labs/live': '0.2.0',
     };
     const enginePinCuts = CUTS;
     const enginePinExternal = EXTERNAL;

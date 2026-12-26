@@ -27,11 +27,13 @@ export function loadWorkspaceRelease(root) {
 }
 
 const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'devDependencies', 'optionalDependencies'];
+/** The native binding is always audited as an external, even in an arc that does not cut it. */
+const ALWAYS_AUDITED_EXTERNAL = '@lloyal-labs/lloyal.node';
 
 export function auditWorkspaceRelease({ manifests, lock, externals = EXTERNAL }) {
   const violations = [];
   const byName = new Map(manifests.map(({ pkg }) => [pkg.name, pkg]));
-  const externalNames = new Set(Object.keys(externals));
+  const externalNames = new Set([ALWAYS_AUDITED_EXTERNAL, ...Object.keys(externals)]);
   const lockEntry = (name) => lock.packages[`node_modules/${name}`];
 
   const checkEdge = (where, field, name, range) => {

@@ -4,42 +4,36 @@
  * about a cut is decidable here, and tested without a registry or a checkout.
  */
 
-/** What this arc touched → how far its next version moves. agents is a
- *  MAJOR: the arc removed 18 public exports (the content vocabulary moved
- *  to @lloyal-labs/media). sdk is a MAJOR: SessionContext gained required
- *  members (tokenToBytes, supportsVision/Audio, the multimodal natives) and
- *  decodeRcOf became decodeErrorOf — a third-party context stops
- *  type-checking, so this is not a minor. rig is a MAJOR: its public
- *  initializeHarness and served-host context types now require the SDK 6
- *  SessionContext, so SDK 5 consumers fail to type-check after a minor update.
+/** What this arc touched → how far its next version moves. OCR and the live
+ *  frame/attention additions are additive: media, agents, rig, binding, live
+ *  and ui move a minor. host, relay and desktop ship no new code this arc;
+ *  they move because their published manifests pin the binding/media minors.
  *
  *  Exported so the golden test reads THIS table rather than a copy of it: a
  *  copy once said sdk was a minor while this said major, and stayed green.
  *  @type {Record<string, 'major' | 'minor'>} */
 export const CUTS = {
   'packages/media': 'minor',
-  'packages/sdk': 'major',
-  'packages/agents': 'major',
-  'packages/rig': 'major',
+  'packages/agents': 'minor',
+  'packages/rig': 'minor',
   'packages/binding': 'minor',
   'packages/live': 'minor',
   // host and relay ship no new code this arc. They are here because their
-  // PUBLISHED manifests pin `binding ^0.1.0`, and a caret cannot match a
-  // prerelease: with binding at 0.2.0-alpha.N a consumer installs the stamped
-  // binding at the top AND a stale 0.1.0 nested under host, which rig depends
-  // on. The cutter already rewrites their pins in the working tree, but a held
-  // version is skipped by the publish loop's exists-guard, so the rewrite never
-  // reaches the registry. Moving them is what ships it.
+  // published manifests pin the binding/media minors, and a caret cannot
+  // match a prerelease: with binding at 0.8.0-alpha.N a consumer installs the
+  // stamped binding at the top AND a stale 0.7.0 nested under host, which rig
+  // depends on. The cutter already rewrites their pins in the working tree,
+  // but a held version is skipped by the publish loop's exists-guard, so the
+  // rewrite never reaches the registry. Moving them is what ships it.
   'packages/host': 'minor',
   'packages/relay': 'minor',
-  'packages/dev-tools': 'minor',
   'packages/ui': 'minor',
   'packages/desktop': 'minor',
 };
-/** Cross-repo deps that are ALSO being cut this arc (rig depends on the
- *  binding). Must match lloyal.node's own cut level.
+/** Cross-repo deps that are ALSO being cut this arc. This arc changes no
+ *  cross-repo package, so the cutter leaves lloyal.node at its published stable.
  *  @type {Record<string, 'major' | 'minor'>} */
-export const EXTERNAL = { '@lloyal-labs/lloyal.node': 'minor' };
+export const EXTERNAL = {};
 
 /**
  * The cut's package list for `planAlphas`, from the tables and a manifest
