@@ -355,12 +355,13 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits }) {
+      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits; reusedContent?: string }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         assertAudioAdmission(entries.map((entry) => entry.input), opts?.audioLimits);
         return yield* action<ClosedTurnOutcome>((resolve, reject) => {
           const req: ClosedTurnRequest = {
             kind: 'closedTurn', content,
+            ...(opts?.reusedContent !== undefined ? { reusedContent: opts.reusedContent } : {}),
             entries: entries.map((entry) => ({
               ...entry,
               input: snapshotMultimodalInput(entry.input),
@@ -507,8 +508,9 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           if (req.plan && req.planEntryIndexes?.length === freshIndexes.length
               && req.planEntryIndexes.every((index, position) => index === freshIndexes[position])) return;
           if (fresh.length === 0) {
-            const tokens = buildUserDelta(ctx, req.content, { closed: true }).tokens;
-            req.plan = { rail: 'token', tokens, cells: tokens.length, alreadyLive: req.entries.length > 0 };
+            const content = req.entries.length > 0 ? (req.reusedContent ?? req.content) : req.content;
+            const tokens = buildUserDelta(ctx, content, { closed: true }).tokens;
+            req.plan = { rail: 'token', tokens, cells: tokens.length, alreadyLive: req.entries.length > 0, content };
           } else {
             const delta = buildUserDeltaMultimodal(ctx, req.content, fresh.map(({ entry }) => entry.input), {
               closed: true,

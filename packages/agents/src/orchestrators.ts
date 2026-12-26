@@ -109,7 +109,7 @@ export interface PoolContext {
   appendClosedTurnToSpine(
     content: string,
     entries: readonly ClosedTurnEntry[],
-    opts?: { audioLimits?: AudioLimits },
+    opts?: { audioLimits?: AudioLimits; reusedContent?: string },
   ): Operation<ClosedTurnOutcome>;
 
   /**

@@ -139,6 +139,19 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(run.ctx._branchLedger(run.rootHandle).filter((r) => r.kind === 'media')).toHaveLength(1);
   });
 
+  it('appends reusedContent when every keyed entry is already live', async () => {
+    let moved = 0;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      yield* ctx.appendClosedTurnToSpine('full note', [{ input: image, mediaKey: 'obs-1' }]);
+      moved = (yield* ctx.appendClosedTurnToSpine('full note', [{ input: image, mediaKey: 'obs-1' }], { reusedContent: 'short note' })).moved;
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(run.ctx.multimodalPrefills).toHaveLength(1);
+    const note = run.traceEvents.find((e) => e.type === 'spine:closedNote') as { userContent?: string } | undefined;
+    expect(note?.userContent).toBe('short note');
+    expect(moved).toBeGreaterThan(0);
+  });
+
   it('caches a closed-turn plan while unrelated placement revisions change', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* spawn(function* () { yield* ctx.appendClosedTurnToSpine('first', [{ input: image, mediaKey: 'obs-1' }]); });
