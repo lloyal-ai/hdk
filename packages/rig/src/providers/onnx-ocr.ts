@@ -139,7 +139,7 @@ export function createOnnxOcr(
     const active = createInFlight();
     const controllers = new Set<AbortController>();
     // Registered after both acquisitions, so owner teardown drains reads before the sessions are released.
-    // Reads are serialized at the service boundary: one OCR holds at most one media decode permit across its
+    // Reads are serialized within this OCR service: one read holds at most one media decode permit across its
     // ONNX inference, leaving the rest of the process-wide gate for live frame uploads and document work.
     yield* ensure(() => {
       closing = true;

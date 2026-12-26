@@ -43,8 +43,9 @@ export interface LiveCommandsOptions extends TranscriptionPolicy {
   /** What the harness does on a stream. It is run once for each stream that opens, handed the stream, and ended
    *  with it: whatever it started on the stream goes when the stream does. */
   join?: (stream: LiveStream, context: LiveJoinContext) => Operation<void>;
-  /** Whether the live consumer reads the 1280px detail frame and supplies its OCR text. Only then is the `ocr`
-   *  capability advertised and screen capture allowed to use 640px prefill frames. */
+  /** Whether the live consumer reads the 1280px detail frame and supplies its OCR text. Only when the harness
+   *  also has vision and sets this is the `ocr` capability advertised and screen capture allowed to use 640px
+   *  prefill frames. */
   ocrDetail?: boolean;
 }
 

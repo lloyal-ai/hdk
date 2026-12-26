@@ -30,7 +30,7 @@ class Tensor {
 }
 
 /** A detector that marks one horizontal band, and a recogniser that answers "AB". */
-function fakeEngine(opts: { recWait?: Promise<void> } = {}) {
+function fakeEngine(opts: { recWait?: Promise<void>; mapStride?: { x?: number; y?: number } } = {}) {
   const opened: string[] = [];
   const released: string[] = [];
   let recCalls = 0;
@@ -49,12 +49,21 @@ function fakeEngine(opts: { recWait?: Promise<void> } = {}) {
             fed.push({ path, dims: tensor.dims });
             if (det) {
               const [, , h, w] = tensor.dims as [number, number, number, number];
-              const data = new Float32Array(h * w);
+              const mw = Math.floor(w / (opts.mapStride?.x ?? 1));
+              const mh = Math.floor(h / (opts.mapStride?.y ?? 1));
+              const data = new Float32Array(mw * mh);
               // Two widely separated regions on the same visual row, with the right one a pixel higher, must stay
               // separate lines and still be ordered left then right.
-              for (let y = 16; y < 24; y += 1) for (let x = 2; x < 10; x += 1) data[y * w + x] = 0.9;
-              for (let y = 15; y < 23; y += 1) for (let x = w - 10; x < w - 2; x += 1) data[y * w + x] = 0.9;
-              return { fetch_name_0: { data, dims: [1, 1, h, w] } };
+              const bandH = Math.max(2, Math.round(mh * 0.125));
+              const top = Math.round(mh * 0.25);
+              const high = top - Math.max(1, Math.round(mh * 0.015625));
+              const left0 = Math.max(1, Math.round(mw * 0.03125));
+              const left1 = Math.max(left0 + 2, Math.round(mw * 0.15625));
+              const right0 = Math.max(left1 + 2, mw - Math.max(2, Math.round(mw * 0.15625)));
+              const right1 = mw - Math.max(1, Math.round(mw * 0.03125));
+              for (let y = top; y < top + bandH; y += 1) for (let x = left0; x < left1; x += 1) data[y * mw + x] = 0.9;
+              for (let y = high; y < high + bandH; y += 1) for (let x = right0; x < right1; x += 1) data[y * mw + x] = 0.9;
+              return { fetch_name_0: { data, dims: [1, 1, mh, mw] } };
             }
             if (opts.recWait) await opts.recWait;
             const t = 4;
@@ -95,6 +104,29 @@ describe('OCR on the ONNX runtime', () => {
       expect(engine.fed[0]?.dims).toEqual([1, 3, 64, 64]);
       expect(engine.fed.slice(1).every((f) => f.dims.slice(0, 3).join(',') === '1,3,48')).toBe(true);
       expect(engine.fed).toHaveLength(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('scales detector boxes from the returned map dimensions, not the resized input', async () => {
+    const dir = materialised();
+    const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
+    try {
+      const store = new FileAttachmentStore(mediaRoot);
+      const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#ffffff' } }).png().toBuffer();
+      const rep = store.putBlob(new Uint8Array(png), 'image/png');
+      const image = store.putAttachment({ representations: [rep] });
+      const engine = fakeEngine({ mapStride: { x: 2 } });
+      await run(function* () {
+        yield* Attachments.set(store);
+        const ocr = yield* createOnnxOcr(dir, {}, { load: () => engine.module });
+        const reading = yield* ocr.read(image);
+        expect(reading.text).toBe('AB\nCD');
+      });
+      // A half-width map doubles the crop width when scaled back, so the recogniser's target width reflects the map.
+      expect(engine.fed[1]?.dims).toEqual([1, 3, 48, 48]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(mediaRoot, { recursive: true, force: true });

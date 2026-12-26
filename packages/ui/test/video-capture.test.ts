@@ -144,14 +144,14 @@ describe('the pixel-difference gate', () => {
     expect(gateProfileAtEdge({ lumaStep: 16, minPixels: 0 }, 1280).minPixels).toBe(0);
   });
 
-  it('scales a gate threshold to the edge it is evaluated at', () => {
-    const scaled = gateProfileAtEdge(SCREEN_GATE, 640);
-    expect(scaled.minPixels).toBe(40);
-    const before = new Uint8Array(640 * 360);
+  it('scales the screen gate threshold to the 1280 px gate edge', () => {
+    const scaled = gateProfileAtEdge(SCREEN_GATE, 1280);
+    expect(scaled.minPixels).toBe(160);
+    const before = new Uint8Array(1280 * 720);
     const partial = new Uint8Array(before.length);
-    for (let i = 0; i < 20; i += 1) partial[i] = 255;
+    for (let i = 0; i < 159; i += 1) partial[i] = 255;
     expect(gateFrame(before, partial, scaled).passed).toBe(false);
-    for (let i = 0; i < 40; i += 1) partial[i] = 255;
+    for (let i = 0; i < 160; i += 1) partial[i] = 255;
     expect(gateFrame(before, partial, scaled).passed).toBe(true);
   });
 
