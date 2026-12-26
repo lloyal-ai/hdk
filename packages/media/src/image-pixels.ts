@@ -68,10 +68,6 @@ export async function withRgbImage<T>(
         if (pixels > MAX_INPUT_PIXELS) {
           return Promise.reject(new RangeError(`resample: ${width}x${height} exceeds the ${MAX_INPUT_PIXELS}-pixel ceiling`));
         }
-        if (pixels > pixelBudget) {
-          return Promise.reject(new RangeError(`resample: this callback's ${MAX_INPUT_PIXELS}-pixel output budget is exhausted`));
-        }
-        pixelBudget -= pixels;
         if (region !== undefined) {
           const { left, top } = region;
           if (![left, top, region.width, region.height].every((n) => Number.isSafeInteger(n) && n >= 0) ||
@@ -80,12 +76,21 @@ export async function withRgbImage<T>(
             return Promise.reject(new RangeError('resample: region must lie within the image'));
           }
         }
+        if (pixels > pixelBudget) {
+          return Promise.reject(new RangeError(`resample: this callback's ${MAX_INPUT_PIXELS}-pixel output budget is exhausted`));
+        }
+        pixelBudget -= pixels;
         const work = (async () => {
-          let pipeline = sharpPipeline(sharp, decoded, { raw: { width: image.width, height: image.height, channels: 3 } });
-          if (region !== undefined) pipeline = pipeline.extract(region);
-          const resized = await pipeline.resize(width, height, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
-          if (opts.signal?.aborted) throw abortError('withRgbImage');
-          return rgbOf(resized.data, resized.info);
+          try {
+            let pipeline = sharpPipeline(sharp, decoded, { raw: { width: image.width, height: image.height, channels: 3 } });
+            if (region !== undefined) pipeline = pipeline.extract(region);
+            const resized = await pipeline.resize(width, height, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
+            if (opts.signal?.aborted) throw abortError('withRgbImage');
+            return rgbOf(resized.data, resized.info);
+          } catch (error) {
+            pixelBudget += pixels;
+            throw error;
+          }
         })();
         return inFlight.track(work);
       },

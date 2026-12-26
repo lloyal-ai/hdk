@@ -71,6 +71,46 @@ const ENGINE_FAMILIES: Record<FamilyServing<'ocr'>, {
 interface Component { x0: number; y0: number; x1: number; y1: number; n: number; }
 interface LineBox { x0: number; y0: number; x1: number; y1: number; }
 
+interface Bounds { x0: number; y0: number; x1: number; y1: number; }
+interface VerticalGroup<T extends Bounds> extends Bounds { items: T[]; }
+
+/** One vertical-overlap sweep: components/boxes are sorted by top edge and grouped while their vertical bands
+ *  overlap, with an optional horizontal join test. Groups above the current top retire; bounds update incrementally. */
+function verticalGroups<T extends Bounds>(
+  items: readonly T[],
+  overlapRatio: number,
+  join?: (item: T, group: VerticalGroup<T>) => boolean,
+): VerticalGroup<T>[] {
+  const active: VerticalGroup<T>[] = [];
+  const done: VerticalGroup<T>[] = [];
+  for (const item of [...items].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+    for (let i = active.length - 1; i >= 0; i -= 1) {
+      if (active[i]!.y1 <= item.y0) done.push(active.splice(i, 1)[0]!);
+    }
+    const height = item.y1 - item.y0;
+    let best: VerticalGroup<T> | undefined;
+    let bestOverlap = 0;
+    for (const group of active) {
+      const overlap = Math.min(item.y1, group.y1) - Math.max(item.y0, group.y0);
+      const minHeight = Math.min(height, group.y1 - group.y0);
+      if (overlap > minHeight * overlapRatio && overlap > bestOverlap && (!join || join(item, group))) {
+        best = group;
+        bestOverlap = overlap;
+      }
+    }
+    if (best) {
+      best.items.push(item);
+      best.x0 = Math.min(best.x0, item.x0);
+      best.x1 = Math.max(best.x1, item.x1);
+      best.y0 = Math.min(best.y0, item.y0);
+      best.y1 = Math.max(best.y1, item.y1);
+    } else {
+      active.push({ x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1, items: [item] });
+    }
+  }
+  return [...done, ...active].sort((a, b) => a.y0 - b.y0);
+}
+
 /** One OCR service on the ONNX runtime. A `resource()`: both sessions are released when the scope ends. */
 export function createOnnxOcr(
   modelDir: string,
@@ -167,41 +207,10 @@ export function createOnnxOcr(
         }
       }
       // Group character/word regions into horizontal text lines by vertical overlap and horizontal proximity.
-      // Components are sorted by top edge, so groups whose bottom is above the current component can be retired.
-      components.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
-      interface Group { x0: number; y0: number; x1: number; y1: number; }
-      const active: Group[] = [];
-      const groups: Group[] = [];
-      for (const c of components) {
-        for (let i = active.length - 1; i >= 0; i -= 1) {
-          if (active[i]!.y1 <= c.y0) {
-            groups.push(active[i]!);
-            active.splice(i, 1);
-          }
-        }
-        const cHeight = c.y1 - c.y0;
-        let best: Group | undefined;
-        let bestOverlap = 0;
-        for (const group of active) {
-          const overlap = Math.min(c.y1, group.y1) - Math.max(c.y0, group.y0);
-          const minHeight = Math.min(cHeight, group.y1 - group.y0);
-          const gap = Math.max(c.x0 - group.x1, group.x0 - c.x1, 0);
-          const near = gap <= Math.max(cHeight, group.y1 - group.y0) * terms.det.lineGap;
-          if (near && overlap > minHeight * terms.det.lineOverlap && overlap > bestOverlap) {
-            best = group;
-            bestOverlap = overlap;
-          }
-        }
-        if (best) {
-          best.x0 = Math.min(best.x0, c.x0);
-          best.x1 = Math.max(best.x1, c.x1);
-          best.y0 = Math.min(best.y0, c.y0);
-          best.y1 = Math.max(best.y1, c.y1);
-        } else {
-          active.push({ x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1 });
-        }
-      }
-      groups.push(...active);
+      const groups = verticalGroups(components, terms.det.lineOverlap, (c, group) => {
+        const gap = Math.max(c.x0 - group.x1, group.x0 - c.x1, 0);
+        return gap <= Math.max(c.y1 - c.y0, group.y1 - group.y0) * terms.det.lineGap;
+      });
       const sx = width / dw;
       const sy = height / dh;
       return groups.map((group) => ({
@@ -242,30 +251,7 @@ export function createOnnxOcr(
 
     /** Order lines by visual row (vertical overlap), then left-to-right within a row. */
     function orderLines(boxes: LineBox[]): LineBox[] {
-      interface Row { y0: number; y1: number; boxes: LineBox[]; }
-      const active: Row[] = [];
-      const done: Row[] = [];
-      for (const box of [...boxes].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
-        // Rows whose bottom is above this box's top can never overlap a later box: retire them from the sweep.
-        for (let i = active.length - 1; i >= 0; i -= 1) {
-          if (active[i]!.y1 <= box.y0) done.push(active.splice(i, 1)[0]!);
-        }
-        const height = box.y1 - box.y0;
-        const row = active.find((candidate) => {
-          const overlap = Math.min(box.y1, candidate.y1) - Math.max(box.y0, candidate.y0);
-          const minHeight = Math.min(height, candidate.y1 - candidate.y0);
-          return overlap > minHeight * 0.5;
-        });
-        if (row) {
-          row.boxes.push(box);
-          row.y0 = Math.min(row.y0, box.y0);
-          row.y1 = Math.max(row.y1, box.y1);
-        } else {
-          active.push({ y0: box.y0, y1: box.y1, boxes: [box] });
-        }
-      }
-      const rows = [...done, ...active].sort((a, b) => a.y0 - b.y0);
-      return rows.flatMap((row) => row.boxes.sort((a, b) => a.x0 - b.x0));
+      return verticalGroups(boxes, 0.5).flatMap((row) => row.items.sort((a, b) => a.x0 - b.x0));
     }
 
     async function recognize(bytes: Uint8Array, signal: AbortSignal): Promise<OcrReading> {
