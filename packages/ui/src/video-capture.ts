@@ -15,14 +15,15 @@ import type { Attachment, VideoGateProfile } from '@lloyal-labs/media';
 import type { LiveFrames, LiveTrack } from '@lloyal-labs/binding';
 import { captureLiveFrames } from '@lloyal-labs/media/client';
 
-/** The screen's gate at the 640 px frame edge: skips a caret blink (12-16 px) and catches a changed sender domain
- * (73 px). */
+/** The screen's gate, stated at the 640 px reference edge and run at the 1280 px detail edge: skips a caret blink
+ * (12-16 px) and catches a changed sender domain (73 px) at the reference edge. */
 export const SCREEN_GATE: VideoGateProfile = { lumaStep: 16, minPixels: 40 };
 
 /** A noise-tolerant default for a camera, overridable by the harness. */
 export const DEFAULT_CAMERA_GATE: VideoGateProfile = { lumaStep: 32, minPixels: 240 };
 
-/** Frame edge sent into the visual attention window; the 1280 detail stays out of the prefill for OCR and look. */
+/** Frame edge sent into the visual attention window: 640 px when OCR reads the 1280 detail, 1280 px screen fallback
+ * without OCR; detail stays 1280 for look. */
 const CAMERA_FRAME_EDGE_PX = 640;
 const SCREEN_FRAME_EDGE_PX = 1280;
 const OCR_SCREEN_FRAME_EDGE_PX = 640;

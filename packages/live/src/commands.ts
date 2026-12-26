@@ -96,11 +96,15 @@ export function useLiveCommands({ wire, retain, models = {}, listeners = [], per
     ];
     const speaking = carried.find((part) => part.speaking)?.speaking;
     const hearing = carried.flatMap((part) => part.listeners ?? []);
+    const offered = carried.flatMap((part) => part.offered ? [part.offered] : []);
+    const carriedSomething = speaking !== undefined || hearing.length > 0 || offered.some((offer) => 'vision' in offer);
     // A stream is offered where this session's placement can hand over its channel and something would be
-    // carried on it.
-    const serving: StreamServing | undefined = arriving && (speaking || hearing.length > 0 || vision) ? { speaking, listeners: hearing, ...(perception ? { perception } : {}), join } : undefined;
+    // carried on it; the derived carried pieces are the one statement of what can be carried.
+    const serving: StreamServing | undefined = arriving && carriedSomething
+      ? { speaking, listeners: hearing, ...(perception ? { perception } : {}), join }
+      : undefined;
     const capabilities: LiveCapabilities = serving
-      ? Object.assign({ enabled: true as const, retain: retentionOf(retain, false).advertise }, ...carried.map((part) => part.offered))
+      ? Object.assign({ enabled: true as const, retain: retentionOf(retain, false).advertise }, ...offered)
       : { enabled: false };
     const streams = new Map<string, Opened>();
 

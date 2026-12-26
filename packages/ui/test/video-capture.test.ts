@@ -1,6 +1,7 @@
 /**
  * The generic live video feeder: the source-parameterized pixel gate before JPEG, grouping at 1 fps, uploads of
- * the group at its source edge (640 px for both camera and screen) and the latest frame at 1280 px detail, and clean teardown.
+ * the group at its frame edge (640 px camera and OCR screen, 1280 px screen fallback), the latest frame at 1280 px
+ * detail, and clean teardown.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { suspend } from 'effection';
