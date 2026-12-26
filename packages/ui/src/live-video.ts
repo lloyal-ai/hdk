@@ -17,6 +17,8 @@ export interface LiveVideoOptions {
     groupSize?: 1 | 2;
     gates?: Partial<Record<VideoSourceKind, VideoGateProfile>>;
   };
+  /** Whether the harness reads screen text from the detail frame. */
+  ocr?: boolean;
   /** The active source, or null when video is off. */
   onState(source: VideoSourceKind | null): void;
   /** A capture that failed while the source was still active. */
@@ -40,7 +42,7 @@ interface Active {
   scope: ReturnType<typeof beginScope>;
 }
 
-export function liveVideo({ live, video, onState, onError }: LiveVideoOptions): LiveVideo {
+export function liveVideo({ live, video, ocr, onState, onError }: LiveVideoOptions): LiveVideo {
   let active: Active | undefined;
   const names = new Map<VideoSourceKind, number>();
   const nameOf = (source: VideoSourceKind): string => {
@@ -80,6 +82,7 @@ export function liveVideo({ live, video, onState, onError }: LiveVideoOptions): 
           origin,
           ...(video?.groupSize !== undefined ? { groupSize: video.groupSize } : {}),
           ...(video?.gates?.[source.source] !== undefined ? { profile: video.gates[source.source] } : {}),
+          ...(ocr ? { ocr: true } : {}),
           startedAt,
           onFrames: (payload) => { if (active === entry) live.frames(meta, payload); },
           onEnded: () => { if (active === entry) stopActive(true, true); },

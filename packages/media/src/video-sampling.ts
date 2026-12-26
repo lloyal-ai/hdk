@@ -229,6 +229,7 @@ interface CaptureGroupPolicy {
   groupSize: number;
   frameEdgePx: number;
   detailEdgePx?: number;
+  gateEdgePx?: number;
   mode: CaptureMode;
   /** Whether a trailing group smaller than `groupSize` is yielded at the end (clip sampling), or dropped (live). */
   flushPartial: boolean;
@@ -242,9 +243,17 @@ interface CapturedGroup {
   changedPixels?: number;
 }
 
+/** Paint one frame into a canvas of the given size; the only place captureGroups creates a canvas for drawing. */
+function paintFrame(frame: CanvasImageSource, width: number, height: number, readFrequently: boolean): { canvas: OffscreenCanvas; context: OffscreenCanvasRenderingContext2D } {
+  const canvas = new OffscreenCanvas(width, height);
+  const context = canvas.getContext('2d', readFrequently ? { willReadFrequently: true } : undefined)!;
+  context.drawImage(frame, 0, 0, width, height);
+  return { canvas, context };
+}
+
 /** The one live capture procedure: sample frames, size and encode them, gate them when asked, and group them. */
 async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolicy): AsyncGenerator<CapturedGroup> {
-  let group: { tMs: number; width: number; height: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
+  let group: { tMs: number; width: number; height: number; gateWidth: number; gateHeight: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
   let baseline: { luma: Uint8Array; width: number; height: number } | undefined;
   let previousTime: number | undefined;
   for await (const sample of sampledFrames(track, {
@@ -256,23 +265,28 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     let detail: OffscreenCanvas | undefined;
     let luma: Uint8Array | undefined;
     let size!: { width: number; height: number };
+    let gateSize!: { width: number; height: number };
     let resized = false;
     sample.copy((frame) => {
       size = fitEdge(frame.displayWidth, frame.displayHeight, policy.frameEdgePx);
-      resized = (group.length > 0 && (group[0]!.width !== size.width || group[0]!.height !== size.height))
-        || (baseline !== undefined && (baseline.width !== size.width || baseline.height !== size.height));
-      canvas = new OffscreenCanvas(size.width, size.height);
-      // Only the gated coarse canvas is read back for luma; a CPU-backed canvas avoids a GPU readback stall while
-      // a shared screen changes. Detail canvases are encoded only and keep the default backing.
-      const context = canvas.getContext('2d', policy.mode.kind === 'gated' ? { willReadFrequently: true } : undefined)!;
-      context.drawImage(frame, 0, 0, size.width, size.height);
-      if (policy.mode.kind === 'gated') luma = lumaFromRgba(context.getImageData(0, 0, size.width, size.height).data);
+      gateSize = policy.mode.kind === 'gated'
+        ? fitEdge(frame.displayWidth, frame.displayHeight, policy.gateEdgePx ?? policy.frameEdgePx)
+        : size;
+      resized = (group.length > 0 && (group[0]!.width !== size.width || group[0]!.height !== size.height ||
+          group[0]!.gateWidth !== gateSize.width || group[0]!.gateHeight !== gateSize.height))
+        || (baseline !== undefined && (baseline.width !== gateSize.width || baseline.height !== gateSize.height));
+      const sameGate = gateSize.width === size.width && gateSize.height === size.height;
+      const painted = paintFrame(frame, size.width, size.height, policy.mode.kind === 'gated' && sameGate);
+      canvas = painted.canvas;
+      if (policy.mode.kind === 'gated') {
+        const gate = sameGate ? painted : paintFrame(frame, gateSize.width, gateSize.height, true);
+        luma = lumaFromRgba(gate.context.getImageData(0, 0, gateSize.width, gateSize.height).data);
+      }
       const positionInGroup = resized ? 1 : group.length + 1;
       if (policy.detailEdgePx !== undefined && positionInGroup === policy.groupSize) {
         const detailSize = fitEdge(frame.displayWidth, frame.displayHeight, policy.detailEdgePx);
         if (detailSize.width !== size.width || detailSize.height !== size.height) {
-          detail = new OffscreenCanvas(detailSize.width, detailSize.height);
-          detail.getContext('2d')!.drawImage(frame, 0, 0, detailSize.width, detailSize.height);
+          detail = paintFrame(frame, detailSize.width, detailSize.height, false).canvas;
         }
       }
     });
@@ -285,9 +299,9 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       tMs = Math.max(previousTime === undefined ? 0 : previousTime + 1, Math.max(0, Math.round(policy.mode.now() - policy.mode.startedAt)));
       previousTime = tMs;
     }
-    const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(size.width, size.height)) : undefined;
+    const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(gateSize.width, gateSize.height)) : undefined;
     const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
-    group.push({ tMs, width: size.width, height: size.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
+    group.push({ tMs, width: size.width, height: size.height, gateWidth: gateSize.width, gateHeight: gateSize.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
     if (group.length === policy.groupSize) {
       const sending = group;
       group = [];
@@ -303,7 +317,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
-        if (policy.mode.kind === 'gated' && latest.luma) baseline = { luma: latest.luma, width: latest.width, height: latest.height };
+        if (policy.mode.kind === 'gated' && latest.luma) baseline = { luma: latest.luma, width: latest.gateWidth, height: latest.gateHeight };
       }
     }
   }
@@ -348,6 +362,7 @@ export interface LiveCapturePolicy {
   groupSize: number;
   frameEdgePx: number;
   detailEdgePx: number;
+  gateEdgePx?: number;
   profile: VideoGateProfile;
   startedAt: number;
   now?: () => number;
@@ -372,6 +387,7 @@ export async function* captureLiveFrames(
     groupSize: policy.groupSize,
     frameEdgePx: policy.frameEdgePx,
     detailEdgePx: policy.detailEdgePx,
+    ...(policy.gateEdgePx !== undefined ? { gateEdgePx: policy.gateEdgePx } : {}),
     mode: { kind: 'gated', profile: policy.profile, startedAt: policy.startedAt, now: policy.now ?? (() => Date.now()) },
     flushPartial: false,
     ...(policy.signal ? { signal: policy.signal } : {}),

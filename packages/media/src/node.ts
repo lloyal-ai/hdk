@@ -11,6 +11,7 @@
  */
 export { createImageIngress, DEFAULT_MAX_PIXELS, normalizeImage } from './image';
 export { withRgbImage } from './image-pixels';
+export { sharpNeeds } from './sharp';
 export type { RgbImage, ImageRegion, RgbImageOps } from './image-pixels';
 export { encodeVideoFrame } from './video-frame';
 export type { NormalizedImage, NormalizeImage, NormalizeOpts } from './image';

@@ -116,7 +116,7 @@ const USER = { track: 'user', participant: 'user' } as const;
 
 /** What a view hears: the one microphone every control shares. The last control to leave lets it go. */
 interface Listener extends LiveFeature<State> {
-  start(workletUrl: string, sampleRate: number, video?: ListeningOptions['video']): void;
+  start(workletUrl: string, sampleRate: number, video?: ListeningOptions['video'], ocr?: boolean): void;
   stop(): void;
   mute(muted: boolean, by: string): void;
   write(text: string, attachments?: LiveWrite['attachments']): void;
@@ -163,7 +163,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
   /** A call, from the gesture that started it: the microphone captured at the harness's rate and sent as the view's
    *  track, the harness's voice heard on an audio device of its own, and what is said captioned. Whatever it is
    *  told is about itself, so nothing it does needs to ask which call is in hand. */
-  function calling(workletUrl: string, sampleRate: number, videoOptions?: ListeningOptions['video']): Call {
+  function calling(workletUrl: string, sampleRate: number, videoOptions?: ListeningOptions['video'], ocr = false): Call {
     const scope = beginScope();
     // How far the harness's voice has sounded here is what tells the harness what was heard.
     const sound = liveSound(live, { played: (track, sample) => live.send({ type: 'played', track, sample }) });
@@ -172,6 +172,7 @@ function listenerOver(live: LiveStreamHandle): Listener {
     const video = liveVideo({
       live,
       ...(videoOptions !== undefined ? { video: videoOptions } : {}),
+      ...(ocr ? { ocr: true } : {}),
       onState: (source) => state.set({ ...state.get(), video: source }),
       onError: (error) => {
         if (phase === 'live') state.set({ ...state.get(), error: sentenceOf(error, 'The video could not be started.') });
@@ -289,11 +290,11 @@ function listenerOver(live: LiveStreamHandle): Listener {
       call = undefined;
       state.set(IDLE);
     }),
-    start(workletUrl, sampleRate, video) {
+    start(workletUrl, sampleRate, video, ocr = false) {
       if (call?.live()) return;
       // A call still finishing is over: this one is a stream of its own.
       call?.over();
-      call = calling(workletUrl, sampleRate, video);
+      call = calling(workletUrl, sampleRate, video, ocr);
     },
     stop() {
       call?.hangUp('idle');
@@ -324,6 +325,7 @@ export function useListening({ workletUrl, video }: ListeningOptions): Listening
   const live = useLive();
   const origin = useContentOrigin();
   const vision = live.capabilities?.enabled ? live.capabilities.vision : undefined;
+  const ocr = live.capabilities?.enabled ? live.capabilities.ocr === true : false;
   const videoEnabled = live.enabled === undefined ? undefined : live.enabled && vision === true;
   const videoAvailable = videoEnabled === true && available && origin !== null;
   return {
@@ -332,7 +334,10 @@ export function useListening({ workletUrl, video }: ListeningOptions): Listening
     ...state,
     videoEnabled,
     videoAvailable,
-    start: () => { if (available && capability) listener.start(workletUrl, capability.sampleRate, video); },
+    start: () => {
+      if (!available || !capability) return;
+      listener.start(workletUrl, capability.sampleRate, video, ocr);
+    },
     stop: listener.stop,
     mute: listener.mute,
     write: listener.write,

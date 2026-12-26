@@ -81,6 +81,8 @@ export type LiveCapabilities =
       transcription?: { model: string; sampleRate: number; bias: BiasMechanism };
       /** Present when the harness can see a view's video tracks. */
       vision?: true;
+      /** Present when the harness reads screen text from the 1280 detail frame; views may send 640px screen frames. */
+      ocr?: true;
     };
 
 /** One track kept when a retained stream closed, as it passed: a view's track as the engine received it, a voice's

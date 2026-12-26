@@ -20,6 +20,7 @@ import type { Service, ServiceMap, Trunk } from '../services';
 import type { TranscriptionRunner } from '../runtimes';
 import { catalogEntry } from '../models';
 import type { EmbeddingPooling } from '../retrieval';
+import { sharpNeeds } from '@lloyal-labs/media/node';
 import { createReranker } from './reranker';
 import { createEmbedder } from './embedding';
 import { createTranscriber } from './transcription';
@@ -186,7 +187,7 @@ export const providers: { [K in Service]: ProviderRow<K> } = {
     runtimes: {
       onnx: {
         archive: 'bundle',
-        needs: onnxNeeds,
+        needs: ({ env }) => onnxNeeds({ env }) ?? sharpNeeds(),
         bind: (artifact, block, _companion, env) => createOnnxOcr(artifact, block, { env }),
       },
     },

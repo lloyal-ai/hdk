@@ -5,6 +5,7 @@
  *
  *   LLOYAL_OCR_BUNDLE=…/pp-ocrv6-small.tar.gz \
  *   LLOYAL_OCR_IMAGE=…/screen.jpg \
+ *   LLOYAL_OCR_EXPECT='In Python' \
  *   LLOYAL_ONNX_MODULE=…/onnxruntime-node \
  *   npx vitest run packages/rig/test/onnx-ocr-real.test.ts
  *
@@ -22,7 +23,7 @@ import { createOnnxOcr } from '../src/providers/onnx-ocr';
 
 const { LLOYAL_OCR_BUNDLE: bundle, LLOYAL_OCR_IMAGE: imagePath, LLOYAL_OCR_EXPECT: expected } = process.env;
 
-describe.skipIf(!bundle || !imagePath)('the OCR provider, for real', () => {
+describe.skipIf(!bundle || !imagePath || !expected)('the OCR provider, for real', () => {
   it('opens a PP-OCRv6 bundle and reads the same image deterministically', async () => {
     const root = mkdtempSync(join(tmpdir(), 'onnx-ocr-'));
     const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
@@ -39,7 +40,7 @@ describe.skipIf(!bundle || !imagePath)('the OCR provider, for real', () => {
         expect(first.lines.length).toBeGreaterThan(0);
         expect(first.text.trim().length).toBeGreaterThan(0);
         expect(second.text).toBe(first.text);
-        if (expected !== undefined) expect(first.text).toContain(expected);
+        expect(first.text).toContain(expected!);
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

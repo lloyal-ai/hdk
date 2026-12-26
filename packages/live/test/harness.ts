@@ -13,7 +13,7 @@ import { Attachments, Trace } from '@lloyal-labs/lloyal-agents';
 import type { TraceEvent, TraceId, TraceWriter } from '@lloyal-labs/lloyal-agents';
 import type { AttachmentStore } from '@lloyal-labs/media';
 import { LiveChannelsCtx, Services } from '@lloyal-labs/rig';
-import type { CommandGroup, Speech, SpeechEdge, Transcriber, Trunk, TurnDetector } from '@lloyal-labs/rig';
+import type { CommandGroup, Ocr, Speech, SpeechEdge, Transcriber, Trunk, TurnDetector } from '@lloyal-labs/rig';
 import { useLiveCommands } from '../src/commands';
 import type { LiveCommandsOptions } from '../src/commands';
 import type { LiveFact } from '../src/stream';
@@ -148,6 +148,8 @@ export async function session(
     turns?: TurnDetector;
     /** The trunk's sight, where the harness can see, or none. */
     vision?: Trunk;
+    /** The OCR service, where the harness reads detail frames, or none. */
+    ocr?: Ocr;
     /** The content store the harness has installed, or none. */
     attachments?: AttachmentStore;
     /** What the harness passes the live group beyond its wire. */
@@ -170,6 +172,7 @@ export async function session(
       ...(setup.transcription ? { transcription: setup.transcription } : {}),
       ...(setup.turns ? { 'transcription-turn-detection': setup.turns } : {}),
       ...(setup.vision ? { vision: setup.vision } : {}),
+      ...(setup.ocr ? { ocr: setup.ocr } : {}),
     });
     // The boot says where this session's stream channels arrive; a placement that can carry none says nothing.
     if (setup.shell !== false) yield* LiveChannelsCtx.set(channels);

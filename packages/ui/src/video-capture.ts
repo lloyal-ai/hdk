@@ -23,7 +23,9 @@ export const SCREEN_GATE: VideoGateProfile = { lumaStep: 16, minPixels: 40 };
 export const DEFAULT_CAMERA_GATE: VideoGateProfile = { lumaStep: 32, minPixels: 240 };
 
 /** Frame edge sent into the visual attention window; the 1280 detail stays out of the prefill for OCR and look. */
-const FRAME_EDGE_PX = 640;
+const CAMERA_FRAME_EDGE_PX = 640;
+const SCREEN_FRAME_EDGE_PX = 1280;
+const OCR_SCREEN_FRAME_EDGE_PX = 640;
 const DETAIL_EDGE_PX = 1280;
 
 /** A source kind, as the protocol names it. */
@@ -43,6 +45,8 @@ export interface VideoCaptureOptions {
   groupSize?: 1 | 2;
   /** Override the source's gate profile. */
   profile?: VideoGateProfile;
+  /** Whether the harness reads screen text from the detail frame; without it screen frames stay at 1280. */
+  ocr?: boolean;
   /** The track's clock origin in milliseconds; `announce()` records it at capture start. */
   startedAt: number;
   /** Wall clock reading used to stamp frames; tests hand in a clock. */
@@ -66,11 +70,14 @@ export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
     const track = source.track;
     const signal = yield* useAbortSignal();
     const screen = source.source === 'screen';
+    const frameEdgePx = screen ? (opts.ocr ? OCR_SCREEN_FRAME_EDGE_PX : SCREEN_FRAME_EDGE_PX) : CAMERA_FRAME_EDGE_PX;
+    const gateEdgePx = screen ? DETAIL_EDGE_PX : CAMERA_FRAME_EDGE_PX;
     const iterator = captureLiveFrames(track, {
       fps: 1,
       groupSize: opts.groupSize ?? 2,
-      frameEdgePx: FRAME_EDGE_PX,
+      frameEdgePx,
       detailEdgePx: DETAIL_EDGE_PX,
+      gateEdgePx,
       profile: opts.profile ?? (screen ? SCREEN_GATE : DEFAULT_CAMERA_GATE),
       startedAt: opts.startedAt,
       ...(opts.now ? { now: opts.now } : {}),

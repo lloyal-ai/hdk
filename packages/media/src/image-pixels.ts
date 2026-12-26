@@ -6,6 +6,7 @@
  * @category Media
  */
 import { abortError } from './gate';
+import { SHARP_MISSING } from './sharp';
 import { withGatedImage, sharpPipeline, MAX_INPUT_PIXELS } from './gated-image';
 
 /** Decoded 8-bit RGB pixels, row-major. */
@@ -41,7 +42,7 @@ export async function withRgbImage<T>(
 ): Promise<T> {
   return withGatedImage(bytes, {
     ...(opts.signal ? { signal: opts.signal } : {}),
-    missing: 'withRgbImage: `sharp` is not installed. Add it to the harness that reads images (npm i sharp).',
+    missing: SHARP_MISSING,
   }, async (sharp, input) => {
     const { data, info } = await input
       .rotate()
@@ -51,30 +52,44 @@ export async function withRgbImage<T>(
       .toBuffer({ resolveWithObject: true });
     if (opts.signal?.aborted) throw abortError('withRgbImage');
     const image = rgbOf(data, info);
+    const decoded = data;
+    let closed = false;
+    const pending = new Set<Promise<unknown>>();
     const ops: RgbImageOps = {
-      async resample(width, height, region) {
-        if (opts.signal?.aborted) throw abortError('withRgbImage');
+      resample(width, height, region) {
+        if (closed) return Promise.reject(new Error('withRgbImage: resample after the image was closed'));
+        if (opts.signal?.aborted) return Promise.reject(abortError('withRgbImage'));
         if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
-          throw new RangeError('resample: width and height must be positive safe integers');
+          return Promise.reject(new RangeError('resample: width and height must be positive safe integers'));
         }
         if (width * height > MAX_INPUT_PIXELS) {
-          throw new RangeError(`resample: ${width}x${height} exceeds the ${MAX_INPUT_PIXELS}-pixel ceiling`);
+          return Promise.reject(new RangeError(`resample: ${width}x${height} exceeds the ${MAX_INPUT_PIXELS}-pixel ceiling`));
         }
         if (region !== undefined) {
           const { left, top } = region;
           if (![left, top, region.width, region.height].every((n) => Number.isSafeInteger(n) && n >= 0) ||
               region.width === 0 || region.height === 0 ||
               left + region.width > image.width || top + region.height > image.height) {
-            throw new RangeError('resample: region must lie within the image');
+            return Promise.reject(new RangeError('resample: region must lie within the image'));
           }
         }
-        let pipeline = sharpPipeline(sharp, Buffer.from(image.data), { raw: { width: image.width, height: image.height, channels: 3 } });
-        if (region !== undefined) pipeline = pipeline.extract(region);
-        const resized = await pipeline.resize(width, height, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
-        if (opts.signal?.aborted) throw abortError('withRgbImage');
-        return rgbOf(resized.data, resized.info);
+        const work = (async () => {
+          let pipeline = sharpPipeline(sharp, decoded, { raw: { width: image.width, height: image.height, channels: 3 } });
+          if (region !== undefined) pipeline = pipeline.extract(region);
+          const resized = await pipeline.resize(width, height, { fit: 'fill' }).raw().toBuffer({ resolveWithObject: true });
+          if (opts.signal?.aborted) throw abortError('withRgbImage');
+          return rgbOf(resized.data, resized.info);
+        })();
+        pending.add(work);
+        void work.then(() => pending.delete(work), () => pending.delete(work));
+        return work;
       },
     };
-    return await use(image, ops);
+    try {
+      return await use(image, ops);
+    } finally {
+      closed = true;
+      await Promise.allSettled([...pending]);
+    }
   });
 }

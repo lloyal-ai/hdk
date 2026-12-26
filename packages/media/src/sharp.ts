@@ -13,3 +13,16 @@ export function loadSharp(missing: string): typeof import('sharp').default {
     throw new Error(missing);
   }
 }
+
+/** One message for the optional sharp peer, shared by preflight and the pixel boundary. */
+export const SHARP_MISSING = 'image decoding needs the sharp addon: npm i sharp';
+
+/** Why this machine cannot decode images, or undefined when sharp is installed. */
+export function sharpNeeds(): string | undefined {
+  try {
+    loadSharp(SHARP_MISSING);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}

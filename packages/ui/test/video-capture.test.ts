@@ -184,6 +184,7 @@ describe('capturing a live video track', () => {
       source: { source: 'screen', track },
       origin: 'http://content',
       groupSize: 2,
+      ocr: true,
       startedAt: 1000,
       now: () => { const value = now; now += 1000; return value; },
       onFrames: (payload) => sent.push(payload),
@@ -199,12 +200,37 @@ describe('capturing a live video track', () => {
     expect(sent[0]!.changedPixels).toBeUndefined();
     expect(sent[1]!.times).toEqual([4000, 5000]);
     expect(sent[1]!.roots).toHaveLength(2);
-    expect(sent[1]!.changedPixels).toBe(640 * 360);
+    expect(sent[1]!.changedPixels).toBe(1280 * 720);
     expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([640, 640, 1280, 640, 640, 1280]);
     expect(sent[0]!.detail).not.toBe(sent[0]!.roots.at(-1));
     expect(sent[1]!.detail).not.toBe(sent[1]!.roots.at(-1));
     expect(uploads.every((upload) => upload.origin === 'http://content' && upload.signal !== undefined)).toBe(true);
     expect(frames.every((f) => f.closes === 1)).toBe(true);
+  });
+
+  it('keeps 1280 px screen frames when the harness has no OCR service', async () => {
+    installIngest();
+    const frames = [frame(1, 0, 10), frame(2, 1_000_000, 10), frame(3, 2_000_000, 200), frame(4, 3_000_000, 10)];
+    installFrames(frames);
+    const track = fakeTrack();
+    const sent: Omit<LiveFrames, 'type' | 'track'>[] = [];
+    let now = 1000;
+    const scope = beginScope();
+    const task = scope.run(function* () { yield* videoCapture({
+      source: { source: 'screen', track },
+      origin: 'http://content',
+      groupSize: 2,
+      startedAt: 1000,
+      now: () => { const value = now; now += 1000; return value; },
+      onFrames: (payload) => sent.push(payload),
+      onEnded: () => {},
+    }); yield* suspend(); });
+    await until(() => sent.length === 2);
+    await scope.halt();
+    await task.catch(() => {});
+    expect(uploads.map((upload) => widthOf(upload.bytes))).toEqual([1280, 1280, 1280, 1280]);
+    expect(sent[0]!.detail).toBe(sent[0]!.roots.at(-1));
+    expect(sent[1]!.changedPixels).toBe(1280 * 720);
   });
 
   it('supports single-frame groups and a camera source', async () => {

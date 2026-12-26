@@ -77,7 +77,7 @@ interface Opened {
 export function useLiveCommands({ wire, retain, models = {}, listeners = [], perception, join, bias, transcript }: LiveCommandsOptions): Operation<CommandGroup<LiveCommand>> {
   return resource(function* (provide) {
     const owner = yield* useScope();
-    const { speech, transcription, 'transcription-turn-detection': turns, vision } = (yield* Services.get()) ?? {};
+    const { speech, transcription, 'transcription-turn-detection': turns, vision, ocr } = (yield* Services.get()) ?? {};
     const arriving = yield* LiveChannelsCtx.get();
     // Everything a stream would carry, each said once: a bound service brings how it is served and what is told
     // of it, and the harness's own listeners bring themselves.
@@ -92,6 +92,7 @@ export function useLiveCommands({ wire, retain, models = {}, listeners = [], per
       } : {},
       { listeners },
       ...(vision ? [{ offered: { vision: true as const } }] : []),
+      ...(ocr ? [{ offered: { ocr: true as const } }] : []),
     ];
     const speaking = carried.find((part) => part.speaking)?.speaking;
     const hearing = carried.flatMap((part) => part.listeners ?? []);

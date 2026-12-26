@@ -9,10 +9,10 @@
  * @category Rig
  */
 import { readFileSync } from 'node:fs';
-import { resource, useAbortSignal } from 'effection';
+import { ensure, resource } from 'effection';
 import type { Operation } from 'effection';
-import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import { materializeImages } from '@lloyal-labs/media';
+import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { withRgbImage } from '@lloyal-labs/media/node';
 import type { RgbImage, RgbImageOps } from '@lloyal-labs/media/node';
@@ -39,6 +39,7 @@ const ENGINE_FAMILIES: Record<FamilyServing<'ocr'>, {
     readonly std: readonly [number, number, number];
     readonly minPixels: number;
     readonly lineOverlap: number;
+    readonly lineGap: number;
     readonly minBox: number;
   };
   readonly rec: {
@@ -57,7 +58,7 @@ const ENGINE_FAMILIES: Record<FamilyServing<'ocr'>, {
     det: {
       maxSide: 1280, multiple: 32, threshold: 0.3,
       mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225],
-      minPixels: 6, lineOverlap: 0.45, minBox: 4,
+      minPixels: 6, lineOverlap: 0.45, lineGap: 2.5, minBox: 4,
     },
     rec: {
       height: 48, maxWidth: 3200, minWidth: 8,
@@ -94,6 +95,13 @@ export function createOnnxOcr(
     const detOutput = det.outputNames[0]!;
     const recInput = rec.inputNames[0]!;
     const recOutput = rec.outputNames[0]!;
+    let closing = false;
+    const active = new Set<Promise<OcrReading>>();
+    // Registered after both acquisitions, so owner teardown drains reads before the sessions are released.
+    yield* ensure(() => {
+      closing = true;
+      return waitUntilSettled(Promise.allSettled([...active]));
+    });
 
     /** RGB pixels to the BGR CHW float tensor the PaddleOCR models take, normalized by the family's mean/std. */
     function chwTensor(data: Uint8Array, width: number, height: number, mean: readonly [number, number, number], std: readonly [number, number, number]): Float32Array {
@@ -168,9 +176,13 @@ export function createOnnxOcr(
         for (const group of groups) {
           const gy0 = Math.min(...group.map((b) => b.y0));
           const gy1 = Math.max(...group.map((b) => b.y1));
+          const gx0 = Math.min(...group.map((b) => b.x0));
+          const gx1 = Math.max(...group.map((b) => b.x1));
           const overlap = Math.min(c.y1, gy1) - Math.max(c.y0, gy0);
           const minHeight = Math.min(cHeight, gy1 - gy0);
-          if (overlap > minHeight * terms.det.lineOverlap && overlap > bestOverlap) {
+          const gap = Math.max(c.x0 - gx1, gx0 - c.x1, 0);
+          const near = gap <= Math.max(cHeight, gy1 - gy0) * terms.det.lineGap;
+          if (near && overlap > minHeight * terms.det.lineOverlap && overlap > bestOverlap) {
             best = group;
             bestOverlap = overlap;
           }
@@ -259,10 +271,14 @@ export function createOnnxOcr(
 
     yield* provide({
       *read(image: Attachment): Operation<OcrReading> {
+        if (closing) throw new Error('onnx-ocr: the service is closing');
         const store = yield* Attachments.expect();
         const [bytes] = materializeImages(store, [image]);
-        const signal = yield* useAbortSignal();
-        return yield* waitUntilSettled(recognize(bytes, signal));
+        const controller = new AbortController();
+        const promise = recognize(bytes, controller.signal);
+        active.add(promise);
+        void promise.then(() => active.delete(promise), () => active.delete(promise));
+        return yield* waitUntilSettled(promise, () => controller.abort());
       },
     });
   });
