@@ -7,6 +7,7 @@
  */
 import { abortError } from './gate';
 import { SHARP_MISSING } from './sharp';
+import { createInFlight } from './in-flight';
 import { withGatedImage, sharpPipeline, MAX_INPUT_PIXELS } from './gated-image';
 
 /** Decoded 8-bit RGB pixels, row-major. */
@@ -54,7 +55,7 @@ export async function withRgbImage<T>(
     const image = rgbOf(data, info);
     const decoded = data;
     let closed = false;
-    const pending = new Set<Promise<unknown>>();
+    const inFlight = createInFlight();
     const ops: RgbImageOps = {
       resample(width, height, region) {
         if (closed) return Promise.reject(new Error('withRgbImage: resample after the image was closed'));
@@ -80,16 +81,14 @@ export async function withRgbImage<T>(
           if (opts.signal?.aborted) throw abortError('withRgbImage');
           return rgbOf(resized.data, resized.info);
         })();
-        pending.add(work);
-        void work.then(() => pending.delete(work), () => pending.delete(work));
-        return work;
+        return inFlight.track(work);
       },
     };
     try {
       return await use(image, ops);
     } finally {
       closed = true;
-      await Promise.allSettled([...pending]);
+      await inFlight.drain();
     }
   });
 }

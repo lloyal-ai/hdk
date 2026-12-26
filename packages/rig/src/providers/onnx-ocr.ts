@@ -14,7 +14,7 @@ import type { Operation } from 'effection';
 import { materializeImages } from '@lloyal-labs/media';
 import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
-import { withRgbImage } from '@lloyal-labs/media/node';
+import { createInFlight, withRgbImage } from '@lloyal-labs/media/node';
 import type { RgbImage, RgbImageOps } from '@lloyal-labs/media/node';
 import { Attachments } from '@lloyal-labs/lloyal-agents';
 import { at, readManifest } from '../model-files';
@@ -96,11 +96,11 @@ export function createOnnxOcr(
     const recInput = rec.inputNames[0]!;
     const recOutput = rec.outputNames[0]!;
     let closing = false;
-    const active = new Set<Promise<OcrReading>>();
+    const active = createInFlight();
     // Registered after both acquisitions, so owner teardown drains reads before the sessions are released.
     yield* ensure(() => {
       closing = true;
-      return waitUntilSettled(Promise.allSettled([...active]));
+      return waitUntilSettled(active.drain());
     });
 
     /** RGB pixels to the BGR CHW float tensor the PaddleOCR models take, normalized by the family's mean/std. */
@@ -275,9 +275,7 @@ export function createOnnxOcr(
         const store = yield* Attachments.expect();
         const [bytes] = materializeImages(store, [image]);
         const controller = new AbortController();
-        const promise = recognize(bytes, controller.signal);
-        active.add(promise);
-        void promise.then(() => active.delete(promise), () => active.delete(promise));
+        const promise = active.track(recognize(bytes, controller.signal));
         return yield* waitUntilSettled(promise, () => controller.abort());
       },
     });
