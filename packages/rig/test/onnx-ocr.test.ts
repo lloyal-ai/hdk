@@ -131,6 +131,38 @@ describe('OCR on the ONNX runtime', () => {
     }
   });
 
+  it('serializes reads so only one OCR inference holds a media decode permit at a time', async () => {
+    const dir = materialised();
+    const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
+    try {
+      const store = new FileAttachmentStore(mediaRoot);
+      const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#ffffff' } }).png().toBuffer();
+      const rep = store.putBlob(new Uint8Array(png), 'image/png');
+      const image = store.putAttachment({ representations: [rep] });
+      let release!: () => void;
+      const recWait = new Promise<void>((done) => { release = done; });
+      const engine = fakeEngine({ recWait });
+      await run(function* () {
+        yield* Attachments.set(store);
+        const ocr = yield* createOnnxOcr(dir, {}, { load: () => engine.module });
+        const first = yield* spawn(function* () { return yield* ocr.read(image); });
+        for (let i = 0; i < 200 && engine.fed.length < 2; i += 1) yield* sleep(1);
+        expect(engine.fed).toHaveLength(2);
+        const second = yield* spawn(function* () { return yield* ocr.read(image); });
+        yield* sleep(10);
+        expect(engine.fed).toHaveLength(2);
+        release();
+        const [a, b] = [yield* first, yield* second];
+        expect(a.text).toBe('AB\nCD');
+        expect(b.lines).toHaveLength(2);
+      });
+      expect(engine.fed).toHaveLength(6);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(mediaRoot, { recursive: true, force: true });
+    }
+  });
+
   it('drains an active read before releasing sessions when the owner closes', async () => {
     const dir = materialised();
     const mediaRoot = mkdtempSync(join(tmpdir(), 'onnx-ocr-media-'));
@@ -162,7 +194,8 @@ describe('OCR on the ONNX runtime', () => {
       expect(ended).toBe(false);
       expect(engine.released).toEqual([]);
       release();
-      await read;
+      const error = await read.catch((e: unknown) => e);
+      expect(error).toMatchObject({ name: 'AbortError' });
       await ending;
       expect(engine.released.map((path) => path.split('/').pop()).sort()).toEqual(['det.onnx', 'rec.onnx']);
     } finally {

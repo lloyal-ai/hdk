@@ -95,7 +95,7 @@ export function useLiveCommands({ wire, retain, models = {}, listeners = [], per
       } : {},
       { listeners },
       ...(vision ? [{ offered: { vision: true as const } }] : []),
-      ...(ocr && ocrDetail ? [{ offered: { ocr: true as const } }] : []),
+      ...(vision && ocr && ocrDetail ? [{ offered: { ocr: true as const } }] : []),
     ];
     const speaking = carried.find((part) => part.speaking)?.speaking;
     const hearing = carried.flatMap((part) => part.listeners ?? []);

@@ -12,11 +12,10 @@ import { readFileSync } from 'node:fs';
 import { ensure, resource } from 'effection';
 import type { Operation } from 'effection';
 import { materializeImages, sniffMediaType } from '@lloyal-labs/media';
-import { waitUntilSettled } from '@lloyal-labs/lloyal-agents';
+import { Attachments, makePermits, waitUntilSettled } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { createInFlight, withRgbImage } from '@lloyal-labs/media/node';
 import type { RgbImage, RgbImageOps } from '@lloyal-labs/media/node';
-import { Attachments } from '@lloyal-labs/lloyal-agents';
 import { at, readManifest } from '../model-files';
 import type { FamilyServing } from '../model-files';
 import type { AddonDeps } from './addon';
@@ -135,11 +134,16 @@ export function createOnnxOcr(
     const detOutput = det.outputNames[0]!;
     const recInput = rec.inputNames[0]!;
     const recOutput = rec.outputNames[0]!;
+    const gate = makePermits(1);
     let closing = false;
     const active = createInFlight();
+    const controllers = new Set<AbortController>();
     // Registered after both acquisitions, so owner teardown drains reads before the sessions are released.
+    // Reads are serialized at the service boundary: one OCR holds at most one media decode permit across its
+    // ONNX inference, leaving the rest of the process-wide gate for live frame uploads and document work.
     yield* ensure(() => {
       closing = true;
+      for (const controller of controllers) controller.abort();
       return waitUntilSettled(active.drain());
     });
 
@@ -167,9 +171,10 @@ export function createOnnxOcr(
       const out = await det.run({ [detInput]: new onnx.Tensor('float32', tensor, [1, 3, dh, dw]) });
       const map = out[detOutput];
       const dims = map?.dims;
-      if (!map || !dims || dims.length !== 4 || dims[1] !== 1) throw new Error('onnx-ocr: detector returned an unexpected shape');
+      if (!map || !dims || dims.length !== 4 || dims[0] !== 1 || dims[1] !== 1) throw new Error('onnx-ocr: detector returned an unexpected shape');
       const mw = dims[3]!;
       const mh = dims[2]!;
+      if (!Number.isSafeInteger(mw) || !Number.isSafeInteger(mh) || mw <= 0 || mh <= 0) throw new Error('onnx-ocr: detector returned an empty map');
       const prob = map.data as ArrayLike<number>;
       const seen = new Uint8Array(mw * mh);
       const components: Component[] = [];
@@ -211,8 +216,8 @@ export function createOnnxOcr(
         const gap = Math.max(c.x0 - group.x1, group.x0 - c.x1, 0);
         return gap <= Math.max(c.y1 - c.y0, group.y1 - group.y0) * terms.det.lineGap;
       });
-      const sx = width / dw;
-      const sy = height / dh;
+      const sx = width / mw;
+      const sy = height / mh;
       return groups.map((group) => ({
         x0: group.x0 * sx, y0: group.y0 * sy, x1: group.x1 * sx, y1: group.y1 * sy,
       })).filter((b) => b.x1 - b.x0 >= terms.det.minBox && b.y1 - b.y0 >= terms.det.minBox);
@@ -293,15 +298,23 @@ export function createOnnxOcr(
     yield* provide({
       *read(image: Attachment): Operation<OcrReading> {
         if (closing) throw new Error('onnx-ocr: the service is closing');
-        const store = yield* Attachments.expect();
-        const [bytes] = materializeImages(store, [image]);
-        const mediaType = sniffMediaType(bytes);
-        if (mediaType !== 'image/jpeg' && mediaType !== 'image/png') {
-          throw new Error(`ocr: ${mediaType} is not an OCR image format; use JPEG or PNG`);
-        }
-        const controller = new AbortController();
-        const promise = active.track(recognize(bytes, controller.signal));
-        return yield* waitUntilSettled(promise, () => controller.abort());
+        return yield* gate.hold(function* () {
+          if (closing) throw new Error('onnx-ocr: the service is closing');
+          const store = yield* Attachments.expect();
+          const [bytes] = materializeImages(store, [image]);
+          const mediaType = sniffMediaType(bytes);
+          if (mediaType !== 'image/jpeg' && mediaType !== 'image/png') {
+            throw new Error(`ocr: ${mediaType} is not an OCR image format; use JPEG or PNG`);
+          }
+          const controller = new AbortController();
+          controllers.add(controller);
+          try {
+            const promise = active.track(recognize(bytes, controller.signal));
+            return yield* waitUntilSettled(promise, () => controller.abort());
+          } finally {
+            controllers.delete(controller);
+          }
+        });
       },
     });
   });
