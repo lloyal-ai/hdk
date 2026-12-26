@@ -166,7 +166,7 @@ export interface ClosedTurnRequest {
   kind: 'closedTurn';
   content: string;
   /** What the turn appends when every keyed entry is already live; defaults to `content`. */
-  reusedContent?: string;
+  alreadyLiveContent?: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
   plan?: ClosedTurnPlan;
