@@ -226,10 +226,11 @@ describe('OCR on the ONNX runtime', () => {
         return yield* ocr.read(image);
       });
       try {
-        await sleep(5);
+        for (let i = 0; i < 200 && engine.fed.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+        expect(engine.fed).toHaveLength(2);
         let ended = false;
         const ending = destroy().then(() => { ended = true; });
-        await sleep(5);
+        await new Promise((resolve) => setTimeout(resolve, 5));
         expect(ended).toBe(false);
         expect(engine.released).toEqual([]);
         release();
