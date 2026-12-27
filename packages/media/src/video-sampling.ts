@@ -15,6 +15,7 @@
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input } from 'mediabunny';
 import { FRAME_JPEG_QUALITY } from './video';
 import { gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
+import type { CaptureStatus } from './capture-status';
 import type { VideoGateProfile } from './video-gate';
 import type { VideoSampling } from './video-format';
 import { clipDurationMs, fitEdge, sampleFrames, soundtrackWindows } from './clip';
@@ -235,6 +236,7 @@ interface CaptureGroupPolicy {
   flushPartial: boolean;
   signal?: AbortSignal;
   onEnded?: () => void;
+  onCaptureStatus?: (status: CaptureStatus) => void;
 }
 
 interface CapturedGroup {
@@ -256,6 +258,13 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
   let group: { tMs: number; width: number; height: number; gateWidth: number; gateHeight: number; luma?: Uint8Array; canvas: OffscreenCanvas; detail?: OffscreenCanvas; changedPixels: number; passed: boolean }[] = [];
   let baseline: { luma: Uint8Array; width: number; height: number } | undefined;
   let previousTime: number | undefined;
+  let sampled = 0;
+  let rejected = 0;
+  let lastSampleAt = 0;
+  let lastEmitAt: number | undefined;
+  const reportStatus = (): void => {
+    policy.onCaptureStatus?.({ sampled, rejected, lastSampleAt, ...(lastEmitAt !== undefined ? { lastEmitAt } : {}) });
+  };
   for await (const sample of sampledFrames(track, {
     fps: policy.fps,
     ...(policy.signal ? { signal: policy.signal } : {}),
@@ -301,7 +310,10 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     }
     const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(gateSize.width, gateSize.height)) : undefined;
     const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
+    sampled += 1;
+    lastSampleAt = tMs;
     group.push({ tMs, width: size.width, height: size.height, gateWidth: gateSize.width, gateHeight: gateSize.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
+    let out: CapturedGroup | undefined;
     if (group.length === policy.groupSize) {
       const sending = group;
       group = [];
@@ -311,15 +323,20 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
         const encoded = await encodeGroup(sending, policy.detailEdgePx !== undefined ? latest.detail : undefined);
         const detail = encoded.detail;
         if (!policy.signal?.aborted) {
-          yield {
+          lastEmitAt = latest.tMs;
+          out = {
             frames: encoded.frames,
             ...(detail ? { detail } : {}),
             ...(changedPixels !== undefined ? { changedPixels } : {}),
           };
         }
         if (policy.mode.kind === 'gated' && latest.luma) baseline = { luma: latest.luma, width: latest.gateWidth, height: latest.gateHeight };
+      } else {
+        rejected += 1;
       }
     }
+    reportStatus();
+    if (out) yield out;
   }
   if (policy.flushPartial && group.length > 0) {
     yield { frames: (await encodeGroup(group)).frames };
@@ -368,6 +385,7 @@ export interface LiveCapturePolicy {
   now?: () => number;
   signal?: AbortSignal;
   onEnded?: () => void;
+  onCaptureStatus?: (status: CaptureStatus) => void;
 }
 
 /**
@@ -392,6 +410,7 @@ export async function* captureLiveFrames(
     flushPartial: false,
     ...(policy.signal ? { signal: policy.signal } : {}),
     ...(policy.onEnded ? { onEnded: policy.onEnded } : {}),
+    ...(policy.onCaptureStatus ? { onCaptureStatus: policy.onCaptureStatus } : {}),
   })) {
     yield {
       frames: group.frames,

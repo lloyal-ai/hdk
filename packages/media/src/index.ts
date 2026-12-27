@@ -44,6 +44,7 @@ export { asTranscript, asVideoMeta, isMs, timelineRefusal, TRANSCRIPT_MEDIA_TYPE
 export type { Transcript, VideoMeta, VideoSampling } from './video-format';
 export { countChangedPixels, GATE_REFERENCE_EDGE_PX, gateFrame, gateProfileAtEdge, lumaFromRgba } from './video-gate';
 export type { VideoGateProfile } from './video-gate';
+export type { CaptureStatus } from './capture-status';
 
 // Reading a clip through any decoder: the decoder contract, and the procedure that samples,
 // stamps, mixes and cuts, written once against it. The page's decoder is in `./client`.

@@ -14,6 +14,7 @@ import { asAttachment, ingestMedia } from '@lloyal-labs/media';
 import type { Attachment, VideoGateProfile } from '@lloyal-labs/media';
 import type { LiveFrames, LiveTrack } from '@lloyal-labs/binding';
 import { captureLiveFrames } from '@lloyal-labs/media/client';
+import type { CaptureStatus } from '@lloyal-labs/media/client';
 
 /** The screen's gate, stated at the 640 px reference edge and run at the 1280 px detail edge: skips a caret blink
  * (12-16 px) and catches a changed sender domain (73 px) at the reference edge. */
@@ -54,6 +55,8 @@ export interface VideoCaptureOptions {
   now?: () => number;
   /** A complete, admitted group of frames ready to send on the live stream. */
   onFrames(payload: Omit<LiveFrames, 'type' | 'track'>): void;
+  /** Capture-side telemetry, including when no group passes the gate. */
+  onCaptureStatus?(status: CaptureStatus): void;
   /** The track ended under the feeder, or failed; the scope is expected to end. */
   onEnded(error?: unknown): void;
 }
@@ -84,6 +87,7 @@ export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
       ...(opts.now ? { now: opts.now } : {}),
       signal,
       onEnded: () => { if (!signal.aborted) opts.onEnded(new Error('The video track ended.')); },
+      ...(opts.onCaptureStatus ? { onCaptureStatus: opts.onCaptureStatus } : {}),
     })[Symbol.asyncIterator]();
 
     yield* ensure(function* () {

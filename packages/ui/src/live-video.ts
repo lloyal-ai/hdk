@@ -86,6 +86,7 @@ export function liveVideo({ live, video, onState, onError }: LiveVideoOptions): 
           ...(video?.ocr ? { ocr: true } : {}),
           startedAt,
           onFrames: (payload) => { if (active === entry) live.frames(meta, payload); },
+          onCaptureStatus: (status) => { if (active === entry) live.report({ kind: 'capture', track: meta.track, ...status }); },
           onEnded: () => { if (active === entry) stopActive(true, true); },
         });
         yield* suspend();

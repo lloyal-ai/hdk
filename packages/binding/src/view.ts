@@ -1,3 +1,4 @@
+import type { CaptureStatus } from '@lloyal-labs/media';
 import { isCount, isName } from './live-rules';
 
 /** What happened on the view's side of a stream, as the view saw it. */
@@ -13,6 +14,7 @@ export type LiveViewEvent =
   | { kind: 'output'; state: (typeof OUTPUT_STATES)[number]; sampleRate?: number; baseLatency?: number; outputLatency?: number }
   | { kind: 'scheduled'; track: string; startSample: number; samples: number; startsIn: number; queuedAhead: number }
   | { kind: 'dropped'; track: string; playedTo: number; samples: number; queuedAhead: number }
+  | ({ kind: 'capture'; track: string } & CaptureStatus)
   | { kind: 'idle' };
 
 /** What the view reports on the stream's own channel, with its wall clock and, where it has one, its audio device's
@@ -37,6 +39,8 @@ const VIEW_EVENTS: { [K in LiveViewEvent['kind']]: (message: Record<string, unkn
   scheduled: (m) => isName(m.track) && isCount(m.startSample, 0) && isCount(m.samples, 0)
     && isNonNegative(m.startsIn) && isNonNegative(m.queuedAhead),
   dropped: (m) => isName(m.track) && isCount(m.playedTo, 0) && isCount(m.samples, 0) && isNonNegative(m.queuedAhead),
+  capture: (m) => isName(m.track) && isCount(m.sampled, 0) && isCount(m.rejected, 0) && isCount(m.lastSampleAt, 0)
+    && isOptionalNonNegative(m.lastEmitAt),
   idle: () => true,
 };
 
