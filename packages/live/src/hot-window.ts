@@ -17,12 +17,12 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
 }
 
 
-/** Stream-time order for observations: time first, arrival sequence tie-break. */
+/** Completed-observation order: end time first, arrival sequence, then start time. */
 export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
-  return a.timeMs - b.timeMs || a.sequence - b.sequence;
+  return a.endMs - b.endMs || a.sequence - b.sequence || a.timeMs - b.timeMs;
 }
 
-/** The newest observation by stream time, or undefined. */
+/** The newest completed observation by the window's observation order. */
 export function newestFrame(observations: Iterable<FrameObservation>): FrameObservation | undefined {
   let newest: FrameObservation | undefined;
   for (const observation of observations) {

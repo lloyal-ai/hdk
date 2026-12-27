@@ -194,6 +194,22 @@ describe('admission policy', () => {
     expect(h.events.at(-1)).toMatchObject({ type: 'request', request: { trigger: { kind: 'watch', atMs: 1_500 } } });
   });
 
+  it('includes the triggering observation when overlapping groups arrive out of order', () => {
+    const h = harness({ kind: 'change', cooldownMs: 0 });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [1_100, 1_200], 100);
+    h.frames('screen', [1_000, 1_300], 100);
+    const request = h.requests().at(-1)!;
+    expect(request.trigger).toMatchObject({ observationId: 'obs-2' });
+    expect(request.snapshot.observations.map((o) => o.id)).toEqual(['obs-2']);
+    // Equal end times are ordered by arrival sequence, not start time.
+    const equal = harness({ kind: 'change', cooldownMs: 0 });
+    equal.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    equal.frames('screen', [1_100, 1_200], 100);
+    equal.frames('screen', [1_000, 1_200], 100);
+    expect(equal.requests().at(-1)!.snapshot.observations.map((o) => o.id)).toEqual(['obs-2']);
+  });
+
   it('rejects an older observation while a newer debounce trigger is pending', async () => {
     await run(function* () {
       const h = harness({ kind: 'change', debounceMs: 20, cooldownMs: 0 });

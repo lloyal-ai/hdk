@@ -121,9 +121,9 @@ describe('HotWindow bounds and retention', () => {
           const snap = w.snapshotForUtterance({ source, startMs: 5_000, endMs: 7_000, slots: 4 });
           if (!snap) continue;
           expect(snap.observations.length).toBeLessThanOrEqual(4);
-          expect(snap.observations.every((o) => o.timeMs <= 7_000)).toBe(true);
-          for (let i = 1; i < snap.observations.length; i++) expect(snap.observations[i]!.timeMs).toBeGreaterThanOrEqual(snap.observations[i - 1]!.timeMs);
-          if (snap.current) expect(snap.current.timeMs).toBeLessThanOrEqual(7_000);
+          expect(snap.observations.every((o) => o.endMs <= 7_000)).toBe(true);
+          for (let i = 1; i < snap.observations.length; i++) expect(snap.observations[i]!.endMs).toBeGreaterThanOrEqual(snap.observations[i - 1]!.endMs);
+          if (snap.current) expect(snap.current.endMs).toBeLessThanOrEqual(7_000);
         }
       },
     ), { numRuns: 100 });
