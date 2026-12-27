@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { run, sleep } from 'effection';
+import { createLatest } from '../src/latest';
+
+describe('createLatest', () => {
+  it('replaces unread values per key and yields the newest for each key', async () => {
+    const latest = createLatest<string>((value) => value.split(':')[0]!);
+    const seen: string[] = [];
+    latest.add('screen:1');
+    latest.add('screen:2');
+    latest.add('camera:1');
+    await run(function* () {
+      const first = yield* latest.requests.next();
+      const second = yield* latest.requests.next();
+      expect(first.done).toBe(false);
+      expect(second.done).toBe(false);
+      if (!first.done) seen.push(first.value);
+      if (!second.done) seen.push(second.value);
+    });
+    expect(seen.sort()).toEqual(['camera:1', 'screen:2']);
+  });
+
+  it('waits for a new value after draining, and closes cleanly', async () => {
+    const latest = createLatest<number>((value) => String(value));
+    await run(function* () {
+      const next = latest.requests.next();
+      yield* sleep(1);
+      latest.add(1);
+      const value = yield* next;
+      expect(value).toEqual({ done: false, value: 1 });
+      latest.close();
+      expect((yield* latest.requests.next()).done).toBe(true);
+    });
+  });
+
+  it('does not retain values added after close', async () => {
+    const latest = createLatest<number>((value) => String(value));
+    latest.close();
+    latest.add(1);
+    await run(function* () {
+      expect((yield* latest.requests.next()).done).toBe(true);
+    });
+  });
+});

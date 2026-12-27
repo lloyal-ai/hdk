@@ -36,6 +36,7 @@ import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { admissionRecord } from './admission';
+import { createLatest } from './latest';
 import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
@@ -570,7 +571,9 @@ export function* serveStream(
     },
   };
 
-  const admissionQueue = perceptionOptions && join ? createQueue<PerceptionAdmission, void>() : undefined;
+  const admissionQueue = perceptionOptions && join
+    ? createLatest<PerceptionAdmission>((request) => `${request.source}:${request.track}`)
+    : undefined;
   if (perceptionOptions) {
     const observeAdmission = perceptionOptions.onAdmission;
     perception = LivePerception.create(stream, {
@@ -595,7 +598,7 @@ export function* serveStream(
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
         const admission = perception && admissionQueue ? {
-          requests: admissionQueue,
+          requests: admissionQueue.requests,
           requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
           requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
         } satisfies LiveAdmission : undefined;
