@@ -12,5 +12,6 @@ export { HotWindow } from './hot-window';
 export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, MomentView, PerceptionSnapshot, TranscriptObservation } from './hot-window';
 export { LivePerception } from './perception';
 export type { LivePerceptionOptions, LivePerceptionView } from './perception';
+export type { AdmissionEvent, AdmissionPolicy, AdmissionRecorded, AdmissionSuppressed, AdmissionTrigger, ChangeAdmissionPolicy, PerceptionAdmission, UtteranceAdmissionInput, UtteranceAdmissionPolicy, WatchAdmissionInput } from './admission';
 export { prepareSnapshot, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedObservation, PreparedSnapshot, VisualAdmission, VisualAttention } from './visual';

@@ -35,6 +35,8 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
+import { admissionRecord } from './admission';
+import type { PerceptionAdmission } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -101,6 +103,8 @@ export interface LiveStream {
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
+  /** Automatic perception admissions (currently change triggers); utterance/watch requests are returned by the view. */
+  readonly admission?: Subscription<PerceptionAdmission, void>;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -559,15 +563,38 @@ export function* serveStream(
     },
   };
 
-  if (perceptionOptions) perception = LivePerception.create(stream, perceptionOptions);
+  const admissionQueue = perceptionOptions && join ? createQueue<PerceptionAdmission, void>() : undefined;
+  if (perceptionOptions) {
+    const observeAdmission = perceptionOptions.onAdmission;
+    perception = LivePerception.create(stream, {
+      ...perceptionOptions,
+      onAdmission: (event) => {
+        if (event.type === 'request') {
+          trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
+          if (event.automatic) admissionQueue?.add(event.request);
+        } else {
+          trace.write({ type: 'perception:admissionSuppressed', decision: event.decision });
+        }
+        observeAdmission?.(event);
+      },
+    });
+    yield* perception.start();
+  }
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
   // speech. Run join inside its own scoped block so a finite join cleans up while the stream stays open.
-  yield* race([
-    fromView(),
-    ...(speaking ? [voices(speaking.speech)] : []),
-    ...(join && facts ? [(function* () {
-      yield* scoped(() => join(stream, perception ? { perception: perceptionView(perception) } : {}));
-      yield* suspend();
-    })()] : []),
-  ]);
+  try {
+    yield* race([
+      fromView(),
+      ...(speaking ? [voices(speaking.speech)] : []),
+      ...(join && facts ? [(function* () {
+        yield* scoped(() => join(stream, perception ? {
+          perception: perceptionView(perception),
+          ...(admissionQueue ? { admission: admissionQueue } : {}),
+        } : {}));
+        yield* suspend();
+      })()] : []),
+    ]);
+  } finally {
+    admissionQueue?.close();
+  }
 }

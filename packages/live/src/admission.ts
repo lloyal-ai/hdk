@@ -1,0 +1,367 @@
+/**
+ * Admission policy: when a stream observation or harness-formed utterance becomes a causal snapshot for the model,
+ * and which bounded snapshot it selects.
+ *
+ * This is the pure policy state machine. LivePerception owns the stream facts, track lifecycle, snapshot selection,
+ * and timer scope; the harness owns what to say and do with a selected admission.
+ *
+ * @category Live
+ */
+import type { FrameObservation, PerceptionSnapshot } from './hot-window';
+
+export interface UtteranceAdmissionPolicy {
+  readonly kind: 'utterance';
+  readonly lookbackMs?: number;
+  readonly slots?: number;
+}
+
+export interface ChangeAdmissionPolicy {
+  readonly kind: 'change';
+  /** Video source to watch; omitted watches every source. */
+  readonly source?: string;
+  /** Minimum changed pixels for a change trigger after a track's first observation. */
+  readonly minChangedPixels?: number;
+  /** A track's first observation is a change even when the gate reports no changed pixels. Default true. */
+  readonly triggerOnTrackStart?: boolean;
+  /** Quiet period in milliseconds after the latest qualifying observation. */
+  readonly debounceMs?: number;
+  /** Minimum stream-time gap between emitted triggers on one track. */
+  readonly cooldownMs?: number;
+  /** Snapshot selection for a change trigger. Defaults to 0 lookback and 1 slot: the triggering observation. */
+  readonly lookbackMs?: number;
+  readonly slots?: number;
+}
+
+export type AdmissionPolicy = UtteranceAdmissionPolicy | ChangeAdmissionPolicy;
+
+export type AdmissionTrigger =
+  | {
+      readonly kind: 'utterance';
+      /** Utterance end on the stream clock, the causal cutoff. */
+      readonly atMs: number;
+      readonly utteranceId?: string;
+      readonly text?: string;
+    }
+  | {
+      readonly kind: 'change';
+      /** Triggering observation end on the stream clock, the causal cutoff. */
+      readonly atMs: number;
+      readonly observationId?: string;
+      readonly source: string;
+      readonly track: string;
+      readonly changedPixels?: number;
+      readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
+    }
+  | {
+      readonly kind: 'watch';
+      readonly atMs: number;
+      readonly name: string;
+      readonly source?: string;
+      readonly track?: string;
+    };
+
+export interface PerceptionAdmission {
+  readonly id: string;
+  readonly trigger: AdmissionTrigger;
+  readonly source: string;
+  readonly track: string;
+  readonly snapshot: PerceptionSnapshot;
+}
+
+export interface AdmissionSuppressed {
+  readonly kind: AdmissionTrigger['kind'];
+  readonly atMs?: number;
+  readonly source?: string;
+  readonly track?: string;
+  readonly reason: 'threshold' | 'cooldown' | 'noSnapshot' | 'endedTrack' | 'stale' | 'policyMode';
+}
+
+/** What a stream's trace carries for a selected admission; the full snapshot stays on the live objects. */
+export interface AdmissionRecorded {
+  readonly requestId: string;
+  readonly trigger: AdmissionTrigger;
+  readonly source: string;
+  readonly track: string;
+  readonly window: PerceptionSnapshot['window'];
+  readonly observationIds: readonly string[];
+}
+
+export type AdmissionEvent =
+  | { readonly type: 'request'; readonly request: PerceptionAdmission; readonly automatic: boolean }
+  | { readonly type: 'suppressed'; readonly decision: AdmissionSuppressed };
+
+export interface AdmissionSnapshotOptions {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly source?: string;
+  readonly track?: string;
+  readonly lookbackMs?: number;
+  readonly slots?: number;
+}
+
+export interface UtteranceAdmissionInput {
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly utteranceId?: string;
+  readonly text?: string;
+  readonly source?: string;
+  readonly track?: string;
+}
+
+export interface WatchAdmissionInput {
+  readonly name: string;
+  readonly atMs: number;
+  readonly source?: string;
+  readonly track?: string;
+}
+
+export type AdmissionDecision =
+  | { readonly kind: 'request'; readonly request: PerceptionAdmission; readonly automatic: boolean }
+  | { readonly kind: 'deferred'; readonly track: string; readonly token: number; readonly delayMs: number }
+  | { readonly kind: 'suppressed'; readonly decision: AdmissionSuppressed }
+  | { readonly kind: 'none' };
+
+export interface AdmissionPolicyState {
+  requestUtterance(input: UtteranceAdmissionInput): AdmissionDecision;
+  requestWatch(input: WatchAdmissionInput): AdmissionDecision;
+  observeObservation(observation: FrameObservation): AdmissionDecision;
+  flushDeferred(track: string, token: number): AdmissionDecision;
+  onTrackEnd(track: string): void;
+}
+
+function assertTime(value: number, label: string): void {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need a finite nonnegative stream time`);
+}
+
+function assertWindow(startMs: number, endMs: number, label: string): void {
+  assertTime(startMs, label);
+  assertTime(endMs, label);
+  if (startMs > endMs) throw new RangeError(`${label}: need startMs <= endMs`);
+}
+
+function assertNonNegative(value: number, label: string): void {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need a finite nonnegative number`);
+}
+
+function assertSlots(value: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
+}
+
+function validatePolicy(policy: AdmissionPolicy): void {
+  const label = 'AdmissionPolicy';
+  if (policy.kind !== 'utterance' && policy.kind !== 'change') throw new RangeError(`${label}: unknown policy kind`);
+  if (policy.lookbackMs !== undefined) assertNonNegative(policy.lookbackMs, label);
+  if (policy.slots !== undefined) assertSlots(policy.slots, label);
+  if (policy.kind === 'change') {
+    if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label);
+    if (policy.debounceMs !== undefined) assertNonNegative(policy.debounceMs, label);
+    if (policy.cooldownMs !== undefined) assertNonNegative(policy.cooldownMs, label);
+  }
+}
+
+export function admissionRecord(request: PerceptionAdmission): AdmissionRecorded {
+  return {
+    requestId: request.id,
+    trigger: request.trigger,
+    source: request.source,
+    track: request.track,
+    window: request.snapshot.window,
+    observationIds: request.snapshot.observations.map((observation) => observation.id),
+  };
+}
+
+/**
+ * Build the pure admission policy state. `select` is the perception window's one snapshot selector; the policy
+ * never reads stream tracks or time itself, only observations the window has already admitted.
+ */
+export function createAdmissionPolicy(
+  policy: AdmissionPolicy,
+  select: (options: AdmissionSnapshotOptions) => PerceptionSnapshot | undefined,
+): AdmissionPolicyState {
+  validatePolicy(policy);
+
+  const utteranceSelection = policy.kind === 'utterance'
+    ? {
+        ...(policy.lookbackMs !== undefined ? { lookbackMs: policy.lookbackMs } : {}),
+        ...(policy.slots !== undefined ? { slots: policy.slots } : {}),
+      }
+    : {};
+  const changeSelection = policy.kind === 'change'
+    ? { lookbackMs: policy.lookbackMs ?? 0, slots: policy.slots ?? 1 }
+    : undefined;
+  const changeOptions = policy.kind === 'change'
+    ? {
+        minChangedPixels: policy.minChangedPixels ?? 0,
+        triggerOnTrackStart: policy.triggerOnTrackStart ?? true,
+        debounceMs: policy.debounceMs ?? 0,
+        cooldownMs: policy.cooldownMs ?? 0,
+      }
+    : undefined;
+
+  let nextRequest = 1;
+  let nextPendingToken = 1;
+  const seenTracks = new Set<string>();
+  const lastTrackBySource = new Map<string, string>();
+  const lastTriggerAt = new Map<string, number>();
+  const pending = new Map<string, { readonly request: PerceptionAdmission; readonly token: number; readonly source: string; readonly track: string; readonly atMs: number }>();
+
+  const makeRequest = (trigger: AdmissionTrigger, snapshot: PerceptionSnapshot): PerceptionAdmission => {
+    const latest = snapshot.observations[snapshot.observations.length - 1];
+    const track = latest?.track ?? snapshot.current?.track;
+    if (track === undefined) throw new Error('AdmissionPolicy: selected snapshot has no observation track');
+    return { id: `adm-${nextRequest++}`, trigger, source: snapshot.source, track, snapshot };
+  };
+
+  const selection = (): { lookbackMs?: number; slots?: number } => policy.kind === 'change' ? changeSelection! : utteranceSelection;
+
+  const suppressed = (decision: AdmissionSuppressed): AdmissionDecision => ({ kind: 'suppressed', decision });
+
+  const cooldown = (track: string, atMs: number, source: string): AdmissionDecision | undefined => {
+    const last = lastTriggerAt.get(track);
+    if (last === undefined) return undefined;
+    if (atMs < last) return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
+    if (atMs - last < changeOptions!.cooldownMs) return suppressed({ kind: 'change', atMs, source, track, reason: 'cooldown' });
+    return undefined;
+  };
+
+  return {
+    requestUtterance(input) {
+      assertWindow(input.startMs, input.endMs, 'AdmissionPolicy.requestUtterance');
+      if (policy.kind !== 'utterance') {
+        return suppressed({
+          kind: 'utterance',
+          atMs: input.endMs,
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.track !== undefined ? { track: input.track } : {}),
+          reason: 'policyMode',
+        });
+      }
+      const selected = selection();
+      const snapshot = select({
+        startMs: input.startMs,
+        endMs: input.endMs,
+        ...(input.source !== undefined ? { source: input.source } : {}),
+        ...(input.track !== undefined ? { track: input.track } : {}),
+        ...(selected.lookbackMs !== undefined ? { lookbackMs: selected.lookbackMs } : {}),
+        ...(selected.slots !== undefined ? { slots: selected.slots } : {}),
+      });
+      if (!snapshot || snapshot.observations.length === 0) {
+        return suppressed({
+          kind: 'utterance',
+          atMs: input.endMs,
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.track !== undefined ? { track: input.track } : {}),
+          reason: 'noSnapshot',
+        });
+      }
+      return {
+        kind: 'request',
+        automatic: false,
+        request: makeRequest({
+          kind: 'utterance',
+          atMs: input.endMs,
+          ...(input.utteranceId !== undefined ? { utteranceId: input.utteranceId } : {}),
+          ...(input.text !== undefined ? { text: input.text } : {}),
+        }, snapshot),
+      };
+    },
+
+    requestWatch(input) {
+      assertTime(input.atMs, 'AdmissionPolicy.requestWatch');
+      const selected = selection();
+      const snapshot = select({
+        startMs: input.atMs,
+        endMs: input.atMs,
+        ...(input.source !== undefined ? { source: input.source } : {}),
+        ...(input.track !== undefined ? { track: input.track } : {}),
+        ...(selected.lookbackMs !== undefined ? { lookbackMs: selected.lookbackMs } : {}),
+        ...(selected.slots !== undefined ? { slots: selected.slots } : {}),
+      });
+      if (!snapshot || snapshot.observations.length === 0) {
+        return suppressed({
+          kind: 'watch',
+          atMs: input.atMs,
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.track !== undefined ? { track: input.track } : {}),
+          reason: 'noSnapshot',
+        });
+      }
+      return {
+        kind: 'request',
+        automatic: false,
+        request: makeRequest({
+          kind: 'watch',
+          atMs: input.atMs,
+          name: input.name,
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.track !== undefined ? { track: input.track } : {}),
+        }, snapshot),
+      };
+    },
+
+    observeObservation(observation) {
+      if (policy.kind !== 'change') return { kind: 'none' };
+      const source = observation.source;
+      const track = observation.track;
+      if (policy.source !== undefined && policy.source !== source) return { kind: 'none' };
+      const atMs = observation.endMs;
+      const firstOfTrack = !seenTracks.has(track);
+      let reason: 'changed' | 'trackStart' | 'sourceSwitch' = 'changed';
+      if (firstOfTrack) {
+        seenTracks.add(track);
+        const prior = lastTrackBySource.get(source);
+        reason = prior !== undefined && prior !== track ? 'sourceSwitch' : 'trackStart';
+        lastTrackBySource.set(source, track);
+      }
+      const changedPixels = observation.changedPixels ?? 0;
+      if (!(firstOfTrack && changeOptions!.triggerOnTrackStart) && changedPixels < changeOptions!.minChangedPixels) {
+        return suppressed({ kind: 'change', atMs, source, track, reason: 'threshold' });
+      }
+      const denied = cooldown(track, atMs, source);
+      if (denied) return denied;
+      const snapshot = select({
+        source,
+        track,
+        startMs: atMs,
+        endMs: atMs,
+        lookbackMs: changeSelection!.lookbackMs,
+        slots: changeSelection!.slots,
+      });
+      if (!snapshot || snapshot.observations.length === 0) {
+        return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });
+      }
+      const request = makeRequest({
+        kind: 'change',
+        atMs,
+        observationId: observation.id,
+        source,
+        track,
+        ...(observation.changedPixels !== undefined ? { changedPixels: observation.changedPixels } : {}),
+        reason,
+      }, snapshot);
+      if (changeOptions!.debounceMs > 0) {
+        const token = nextPendingToken++;
+        pending.set(track, { request, token, source, track, atMs });
+        return { kind: 'deferred', track, token, delayMs: changeOptions!.debounceMs };
+      }
+      lastTriggerAt.set(track, atMs);
+      return { kind: 'request', request, automatic: true };
+    },
+
+    flushDeferred(track, token) {
+      const current = pending.get(track);
+      if (!current || current.token !== token) return { kind: 'none' };
+      pending.delete(track);
+      const denied = cooldown(track, current.atMs, current.source);
+      if (denied) return denied;
+      lastTriggerAt.set(track, current.atMs);
+      return { kind: 'request', request: current.request, automatic: true };
+    },
+
+    onTrackEnd(track) {
+      pending.delete(track);
+      seenTracks.delete(track);
+      lastTriggerAt.delete(track);
+    },
+  };
+}
