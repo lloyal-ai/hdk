@@ -37,6 +37,7 @@ import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { admissionRecord } from './admission';
 import { createLatest } from './latest';
+import type { Latest } from './latest';
 import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
@@ -325,9 +326,12 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
+  let admissionLatest: Latest<PerceptionAdmission> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
-    try { perception?.observeFact(fact); }
-    finally { yield* record.send(fact); }
+    try {
+      perception?.observeFact(fact);
+      if (fact.type === 'end') admissionLatest?.remove(fact.track);
+    } finally { yield* record.send(fact); }
   };
 
   /** A track is on the stream from when it is announced. */
@@ -571,8 +575,8 @@ export function* serveStream(
     },
   };
 
-  const admissionLatest = perceptionOptions && join
-    ? createLatest<PerceptionAdmission>((request) => `${request.source}:${request.track}`)
+  admissionLatest = perceptionOptions && join
+    ? createLatest<PerceptionAdmission>((request) => request.track)
     : undefined;
   if (perceptionOptions) {
     const observeAdmission = perceptionOptions.onAdmission;

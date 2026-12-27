@@ -37,6 +37,17 @@ describe('createLatest', () => {
     });
   });
 
+  it('drops one unread key without affecting other keys', async () => {
+    const latest = createLatest<string>((value) => value.split(':')[0]!);
+    latest.add('screen:1');
+    latest.add('camera:1');
+    latest.remove('screen');
+    await run(function* () {
+      const next = yield* latest.requests.next();
+      expect(next).toEqual({ done: false, value: 'camera:1' });
+    });
+  });
+
   it('discards unread values on close', async () => {
     const latest = createLatest<number>((value) => String(value));
     latest.add(1);
