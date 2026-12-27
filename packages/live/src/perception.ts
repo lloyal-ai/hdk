@@ -141,9 +141,9 @@ export class LivePerception extends HotWindow {
       this.emitDecision(this.admission.observeObservation(observation));
     } else if (fact.type === 'end') {
       this.forgetTrack(fact.track);
-      this.timers.delete(fact.track);
+      const hadTimer = this.timers.delete(fact.track);
       this.admission.onTrackEnd(fact.track);
-      this.timerWake.add();
+      if (this.started && hadTimer) this.timerWake.add();
     } else if (fact.type === 'heard') {
       if (!fact.text.trim()) return;
       const track = this.stream.tracks.get(fact.track);
@@ -176,7 +176,7 @@ export class LivePerception extends HotWindow {
     if (decision.kind === 'deferred') {
       // Debounce measures arrival quiet; the trigger's atMs stays the pending observation's stream end.
       this.timers.set(decision.track, { token: decision.token, dueAt: Date.now() + decision.delayMs });
-      this.timerWake.add();
+      if (this.started) this.timerWake.add();
       return;
     }
     if (decision.kind === 'suppressed') {

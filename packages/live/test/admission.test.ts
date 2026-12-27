@@ -173,6 +173,21 @@ describe('admission policy', () => {
     });
   });
 
+  it('does not queue timer wakes before the perception starts', async () => {
+    await run(function* () {
+      const h = harness({ kind: 'change', debounceMs: 20 });
+      h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+      h.frames('screen', [1_000], 100);
+      h.end('screen');
+      h.addTrack('screen-2', { source: 'screen', startedAt: 2_000, sampleRate: 1_000 });
+      h.frames('screen-2', [0], 100);
+      h.end('screen-2');
+      yield* h.perception.start();
+      yield* sleep(30);
+      expect(h.requests()).toHaveLength(0);
+    });
+  });
+
   it('cancels pending debounce on track end', async () => {
     await run(function* () {
       const h = harness({ kind: 'change', debounceMs: 20 });
