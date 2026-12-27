@@ -3,7 +3,7 @@
  *
  * The pool owns topology and branch/KV mechanics; it never learns live://, speech, or trigger policy.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { call, sleep, spawn } from 'effection';
 import type { Operation } from 'effection';
 import { runPool, STOP } from './invariants/harness';
@@ -67,6 +67,49 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(done).toBeGreaterThanOrEqual(0);
     expect(intake).toBeGreaterThan(turn);
     expect(run.ctx.multimodalPrefills).toHaveLength(1);
+  });
+
+  it('records queue and prefill durations for deferred closed-turn intake', async () => {
+    let now = 1_000;
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      let prefillStarted = 0;
+      let prefillEnded = 0;
+      const orchestrate = function* (ctx: PoolContext): Operation<void> {
+        const agent = yield* ctx.spawn({ content: 'answer the reader', systemPrompt: 'You answer.' });
+        yield* ctx.appendClosedTurnToSpine('frame during a turn', [{ input: image }]);
+        yield* ctx.waitFor(agent);
+      };
+      const run = await runPool({
+        scripts: [{ tokens: [1, 2, STOP] }],
+        policy,
+        orchestrate,
+        taskCount: 1,
+        trace: true,
+        instrument: (ctx) => {
+          const originalCommit = ctx._storeCommit.bind(ctx);
+          ctx._storeCommit = async (...args) => {
+            if (now === 1_000) now = 1_500;
+            return originalCommit(...args);
+          };
+          const original = ctx._storePrefillMultimodal.bind(ctx);
+          ctx._storePrefillMultimodal = async (...args) => {
+            prefillStarted = performance.now();
+            now = 1_750;
+            const result = await original(...args);
+            prefillEnded = performance.now();
+            return result;
+          };
+        },
+      });
+      const closed = run.traceEvents.find((e) => e.type === 'spine:closedTurn') as { queuedMs?: number; prefillMs?: number } | undefined;
+      expect(prefillStarted).toBe(1_500);
+      expect(prefillEnded).toBe(1_750);
+      expect(closed?.queuedMs).toBe(500);
+      expect(closed?.prefillMs).toBe(250);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('prunes the carrier and leaves the spine untouched when intake prefill fails', async () => {
