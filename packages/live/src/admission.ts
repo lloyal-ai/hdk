@@ -311,7 +311,10 @@ export function createAdmissionPolicy(
         lastTrackBySource.set(source, track);
       }
       const changedPixels = observation.changedPixels ?? 0;
-      if (!(firstOfTrack && changeOptions!.triggerOnTrackStart) && changedPixels < changeOptions!.minChangedPixels) {
+      const freshBaseline = firstOfTrack
+        ? changeOptions!.triggerOnTrackStart
+        : observation.changedPixels === undefined;
+      if (!freshBaseline && changedPixels < changeOptions!.minChangedPixels) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'threshold' });
       }
       const denied = cooldown(track, atMs, source);

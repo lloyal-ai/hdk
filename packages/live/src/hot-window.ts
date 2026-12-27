@@ -68,6 +68,7 @@ export interface FrameObservation {
   timesMs: readonly number[];
   roots: readonly Attachment[];
   detail: Attachment;
+  /** Changed pixels for the sent group; absent when the gate had no comparable baseline (first group or after a resize). */
   changedPixels?: number;
 }
 

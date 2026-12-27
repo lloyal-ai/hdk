@@ -252,6 +252,24 @@ describe('admission policy', () => {
     expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', observationId: 'obs-1' });
   });
 
+  it('lets a missing changedPixels qualify a resized track but respects triggerOnTrackStart:false', () => {
+    const h = harness({ kind: 'change', minChangedPixels: 50, cooldownMs: 0 });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [1_000], undefined);
+    h.frames('screen', [2_000], 20);
+    expect(h.requests()).toHaveLength(1);
+    expect(h.suppressed().at(-1)).toMatchObject({ atMs: 2_000, reason: 'threshold' });
+    h.frames('screen', [3_000], undefined);
+    expect(h.requests()).toHaveLength(2);
+    expect(h.requests().at(-1)!.trigger).toMatchObject({ kind: 'change', atMs: 3_000, reason: 'changed' });
+
+    const off = harness({ kind: 'change', minChangedPixels: 50, triggerOnTrackStart: false, cooldownMs: 0 });
+    off.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    off.frames('screen', [1_000], undefined);
+    expect(off.requests()).toHaveLength(0);
+    expect(off.suppressed().at(-1)).toMatchObject({ atMs: 1_000, reason: 'threshold' });
+  });
+
   it('keeps the returned admission independent from observer mutation', () => {
     let observed: unknown;
     const h = harness({ kind: 'utterance' }, {
