@@ -24,7 +24,7 @@ interface TrackInfo {
 
 function harness(
   policy?: AdmissionPolicy,
-  observer: { onAdmission?(event: AdmissionEvent): void; onHandoffError?(error: unknown): void } = {},
+  observer: { onAdmission?(event: AdmissionEvent): void | Promise<void>; onHandoffError?(error: unknown): void } = {},
 ) {
   const tracks = new Map<string, TrackInfo>();
   const active = new Map<string, TrackInfo>();
@@ -37,7 +37,7 @@ function harness(
     ...(policy !== undefined ? { admissionPolicy: policy } : {}),
     onAdmission: (event) => {
       events.push(event);
-      observer.onAdmission?.(event);
+      return observer.onAdmission?.(event);
     },
     ...(observer.onHandoffError ? { onHandoffError: observer.onHandoffError } : {}),
   });
@@ -192,6 +192,33 @@ describe('admission policy', () => {
     expect(request?.trigger).toEqual({ kind: 'watch', atMs: 1_500, name: 'check' });
     expect(request?.snapshot.observations.map((o) => o.endMs)).toEqual([1_000]);
     expect(h.events.at(-1)).toMatchObject({ type: 'request', request: { trigger: { kind: 'watch', atMs: 1_500 } } });
+  });
+
+  it('rejects an older observation while a newer debounce trigger is pending', async () => {
+    await run(function* () {
+      const h = harness({ kind: 'change', debounceMs: 20, cooldownMs: 0 });
+      yield* h.perception.start();
+      h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+      h.frames('screen', [2_000], 100);
+      h.frames('screen', [1_000], 100);
+      yield* sleep(40);
+      expect(h.requests()).toHaveLength(1);
+      expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', atMs: 2_000 });
+      expect(h.suppressed()).toContainEqual(expect.objectContaining({ atMs: 1_000, reason: 'stale' }));
+    });
+  });
+
+  it('routes an async admission observer rejection to onHandoffError', async () => {
+    const errors: unknown[] = [];
+    const h = harness({ kind: 'utterance' }, {
+      onAdmission: () => Promise.reject(new Error('async observer failed')),
+      onHandoffError: (error) => errors.push(error),
+    });
+    h.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
+    h.frames('camera', [1_000], 100);
+    h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(errors).toHaveLength(1);
   });
 
   it('isolates a throwing admission observer through the window handoff boundary', () => {

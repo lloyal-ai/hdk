@@ -61,7 +61,7 @@ export interface LivePerceptionOptions extends HotWindowOptions {
   /** Stream/session admission policy; defaults to change-triggered admission with a 2s cooldown. */
   admissionPolicy?: AdmissionPolicy;
   /** Every selected or suppressed admission, including automatic change requests. */
-  onAdmission?(event: AdmissionEvent): void;
+  onAdmission?(event: AdmissionEvent): void | Promise<void>;
 }
 
 interface DeferredTimer {

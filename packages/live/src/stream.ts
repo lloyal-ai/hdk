@@ -571,7 +571,7 @@ export function* serveStream(
     },
   };
 
-  const admissionQueue = perceptionOptions && join
+  const admissionLatest = perceptionOptions && join
     ? createLatest<PerceptionAdmission>((request) => `${request.source}:${request.track}`)
     : undefined;
   if (perceptionOptions) {
@@ -581,11 +581,11 @@ export function* serveStream(
       onAdmission: (event) => {
         if (event.type === 'request') {
           trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
-          if (event.automatic) admissionQueue?.add(event.request);
+          if (event.automatic) admissionLatest?.add(event.request);
         } else {
           trace.write({ type: 'perception:admissionSuppressed', decision: event.decision });
         }
-        observeAdmission?.(event);
+        return observeAdmission?.(event);
       },
     });
     yield* perception.start();
@@ -597,19 +597,23 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const admission = perception && admissionQueue ? {
-          requests: admissionQueue.requests,
+        const admission = perception && admissionLatest ? {
+          requests: admissionLatest.requests,
           requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
           requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
         } satisfies LiveAdmission : undefined;
-        yield* scoped(() => join(stream, perception ? {
-          perception: perceptionView(perception),
-          ...(admission ? { admission } : {}),
-        } : {}));
+        try {
+          yield* scoped(() => join(stream, perception ? {
+            perception: perceptionView(perception),
+            ...(admission ? { admission } : {}),
+          } : {}));
+        } finally {
+          admissionLatest?.close();
+        }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    admissionQueue?.close();
+    admissionLatest?.close();
   }
 }

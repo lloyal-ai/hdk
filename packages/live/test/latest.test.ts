@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { run, sleep } from 'effection';
+import { run, sleep, spawn } from 'effection';
 import { createLatest } from '../src/latest';
 
 describe('createLatest', () => {
@@ -23,12 +23,25 @@ describe('createLatest', () => {
   it('waits for a new value after draining, and closes cleanly', async () => {
     const latest = createLatest<number>((value) => String(value));
     await run(function* () {
-      const next = latest.requests.next();
+      const seen: number[] = [];
+      const consumer = yield* spawn(function* () {
+        const value = yield* latest.requests.next();
+        if (!value.done) seen.push(value.value);
+      });
       yield* sleep(1);
       latest.add(1);
-      const value = yield* next;
-      expect(value).toEqual({ done: false, value: 1 });
+      yield* consumer;
+      expect(seen).toEqual([1]);
       latest.close();
+      expect((yield* latest.requests.next()).done).toBe(true);
+    });
+  });
+
+  it('discards unread values on close', async () => {
+    const latest = createLatest<number>((value) => String(value));
+    latest.add(1);
+    latest.close();
+    await run(function* () {
       expect((yield* latest.requests.next()).done).toBe(true);
     });
   });

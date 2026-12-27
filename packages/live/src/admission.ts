@@ -299,6 +299,10 @@ export function createAdmissionPolicy(
       }
       const denied = cooldown(track, atMs, source);
       if (denied) return denied;
+      const pendingForTrack = pending.get(track);
+      if (pendingForTrack && atMs < pendingForTrack.atMs) {
+        return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
+      }
       const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs }, changeSelection!);
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });

@@ -13,7 +13,7 @@ export interface Latest<T> {
   readonly requests: Subscription<T, void>;
   /** Add a value, replacing any unread value with the same key. */
   add(value: T): void;
-  /** Close the handoff; waiting and future consumers receive done. */
+  /** Close the handoff, discarding unread values; waiting and future consumers receive done. */
   close(): void;
 }
 
@@ -52,6 +52,7 @@ export function createLatest<T>(keyOf: (value: T) => string): Latest<T> {
   const close = (): void => {
     if (closed) return;
     closed = true;
+    pending.clear();
     wake.close();
   };
 
