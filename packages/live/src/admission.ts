@@ -10,14 +10,19 @@
 import { assertBoundMs, assertNonNegative, assertSlots } from './hot-window';
 import type { FrameObservation, PerceptionSnapshot, SnapshotOptions } from './hot-window';
 
-export interface UtteranceAdmissionPolicy {
-  readonly kind: 'utterance';
+export interface AdmissionSelection {
   readonly lookbackMs?: number;
   readonly slots?: number;
 }
 
+export interface UtteranceAdmissionPolicy extends AdmissionSelection {
+  readonly kind: 'utterance';
+}
+
 export interface ChangeAdmissionPolicy {
   readonly kind: 'change';
+  /** Snapshot selection for explicit utterance/watch admissions; defaults to the window's utterance defaults. */
+  readonly explicit?: AdmissionSelection;
   /** Video source to watch; omitted watches every source. */
   readonly source?: string;
   /** Minimum changed pixels for a change trigger after a track's first observation. */
@@ -74,7 +79,7 @@ export interface AdmissionSuppressed {
   readonly atMs?: number;
   readonly source?: string;
   readonly track?: string;
-  readonly reason: 'threshold' | 'cooldown' | 'noSnapshot' | 'endedTrack' | 'stale' | 'policyMode';
+  readonly reason: 'threshold' | 'cooldown' | 'noSnapshot' | 'endedTrack' | 'stale';
 }
 
 /** What a stream's trace carries for a selected admission; the full snapshot stays on the live objects. */
@@ -127,9 +132,23 @@ function assertWindow(startMs: number, endMs: number, label: string): void {
   if (startMs > endMs) throw new RangeError(`${label}: need startMs <= endMs`);
 }
 
+function validateSelection(selection: AdmissionSelection | undefined, label: string, name: string): void {
+  if (selection?.lookbackMs !== undefined) assertNonNegative(selection.lookbackMs, label, `${name}.lookbackMs`);
+  if (selection?.slots !== undefined) assertSlots(selection.slots, label);
+}
+
+function selectionOf(selection: AdmissionSelection | undefined): AdmissionSelection {
+  return {
+    ...(selection?.lookbackMs !== undefined ? { lookbackMs: selection.lookbackMs } : {}),
+    ...(selection?.slots !== undefined ? { slots: selection.slots } : {}),
+  };
+}
+
 function validatePolicy(policy: AdmissionPolicy): void {
   const label = 'AdmissionPolicy';
   if (policy.kind !== 'utterance' && policy.kind !== 'change') throw new RangeError(`${label}: unknown policy kind`);
+  if (policy.kind === 'utterance') validateSelection(policy, label, 'explicit');
+  else validateSelection(policy.explicit, label, 'explicit');
   if (policy.lookbackMs !== undefined) assertNonNegative(policy.lookbackMs, label, 'lookbackMs');
   if (policy.slots !== undefined) assertSlots(policy.slots, label);
   if (policy.kind === 'change') {
@@ -160,12 +179,7 @@ export function createAdmissionPolicy(
 ): AdmissionPolicyState {
   validatePolicy(policy);
 
-  const utteranceSelection = policy.kind === 'utterance'
-    ? {
-        ...(policy.lookbackMs !== undefined ? { lookbackMs: policy.lookbackMs } : {}),
-        ...(policy.slots !== undefined ? { slots: policy.slots } : {}),
-      }
-    : {};
+  const utteranceSelection = policy.kind === 'utterance' ? selectionOf(policy) : selectionOf(policy.explicit);
   const changeSelection = policy.kind === 'change'
     ? { lookbackMs: policy.lookbackMs ?? 0, slots: policy.slots ?? 1 }
     : undefined;
@@ -192,10 +206,10 @@ export function createAdmissionPolicy(
     return { id: `adm-${nextRequest++}`, trigger, source: snapshot.source, track, snapshot };
   };
 
-  const selection = (): { lookbackMs?: number; slots?: number } => policy.kind === 'change' ? changeSelection! : utteranceSelection;
-
-  const selectSnapshot = (input: { startMs: number; endMs: number; source?: string; track?: string }): PerceptionSnapshot | undefined => {
-    const selected = selection();
+  const selectSnapshot = (
+    input: { startMs: number; endMs: number; source?: string; track?: string },
+    selected: { lookbackMs?: number; slots?: number },
+  ): PerceptionSnapshot | undefined => {
     return select({
       startMs: input.startMs,
       endMs: input.endMs,
@@ -219,16 +233,7 @@ export function createAdmissionPolicy(
   return {
     requestUtterance(input) {
       assertWindow(input.startMs, input.endMs, 'AdmissionPolicy.requestUtterance');
-      if (policy.kind !== 'utterance') {
-        return suppressed({
-          kind: 'utterance',
-          atMs: input.endMs,
-          ...(input.source !== undefined ? { source: input.source } : {}),
-          ...(input.track !== undefined ? { track: input.track } : {}),
-          reason: 'policyMode',
-        });
-      }
-      const snapshot = selectSnapshot({ startMs: input.startMs, endMs: input.endMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) });
+      const snapshot = selectSnapshot({ startMs: input.startMs, endMs: input.endMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, utteranceSelection);
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'utterance',
@@ -252,7 +257,7 @@ export function createAdmissionPolicy(
 
     requestWatch(input) {
       assertBoundMs(input.atMs, 'AdmissionPolicy.requestWatch');
-      const snapshot = selectSnapshot({ startMs: input.atMs, endMs: input.atMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) });
+      const snapshot = selectSnapshot({ startMs: input.atMs, endMs: input.atMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, utteranceSelection);
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'watch',
@@ -295,7 +300,7 @@ export function createAdmissionPolicy(
       }
       const denied = cooldown(track, atMs, source);
       if (denied) return denied;
-      const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs });
+      const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs }, changeSelection!);
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });
       }

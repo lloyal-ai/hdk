@@ -90,16 +90,21 @@ describe('admission policy', () => {
     expect(earlier?.snapshot.observations.map((o) => o.endMs)).toEqual([1_100]);
   });
 
-  it('returns no utterance request when no causal frame exists or the policy is not utterance mode', () => {
+  it('returns no utterance request when no causal frame exists and keeps explicit utterance in change mode', () => {
     const empty = harness({ kind: 'utterance' });
     expect(empty.perception.requestUtterance({ startMs: 0, endMs: 1_000 })).toBeUndefined();
     expect(empty.suppressed()).toContainEqual({ kind: 'utterance', atMs: 1_000, reason: 'noSnapshot' });
 
-    const change = harness({ kind: 'change' });
+    const change = harness({ kind: 'change', explicit: { slots: 2 }, slots: 1 });
     change.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
     change.frames('camera', [1_000], 100);
-    expect(change.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 })).toBeUndefined();
-    expect(change.suppressed()).toContainEqual({ kind: 'utterance', atMs: 1_000, reason: 'policyMode' });
+    change.frames('camera', [2_000], 100);
+    const utterance = change.perception.requestUtterance({ startMs: 1_000, endMs: 2_000 });
+    expect(utterance?.snapshot.observations.map((o) => o.endMs)).toEqual([1_000, 2_000]);
+    const changed = change.requests().filter((r) => r.trigger.kind === 'change');
+    expect(changed.every((r) => r.snapshot.observations.length === 1)).toBe(true);
+    const watch = change.perception.requestWatch({ name: 'check', atMs: 2_000 });
+    expect(watch?.snapshot.observations.length).toBe(2);
   });
 
   it('triggers change on a track start, thresholds, cooldown and stale frames', () => {
@@ -205,6 +210,7 @@ describe('admission policy', () => {
     expect(() => harness({ kind: 'utterance', lookbackMs: -1 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', slots: 0 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', debounceMs: -1 })).toThrow(RangeError);
+    expect(() => harness({ kind: 'change', explicit: { slots: 0 } })).toThrow(RangeError);
     const h = harness({ kind: 'utterance' });
     expect(() => h.perception.requestUtterance({ startMs: 2_000, endMs: 1_000 })).toThrow(RangeError);
     expect(() => h.perception.requestWatch({ name: 'check', atMs: -1 })).toThrow(RangeError);
