@@ -23,7 +23,7 @@ interface TrackInfo {
 }
 
 function harness(
-  policy: AdmissionPolicy,
+  policy?: AdmissionPolicy,
   observer: { onAdmission?(event: AdmissionEvent): void; onHandoffError?(error: unknown): void } = {},
 ) {
   const tracks = new Map<string, TrackInfo>();
@@ -34,7 +34,7 @@ function harness(
   } as unknown as LiveStream;
   const events: AdmissionEvent[] = [];
   const perception = LivePerception.create(stream, {
-    admissionPolicy: policy,
+    ...(policy !== undefined ? { admissionPolicy: policy } : {}),
     onAdmission: (event) => {
       events.push(event);
       observer.onAdmission?.(event);
@@ -204,6 +204,20 @@ describe('admission policy', () => {
     h.frames('camera', [1_000], 100);
     expect(() => h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 })).not.toThrow();
     expect(errors).toHaveLength(1);
+  });
+
+  it('defaults to change admission with a bounded cooldown and explicit fallback', () => {
+    const h = harness();
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [0], 100);
+    expect(h.requests()).toHaveLength(1);
+    expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', source: 'screen', reason: 'trackStart' });
+    h.frames('screen', [1_000], 100);
+    expect(h.requests()).toHaveLength(1);
+    expect(h.suppressed().at(-1)).toMatchObject({ kind: 'change', reason: 'cooldown' });
+    const utterance = h.perception.requestUtterance({ startMs: 0, endMs: 1_000 });
+    expect(utterance?.trigger).toMatchObject({ kind: 'utterance', atMs: 1_000 });
+    expect(utterance?.snapshot.observations).toHaveLength(2);
   });
 
   it('validates policy options and trigger times at the boundary', () => {

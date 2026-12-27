@@ -15,7 +15,7 @@ import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
-import { createAdmissionPolicy } from './admission';
+import { createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
 import type {
   AdmissionDecision,
   AdmissionEvent,
@@ -58,7 +58,7 @@ export interface LivePerceptionOptions extends HotWindowOptions {
   onObservation?(observation: FrameObservation): void;
   /** Every complete heard span, for scribe/index consumers. */
   onTranscript?(transcript: TranscriptObservation): void;
-  /** Stream/session admission policy; defaults to the existing utterance-triggered behavior. */
+  /** Stream/session admission policy; defaults to change-triggered admission with a 2s cooldown. */
   admissionPolicy?: AdmissionPolicy;
   /** Every selected or suppressed admission, including automatic change requests. */
   onAdmission?(event: AdmissionEvent): void;
@@ -82,7 +82,7 @@ export class LivePerception extends HotWindow {
     super(opts);
     this.stream = stream;
     this.onAdmission = opts.onAdmission;
-    this.admission = createAdmissionPolicy(opts.admissionPolicy ?? { kind: 'utterance' }, (options) => this.snapshotForUtterance(options));
+    this.admission = createAdmissionPolicy(opts.admissionPolicy ?? DEFAULT_ADMISSION_POLICY, (options) => this.snapshotForUtterance(options));
   }
 
   static create(stream: LivePerceptionStream, opts: LivePerceptionOptions = {}): LivePerception {

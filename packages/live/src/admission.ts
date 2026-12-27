@@ -37,6 +37,10 @@ export interface ChangeAdmissionPolicy {
 
 export type AdmissionPolicy = UtteranceAdmissionPolicy | ChangeAdmissionPolicy;
 
+/** The session default: change-triggered admission with a 2s cooldown; explicit utterance/watch snapshots keep
+ *  the window's defaults. */
+export const DEFAULT_ADMISSION_POLICY: AdmissionPolicy = { kind: 'change', cooldownMs: 2_000 };
+
 export type AdmissionTrigger =
   | {
       readonly kind: 'utterance';
