@@ -24,7 +24,7 @@ interface TrackInfo {
 
 function harness(
   policy?: AdmissionPolicy,
-  observer: { onAdmission?(event: AdmissionEvent): void | Promise<void>; onHandoffError?(error: unknown): void } = {},
+  observer: { onAdmission?(event: AdmissionEvent): void | Promise<void>; onObservation?(observation: import('../src/hot-window').FrameObservation): void; onHandoffError?(error: unknown): void } = {},
 ) {
   const tracks = new Map<string, TrackInfo>();
   const active = new Map<string, TrackInfo>();
@@ -39,6 +39,7 @@ function harness(
       events.push(event);
       return observer.onAdmission?.(event);
     },
+    ...(observer.onObservation ? { onObservation: observer.onObservation } : {}),
     ...(observer.onHandoffError ? { onHandoffError: observer.onHandoffError } : {}),
   });
 
@@ -235,6 +236,19 @@ describe('admission policy', () => {
     h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(errors).toHaveLength(1);
+  });
+
+  it('keeps admission observations independent from observer mutation', () => {
+    const h = harness({ kind: 'change', cooldownMs: 0 }, {
+      onObservation: (observation) => {
+        observation.changedPixels = 0;
+        observation.endMs = Number.NaN;
+      },
+    });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [1_000], 100);
+    expect(h.requests()).toHaveLength(1);
+    expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', observationId: 'obs-1' });
   });
 
   it('isolates a throwing admission observer through the window handoff boundary', () => {

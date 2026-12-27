@@ -216,9 +216,8 @@ export class HotWindow {
     if (!prevTrack || compareFrameObservations(observation, prevTrack) >= 0) this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
-    const copy = copyObservation(observation);
-    this.handoff(this.onObservation, copy);
-    return copy;
+    this.handoff(this.onObservation, copyObservation(observation));
+    return copyObservation(observation);
   }
 
   /** Record one heard span on the reader track; samples convert to stream milliseconds. */
