@@ -193,9 +193,9 @@ const isRoots = (value: unknown): value is unknown[] => {
 const saysSomething = (text: string, handed: unknown): boolean => text.trim() !== '' || (Array.isArray(handed) && handed.length > 0);
 const isTrackKind = (value: unknown): boolean => value === undefined || value === 'audio' || value === 'video';
 const isVideoSource = (value: unknown): boolean => value === undefined || value === 'screen' || value === 'camera';
-/** Frame times must form a video timeline: whole milliseconds, strictly increasing. */
-const isTimes = (value: unknown, length: number): value is number[] =>
-  frameGroupRefusal(length, value) === undefined;
+/** Frame times must form a video timeline: whole milliseconds, strictly increasing, with changedAt one of them. */
+const isTimes = (value: unknown, length: number, changedAt?: unknown): value is number[] =>
+  frameGroupRefusal(length, value, changedAt) === undefined;
 
 /** What a view may send, by verb: each says whether a message that names it has what the verb needs. */
 const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknown>) => boolean } = {
@@ -214,11 +214,10 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
     && (message.attachments === undefined || isRoots(message.attachments)) && saysSomething(message.text, message.attachments),
   frames: (message) => isName(message.track)
     && Array.isArray(message.roots) && message.roots.length > 0
-    && isTimes(message.times, message.roots.length)
+    && isTimes(message.times, message.roots.length, message.changedAt)
     && isRoots(message.roots)
     && asAttachment(message.detail) !== null
-    && (message.changedPixels === undefined || isCount(message.changedPixels, 0))
-    && (message.changedAt === undefined || isCount(message.changedAt, 0)),
+    && (message.changedPixels === undefined || isCount(message.changedPixels, 0)),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */

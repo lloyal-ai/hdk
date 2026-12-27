@@ -417,6 +417,8 @@ describe('video frame-group and input validation', () => {
     const sparse = [0, , 1] as unknown as number[];
     expect(media.frameGroupRefusal(3, sparse)).toMatch(/times must increase/);
     expect(media.frameGroupRefusal(2, [0, 1])).toBeUndefined();
+    expect(media.frameGroupRefusal(2, [0, 1], 2)).toMatch(/changedAt/);
+    expect(media.frameGroupRefusal(2, [0, 1], 0)).toBeUndefined();
   });
 
   it('validates origin, interval and rebased note times before constructing a video input', () => {

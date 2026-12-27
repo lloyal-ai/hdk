@@ -268,6 +268,7 @@ describe('what a view may send on a stream', () => {
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: -1 },
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: 1.5 },
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedAt: -1 },
+      { type: 'frames', track: 'camera', roots: [root], times: [1000], detail, changedAt: 2000 },
       { type: 'frames', track: 'a track', roots: [root], times: [0], detail },
       { type: 'frames', roots: [root], times: [0], detail },
       { type: 'frames', track: 'camera', roots: [root], times: [0] },

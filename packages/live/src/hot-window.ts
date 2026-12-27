@@ -217,7 +217,7 @@ export class HotWindow {
 
   /** Record one gated video frame group (already validated/admitted at live ingress). */
   observeFrames(source: string, group: FrameGroupInput, startedAtMs = 0, track = source): FrameObservation {
-    const refused = frameGroupRefusal(group.roots.length, group.times);
+    const refused = frameGroupRefusal(group.roots.length, group.times, group.changedAt);
     if (refused) throw new Error(`HotWindow.observeFrames: ${refused}`);
     const timesMs = group.times.map((t) => trackStreamTime(startedAtMs, t));
     if (!timesMs.every(isMs)) {
