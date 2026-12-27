@@ -40,7 +40,7 @@ const VIEW_EVENTS: { [K in LiveViewEvent['kind']]: (message: Record<string, unkn
     && isNonNegative(m.startsIn) && isNonNegative(m.queuedAhead),
   dropped: (m) => isName(m.track) && isCount(m.playedTo, 0) && isCount(m.samples, 0) && isNonNegative(m.queuedAhead),
   capture: (m) => isName(m.track) && isCount(m.sampled, 0) && isCount(m.rejected, 0) && isCount(m.lastSampleAt, 0)
-    && isOptionalNonNegative(m.lastEmitAt),
+    && isOptionalNonNegative(m.lastEmitAt) && isOptionalNonNegative(m.lastChangedPixels),
   idle: () => true,
 };
 

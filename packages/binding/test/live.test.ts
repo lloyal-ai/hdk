@@ -326,7 +326,7 @@ describe('what the view reports', () => {
       { ...base, kind: 'scheduled', track: 'agent', startSample: 0, samples: 1024, startsIn: 0.03, queuedAhead: 0.4 },
       { ...base, kind: 'dropped', track: 'agent', playedTo: 512, samples: 1024, queuedAhead: 0.2 },
       { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000 },
-      { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000, lastEmitAt: 900 },
+      { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000, lastEmitAt: 900, lastChangedPixels: 160 },
       { ...base, kind: 'idle' },
     ]) expect(isLiveViewReport(report), JSON.stringify(report)).toBe(true);
   });
@@ -346,6 +346,7 @@ describe('what the view reports', () => {
       { ...base, kind: 'capture', track: 'screen', sampled: -1, rejected: 0, lastSampleAt: 0 },
       { ...base, kind: 'capture', track: 'screen', sampled: 1, rejected: 0, lastSampleAt: -1 },
       { ...base, kind: 'capture', track: 'a track', sampled: 1, rejected: 0, lastSampleAt: 0 },
+      { ...base, kind: 'capture', track: 'screen', sampled: 1, rejected: 0, lastSampleAt: 0, lastChangedPixels: -1 },
     ]) expect(isLiveViewReport(other), JSON.stringify(other)).toBe(false);
   });
 });

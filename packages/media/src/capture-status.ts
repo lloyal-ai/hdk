@@ -10,4 +10,5 @@ export interface CaptureStatus {
   rejected: number;
   lastSampleAt: number;
   lastEmitAt?: number;
+  lastChangedPixels?: number;
 }

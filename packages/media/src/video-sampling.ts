@@ -262,8 +262,13 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
   let rejected = 0;
   let lastSampleAt = 0;
   let lastEmitAt: number | undefined;
+  let lastChangedPixels: number | undefined;
   const reportStatus = (): void => {
-    policy.onCaptureStatus?.({ sampled, rejected, lastSampleAt, ...(lastEmitAt !== undefined ? { lastEmitAt } : {}) });
+    policy.onCaptureStatus?.({
+      sampled, rejected, lastSampleAt,
+      ...(lastEmitAt !== undefined ? { lastEmitAt } : {}),
+      ...(lastChangedPixels !== undefined ? { lastChangedPixels } : {}),
+    });
   };
   for await (const sample of sampledFrames(track, {
     fps: policy.fps,
@@ -310,6 +315,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     }
     const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(gateSize.width, gateSize.height)) : undefined;
     const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
+    if (policy.mode.kind === 'gated') lastChangedPixels = gate.changedPixels;
     sampled += 1;
     lastSampleAt = tMs;
     group.push({ tMs, width: size.width, height: size.height, gateWidth: gateSize.width, gateHeight: gateSize.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
