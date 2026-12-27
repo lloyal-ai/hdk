@@ -130,11 +130,16 @@ const copyObservation = (o: FrameObservation): FrameObservation => ({
   detail: copyDescriptor(o.detail),
 });
 
+/** Copy a snapshot window at an exposure boundary. */
+export function copySnapshotWindow(window: PerceptionSnapshot['window']): PerceptionSnapshot['window'] {
+  return { ...window };
+}
+
 /** Copy a snapshot at an exposure boundary so one consumer cannot mutate another's view. */
 export function copySnapshot(snapshot: PerceptionSnapshot): PerceptionSnapshot {
   return {
     source: snapshot.source,
-    window: { ...snapshot.window },
+    window: copySnapshotWindow(snapshot.window),
     observations: snapshot.observations.map(copyObservation),
     transcripts: snapshot.transcripts.map((transcript) => ({ ...transcript })),
     moments: snapshot.moments.map((moment) => ({

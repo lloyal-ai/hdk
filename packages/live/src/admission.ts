@@ -8,7 +8,7 @@
  * @category Live
  */
 import { assertBoundMs, assertNonNegative, assertSlots } from './hot-window';
-import { copySnapshot } from './hot-window';
+import { copySnapshot, copySnapshotWindow } from './hot-window';
 import type { FrameObservation, PerceptionSnapshot, SnapshotOptions } from './hot-window';
 
 export type AdmissionSelection = Pick<SnapshotOptions, 'lookbackMs' | 'slots'>;
@@ -76,11 +76,16 @@ export interface PerceptionAdmission {
   readonly snapshot: PerceptionSnapshot;
 }
 
+/** Copy an admission trigger at an exposure boundary. */
+export function copyAdmissionTrigger(trigger: AdmissionTrigger): AdmissionTrigger {
+  return { ...trigger };
+}
+
 /** Copy an admission at an exposure boundary (observer, return, or handoff). */
 export function copyAdmission(request: PerceptionAdmission): PerceptionAdmission {
   return {
     id: request.id,
-    trigger: { ...request.trigger },
+    trigger: copyAdmissionTrigger(request.trigger),
     source: request.source,
     track: request.track,
     snapshot: copySnapshot(request.snapshot),
@@ -172,10 +177,10 @@ function validatePolicy(policy: AdmissionPolicy): void {
 export function admissionRecord(request: PerceptionAdmission): AdmissionRecorded {
   return {
     requestId: request.id,
-    trigger: request.trigger,
+    trigger: copyAdmissionTrigger(request.trigger),
     source: request.source,
     track: request.track,
-    window: request.snapshot.window,
+    window: copySnapshotWindow(request.snapshot.window),
     observationIds: request.snapshot.observations.map((observation) => observation.id),
   };
 }

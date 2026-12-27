@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { run, sleep } from 'effection';
 import type { Attachment } from '@lloyal-labs/media';
 import { LivePerception } from '../src/perception';
+import { admissionRecord } from '../src/admission';
 import type {
   AdmissionEvent,
   AdmissionPolicy,
@@ -267,6 +268,18 @@ describe('admission policy', () => {
     expect(request?.trigger).toMatchObject({ kind: 'utterance', atMs: 1_000 });
     expect(request?.snapshot.observations[0]!.endMs).toBe(1_000);
     expect(request).not.toBe(observed);
+  });
+
+  it('keeps trace admission records independent from later mutation', () => {
+    const h = harness({ kind: 'utterance' });
+    h.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
+    h.frames('camera', [1_000], 100);
+    const request = h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 })!;
+    const record = admissionRecord(request);
+    (request.trigger as { atMs: number }).atMs = 0;
+    request.snapshot.window.endMs = 0;
+    expect(record.trigger).toMatchObject({ kind: 'utterance', atMs: 1_000 });
+    expect(record.window.endMs).toBe(1_000);
   });
 
   it('isolates a throwing admission observer through the window handoff boundary', () => {
