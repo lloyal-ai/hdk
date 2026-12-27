@@ -210,7 +210,7 @@ export function createAdmissionPolicy(
   const explicitSelection = (source: string | undefined): AdmissionSelection => {
     if (policy.kind === 'utterance') return selectionOf(policy);
     const bySource = source === undefined ? undefined : policy.explicitBySource?.[source];
-    return selectionOf(bySource ?? policy.explicit);
+    return selectionOf({ ...(policy.explicit ?? {}), ...(bySource ?? {}) });
   };
   const changeSelection = policy.kind === 'change'
     ? { lookbackMs: policy.lookbackMs ?? 0, slots: policy.slots ?? 1 }

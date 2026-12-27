@@ -319,6 +319,21 @@ describe('admission policy', () => {
     expect(byTrack?.snapshot.observations).toHaveLength(2);
   });
 
+  it('merges partial per-source overrides over the global explicit selection', () => {
+    const h = harness({
+      kind: 'change',
+      explicit: { lookbackMs: 10_000, slots: 6 },
+      explicitBySource: { screen: { slots: 2 } },
+    });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [0], 100);
+    h.frames('screen', [3_000], 100);
+    h.frames('screen', [6_000], 100);
+    const screen = h.perception.requestUtterance({ startMs: 6_000, endMs: 6_000, source: 'screen' });
+    expect(screen?.snapshot.window).toEqual({ startMs: -4_000, endMs: 6_000 });
+    expect(screen?.snapshot.observations.map((o) => o.endMs)).toEqual([3_000, 6_000]);
+  });
+
   it('keeps the returned admission independent from observer mutation', () => {
     let observed: unknown;
     const h = harness({ kind: 'utterance' }, {
