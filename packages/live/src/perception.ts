@@ -14,7 +14,7 @@ import type { Operation, Subscription } from 'effection';
 import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
-import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, TranscriptObservation } from './hot-window';
+import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
 import { createAdmissionPolicy } from './admission';
 import type {
   AdmissionDecision,
@@ -34,20 +34,11 @@ export interface LivePerceptionView {
   recentTranscripts(): readonly TranscriptObservation[];
   current(source: string, track?: string): FrameObservation | undefined;
   observedThrough(source: string, track?: string): number;
-  snapshotForUtterance(opts: {
-    source?: string;
-    track?: string;
-    startMs: number;
-    endMs: number;
-    lookbackMs?: number;
-    slots?: number;
-  }): PerceptionSnapshot | undefined;
+  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined;
   utteranceWindow(
     heard: Pick<LiveHeard, 'track' | 'startSample' | 'endSample'>,
     span?: { startSample: number; endSample: number },
   ): { startMs: number; endMs: number; offsetMs: number } | undefined;
-  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined;
-  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined;
 }
 
 /** A read-only view over a perception window: mutators stay with the stream. */
@@ -59,8 +50,6 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
     observedThrough: (source, track) => perception.observedThrough(source, track),
     snapshotForUtterance: (opts) => perception.snapshotForUtterance(opts),
     utteranceWindow: (heard, span) => perception.utteranceWindow(heard, span),
-    requestUtterance: (input) => perception.requestUtterance(input),
-    requestWatch: (input) => perception.requestWatch(input),
   };
 }
 
@@ -185,26 +174,20 @@ export class LivePerception extends HotWindow {
   private emitDecision(decision: AdmissionDecision): void {
     if (decision.kind === 'none') return;
     if (decision.kind === 'deferred') {
+      // Debounce measures arrival quiet; the trigger's atMs stays the pending observation's stream end.
       this.timers.set(decision.track, { token: decision.token, dueAt: Date.now() + decision.delayMs });
       this.timerWake.add();
       return;
     }
     if (decision.kind === 'suppressed') {
-      this.onAdmission?.({ type: 'suppressed', decision: decision.decision });
+      this.handoff(this.onAdmission, { type: 'suppressed', decision: decision.decision });
       return;
     }
-    this.onAdmission?.({ type: 'request', request: decision.request, automatic: decision.automatic });
+    this.handoff(this.onAdmission, { type: 'request', request: decision.request, automatic: decision.automatic });
   }
 
   /** Select the active video observation for an utterance/check when no source/track is named. */
-  snapshotForUtterance(opts: {
-    source?: string;
-    track?: string;
-    startMs: number;
-    endMs: number;
-    lookbackMs?: number;
-    slots?: number;
-  }): PerceptionSnapshot | undefined {
+  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
     if (opts.track !== undefined) return super.snapshotForUtterance(opts);
     this.validateSnapshotOptions(opts);
     const active = this.stream.videoTracks().filter((t) => opts.source === undefined || t.source === opts.source);

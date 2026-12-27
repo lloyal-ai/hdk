@@ -7,7 +7,8 @@
  *
  * @category Live
  */
-import type { FrameObservation, PerceptionSnapshot } from './hot-window';
+import { assertBoundMs, assertNonNegative, assertSlots } from './hot-window';
+import type { FrameObservation, PerceptionSnapshot, SnapshotOptions } from './hot-window';
 
 export interface UtteranceAdmissionPolicy {
   readonly kind: 'utterance';
@@ -23,7 +24,7 @@ export interface ChangeAdmissionPolicy {
   readonly minChangedPixels?: number;
   /** A track's first observation is a change even when the gate reports no changed pixels. Default true. */
   readonly triggerOnTrackStart?: boolean;
-  /** Quiet period in milliseconds after the latest qualifying observation. */
+  /** Quiet period in arrival (wall-clock) milliseconds after the latest qualifying observation. */
   readonly debounceMs?: number;
   /** Minimum stream-time gap between emitted triggers on one track. */
   readonly cooldownMs?: number;
@@ -90,15 +91,6 @@ export type AdmissionEvent =
   | { readonly type: 'request'; readonly request: PerceptionAdmission; readonly automatic: boolean }
   | { readonly type: 'suppressed'; readonly decision: AdmissionSuppressed };
 
-export interface AdmissionSnapshotOptions {
-  readonly startMs: number;
-  readonly endMs: number;
-  readonly source?: string;
-  readonly track?: string;
-  readonly lookbackMs?: number;
-  readonly slots?: number;
-}
-
 export interface UtteranceAdmissionInput {
   readonly startMs: number;
   readonly endMs: number;
@@ -129,33 +121,21 @@ export interface AdmissionPolicyState {
   onTrackEnd(track: string): void;
 }
 
-function assertTime(value: number, label: string): void {
-  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need a finite nonnegative stream time`);
-}
-
 function assertWindow(startMs: number, endMs: number, label: string): void {
-  assertTime(startMs, label);
-  assertTime(endMs, label);
+  assertBoundMs(startMs, label);
+  assertBoundMs(endMs, label);
   if (startMs > endMs) throw new RangeError(`${label}: need startMs <= endMs`);
-}
-
-function assertNonNegative(value: number, label: string): void {
-  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need a finite nonnegative number`);
-}
-
-function assertSlots(value: number, label: string): void {
-  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
 }
 
 function validatePolicy(policy: AdmissionPolicy): void {
   const label = 'AdmissionPolicy';
   if (policy.kind !== 'utterance' && policy.kind !== 'change') throw new RangeError(`${label}: unknown policy kind`);
-  if (policy.lookbackMs !== undefined) assertNonNegative(policy.lookbackMs, label);
+  if (policy.lookbackMs !== undefined) assertNonNegative(policy.lookbackMs, label, 'lookbackMs');
   if (policy.slots !== undefined) assertSlots(policy.slots, label);
   if (policy.kind === 'change') {
-    if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label);
-    if (policy.debounceMs !== undefined) assertNonNegative(policy.debounceMs, label);
-    if (policy.cooldownMs !== undefined) assertNonNegative(policy.cooldownMs, label);
+    if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label, 'minChangedPixels');
+    if (policy.debounceMs !== undefined) assertNonNegative(policy.debounceMs, label, 'debounceMs');
+    if (policy.cooldownMs !== undefined) assertNonNegative(policy.cooldownMs, label, 'cooldownMs');
   }
 }
 
@@ -176,7 +156,7 @@ export function admissionRecord(request: PerceptionAdmission): AdmissionRecorded
  */
 export function createAdmissionPolicy(
   policy: AdmissionPolicy,
-  select: (options: AdmissionSnapshotOptions) => PerceptionSnapshot | undefined,
+  select: (options: SnapshotOptions) => PerceptionSnapshot | undefined,
 ): AdmissionPolicyState {
   validatePolicy(policy);
 
@@ -214,6 +194,18 @@ export function createAdmissionPolicy(
 
   const selection = (): { lookbackMs?: number; slots?: number } => policy.kind === 'change' ? changeSelection! : utteranceSelection;
 
+  const selectSnapshot = (input: { startMs: number; endMs: number; source?: string; track?: string }): PerceptionSnapshot | undefined => {
+    const selected = selection();
+    return select({
+      startMs: input.startMs,
+      endMs: input.endMs,
+      ...(input.source !== undefined ? { source: input.source } : {}),
+      ...(input.track !== undefined ? { track: input.track } : {}),
+      ...(selected.lookbackMs !== undefined ? { lookbackMs: selected.lookbackMs } : {}),
+      ...(selected.slots !== undefined ? { slots: selected.slots } : {}),
+    });
+  };
+
   const suppressed = (decision: AdmissionSuppressed): AdmissionDecision => ({ kind: 'suppressed', decision });
 
   const cooldown = (track: string, atMs: number, source: string): AdmissionDecision | undefined => {
@@ -236,15 +228,7 @@ export function createAdmissionPolicy(
           reason: 'policyMode',
         });
       }
-      const selected = selection();
-      const snapshot = select({
-        startMs: input.startMs,
-        endMs: input.endMs,
-        ...(input.source !== undefined ? { source: input.source } : {}),
-        ...(input.track !== undefined ? { track: input.track } : {}),
-        ...(selected.lookbackMs !== undefined ? { lookbackMs: selected.lookbackMs } : {}),
-        ...(selected.slots !== undefined ? { slots: selected.slots } : {}),
-      });
+      const snapshot = selectSnapshot({ startMs: input.startMs, endMs: input.endMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) });
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'utterance',
@@ -267,16 +251,8 @@ export function createAdmissionPolicy(
     },
 
     requestWatch(input) {
-      assertTime(input.atMs, 'AdmissionPolicy.requestWatch');
-      const selected = selection();
-      const snapshot = select({
-        startMs: input.atMs,
-        endMs: input.atMs,
-        ...(input.source !== undefined ? { source: input.source } : {}),
-        ...(input.track !== undefined ? { track: input.track } : {}),
-        ...(selected.lookbackMs !== undefined ? { lookbackMs: selected.lookbackMs } : {}),
-        ...(selected.slots !== undefined ? { slots: selected.slots } : {}),
-      });
+      assertBoundMs(input.atMs, 'AdmissionPolicy.requestWatch');
+      const snapshot = selectSnapshot({ startMs: input.atMs, endMs: input.atMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) });
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'watch',
@@ -319,14 +295,7 @@ export function createAdmissionPolicy(
       }
       const denied = cooldown(track, atMs, source);
       if (denied) return denied;
-      const snapshot = select({
-        source,
-        track,
-        startMs: atMs,
-        endMs: atMs,
-        lookbackMs: changeSelection!.lookbackMs,
-        slots: changeSelection!.slots,
-      });
+      const snapshot = select({ source, track, startMs: atMs, endMs: atMs, lookbackMs: changeSelection!.lookbackMs, slots: changeSelection!.slots });
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });
       }

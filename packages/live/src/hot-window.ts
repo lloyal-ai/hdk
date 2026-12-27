@@ -31,16 +31,20 @@ export function newestFrame(observations: Iterable<FrameObservation>): FrameObse
   return newest;
 }
 
-function assertLookback(lookbackMs: number, label: string): void {
-  if (!Number.isFinite(lookbackMs) || lookbackMs < 0) throw new RangeError(`${label}: lookbackMs must be a nonnegative finite number`);
+export function assertNonNegative(value: number, label: string, name: string): void {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: ${name} must be a nonnegative finite number`);
 }
 
-function assertSlots(slots: number, label: string): void {
+export function assertLookback(lookbackMs: number, label: string): void {
+  assertNonNegative(lookbackMs, label, 'lookbackMs');
+}
+
+export function assertSlots(slots: number, label: string): void {
   if (!Number.isSafeInteger(slots) || slots < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
 }
 
-function assertBoundMs(value: number, label: string): void {
-  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need finite nonnegative startMs <= endMs`);
+export function assertBoundMs(value: number, label: string): void {
+  assertNonNegative(value, label, 'stream time');
 }
 
 export type FrameGroupInput = Omit<LiveFrames, 'type' | 'track'>;
@@ -93,6 +97,15 @@ export interface PerceptionSnapshot {
   transcripts: readonly TranscriptObservation[];
   moments: readonly MomentView[];
   current?: FrameObservation;
+}
+
+export interface SnapshotOptions {
+  source?: string;
+  track?: string;
+  startMs: number;
+  endMs: number;
+  lookbackMs?: number;
+  slots?: number;
 }
 
 export interface HotWindowOptions {
@@ -165,7 +178,7 @@ export class HotWindow {
   }
 
   /** One guarded handoff boundary: a broken observer cannot unwind the stream or hide its failure. */
-  private handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
+  protected handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
     try {
       const result = (callback as ((value: T) => unknown) | undefined)?.(value);
       if (HotWindow.promiseLike(result)) void Promise.resolve(result).catch((error) => this.reportHandoffError(error));
@@ -303,14 +316,7 @@ export class HotWindow {
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
   }
 
-  snapshotForUtterance(opts: {
-    source?: string;
-    track?: string;
-    startMs: number;
-    endMs: number;
-    lookbackMs?: number;
-    slots?: number;
-  }): PerceptionSnapshot | undefined {
+  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
     this.validateSnapshotOptions(opts);
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;

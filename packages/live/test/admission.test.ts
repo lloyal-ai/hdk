@@ -22,7 +22,10 @@ interface TrackInfo {
   sampleRate: number;
 }
 
-function harness(policy: AdmissionPolicy) {
+function harness(
+  policy: AdmissionPolicy,
+  observer: { onAdmission?(event: AdmissionEvent): void; onHandoffError?(error: unknown): void } = {},
+) {
   const tracks = new Map<string, TrackInfo>();
   const active = new Map<string, TrackInfo>();
   const stream = {
@@ -32,7 +35,11 @@ function harness(policy: AdmissionPolicy) {
   const events: AdmissionEvent[] = [];
   const perception = LivePerception.create(stream, {
     admissionPolicy: policy,
-    onAdmission: (event) => events.push(event),
+    onAdmission: (event) => {
+      events.push(event);
+      observer.onAdmission?.(event);
+    },
+    ...(observer.onHandoffError ? { onHandoffError: observer.onHandoffError } : {}),
   });
 
   const addTrack = (track: string, info: TrackInfo): void => {
@@ -180,6 +187,18 @@ describe('admission policy', () => {
     expect(request?.trigger).toEqual({ kind: 'watch', atMs: 1_500, name: 'check' });
     expect(request?.snapshot.observations.map((o) => o.endMs)).toEqual([1_000]);
     expect(h.events.at(-1)).toMatchObject({ type: 'request', request: { trigger: { kind: 'watch', atMs: 1_500 } } });
+  });
+
+  it('isolates a throwing admission observer through the window handoff boundary', () => {
+    const errors: unknown[] = [];
+    const h = harness({ kind: 'utterance' }, {
+      onAdmission: () => { throw new Error('observer failed'); },
+      onHandoffError: (error) => errors.push(error),
+    });
+    h.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
+    h.frames('camera', [1_000], 100);
+    expect(() => h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 })).not.toThrow();
+    expect(errors).toHaveLength(1);
   });
 
   it('validates policy options and trigger times at the boundary', () => {

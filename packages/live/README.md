@@ -60,6 +60,10 @@ const live = yield* useLiveCommands({
 
 What is heard is transcribed under the harness's own policy, passed beside `wire`: `bias` reads the words that matter when a track starts, and `transcript` corrects what was heard before it is recorded or said.
 
+## Live perception and admission policy
+
+`useLiveCommands` can carry a stream's perception window through `perception`. Its `admissionPolicy` decides when a causal snapshot is selected for the model: `utterance` seals a snapshot at the end of a harness-formed utterance, while `change` reacts to gated video observations with `source`, `minChangedPixels`, `debounceMs`, and `cooldownMs` controls. A join handler reads `context.perception` for the window and snapshots, and `context.admission` for `requestUtterance`, `requestWatch`, and automatic change `requests`. `liveVisualAttention.admitSnapshot` admits a selected snapshot to the pool spine; admission events are traced as `perception:admission` and `perception:admissionSuppressed`.
+
 ## In the view
 
 `useListening` from `@lloyal-labs/ui` is the call as a control sees it: one microphone, one stream and one set of captions shared by every control on the page.

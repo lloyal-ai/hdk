@@ -7,7 +7,7 @@
 export { useLiveCommands } from './commands';
 export type { LiveCommandsOptions } from './commands';
 export type { Listener } from './listening';
-export type { LiveFact, LiveJoinContext, LiveStream } from './stream';
+export type { LiveAdmission, LiveFact, LiveJoinContext, LiveStream } from './stream';
 export { HotWindow } from './hot-window';
 export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, MomentView, PerceptionSnapshot, TranscriptObservation } from './hot-window';
 export { LivePerception } from './perception';

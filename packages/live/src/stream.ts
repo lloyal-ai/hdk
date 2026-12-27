@@ -36,7 +36,7 @@ import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { admissionRecord } from './admission';
-import type { PerceptionAdmission } from './admission';
+import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -101,10 +101,17 @@ export interface LiveStream {
 }
 
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
+export interface LiveAdmission {
+  /** Automatic perception admissions (currently change triggers). */
+  readonly requests: Subscription<PerceptionAdmission, void>;
+  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined;
+  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined;
+}
+
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
-  /** Automatic perception admissions (currently change triggers); utterance/watch requests are returned by the view. */
-  readonly admission?: Subscription<PerceptionAdmission, void>;
+  /** Stream admission triggers and automatic admission requests. */
+  readonly admission?: LiveAdmission;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -587,9 +594,14 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
+        const admission = perception && admissionQueue ? {
+          requests: admissionQueue,
+          requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
+          requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
+        } satisfies LiveAdmission : undefined;
         yield* scoped(() => join(stream, perception ? {
           perception: perceptionView(perception),
-          ...(admissionQueue ? { admission: admissionQueue } : {}),
+          ...(admission ? { admission } : {}),
         } : {}));
         yield* suspend();
       })()] : []),
