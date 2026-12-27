@@ -159,6 +159,7 @@ export interface LiveFrames {
   roots: readonly Attachment[];
   times: readonly number[];
   detail: Attachment;
+  /** Changed pixels for the sent group; absent when the gate had no comparable baseline (first group or after a resize). */
   changedPixels?: number;
 }
 

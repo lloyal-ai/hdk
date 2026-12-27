@@ -13,7 +13,6 @@ import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext, ClosedTurnMedia } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
-import type { LivePerceptionView } from './perception';
 import type { PerceptionSnapshot } from './hot-window';
 
 const observationKey = (o: PerceptionSnapshot['observations'][number]): string =>
@@ -93,26 +92,13 @@ export type VisualAdmission =
 
 export interface LiveVisualAttentionOptions {
   pool: PoolContext;
-  /** Required only for `admitUtterance`; `admitSnapshot` can be used without one. */
-  perception?: LivePerceptionView;
   /** Defaults to the active `Attachments` context. */
   store?: AttachmentStore;
 }
 
 export interface VisualAttention {
-  /** Select from perception, then admit as a closed visual turn on the pool spine. */
-  admitUtterance(opts: {
-    startMs: number;
-    endMs: number;
-    note: string;
-    alreadyLiveNote?: string;
-    source?: string;
-    track?: string;
-    lookbackMs?: number;
-    slots?: number;
-  }): Operation<VisualAdmission>;
-  /** Admit an already selected snapshot (for a watch, check, or other trigger). `alreadyLiveNote` is appended when every
-   *  keyed observation is already live; `note` is used otherwise. */
+  /** Admit an already selected snapshot. `alreadyLiveNote` is appended when every keyed observation is already live;
+   *  `note` is used otherwise. */
   admitSnapshot(snapshot: PerceptionSnapshot | undefined, note: string, opts?: { alreadyLiveNote?: string }): Operation<VisualAdmission>;
 }
 
@@ -152,18 +138,6 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
     };
 
     return {
-      *admitUtterance(opts) {
-        if (!options.perception) throw new Error('live visual: admitUtterance needs a perception');
-        const snapshot = options.perception.snapshotForUtterance({
-          startMs: opts.startMs,
-          endMs: opts.endMs,
-          ...(opts.source !== undefined ? { source: opts.source } : {}),
-          ...(opts.track !== undefined ? { track: opts.track } : {}),
-          ...(opts.lookbackMs !== undefined ? { lookbackMs: opts.lookbackMs } : {}),
-          ...(opts.slots !== undefined ? { slots: opts.slots } : {}),
-        });
-        return yield* admitSnapshot(snapshot, opts.note, opts.alreadyLiveNote !== undefined ? { alreadyLiveNote: opts.alreadyLiveNote } : undefined);
-      },
       *admitSnapshot(snapshot, note, opts) {
         return yield* admitSnapshot(snapshot, note, opts);
       },

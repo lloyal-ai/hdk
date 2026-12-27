@@ -12,6 +12,7 @@
  */
 export { captureFrames, captureLiveFrames, extractAudioWindows, mediabunnyDecoder, sampleVideo, videoDurationMs } from './video-sampling';
 export type { CapturedLiveGroup, LiveCapturePolicy } from './video-sampling';
+export type { CaptureStatus } from './capture-status';
 // The procedure's pure parts, kept on this entry for code that imports them from here; the root entry has them all.
 export { fitEdge, frameTimes, pcm16Wav, quietestCut, SoundtrackCutter, soundtrackWindowMs } from './clip';
 export type { SampledFrame, SoundtrackWindow } from './clip';

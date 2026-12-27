@@ -407,6 +407,20 @@ describe('captureLiveFrames', () => {
     expect(closed.count).toBe(1);
   });
 
+  it('reports sampled, rejected, and last emitted status through the live capture wrapper', async () => {
+    const { track } = liveTrack([
+      { timestamp: 0, width: 1280, height: 720, luma: 10 },
+      { timestamp: 1_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 2_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 3_000_000, width: 1280, height: 720, luma: 10 },
+    ]);
+    const statuses: { sampled: number; rejected: number; lastSampleAt: number; lastEmitAt?: number; lastChangedPixels?: number }[] = [];
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(), onCaptureStatus: (status) => statuses.push(status) })) groups.push(group);
+    expect(groups).toHaveLength(1);
+    expect(statuses.at(-1)).toMatchObject({ sampled: 4, rejected: 1, lastSampleAt: 3, lastEmitAt: 1, lastChangedPixels: 0 });
+  });
+
   it('discards a group when the scaled frame size changes mid-group and sends the new size fresh', async () => {
     const { track, closed } = liveTrack([
       { timestamp: 0, width: 1280, height: 720, luma: 10 },

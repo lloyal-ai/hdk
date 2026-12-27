@@ -35,6 +35,10 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
+import { admissionRecord, copyAdmission, copySuppressed } from './admission';
+import { createLatest } from './latest';
+import type { Latest } from './latest';
+import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -99,8 +103,17 @@ export interface LiveStream {
 }
 
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
+export interface LiveAdmission {
+  /** Automatic perception admissions (currently change triggers). */
+  readonly requests: Subscription<PerceptionAdmission, void>;
+  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined;
+  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined;
+}
+
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
+  /** Stream admission triggers and automatic admission requests. */
+  readonly admission?: LiveAdmission;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -313,9 +326,12 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
+  let admissionLatest: Latest<PerceptionAdmission> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
-    try { perception?.observeFact(fact); }
-    finally { yield* record.send(fact); }
+    try {
+      perception?.observeFact(fact);
+      if (fact.type === 'end') admissionLatest?.remove(fact.track);
+    } finally { yield* record.send(fact); }
   };
 
   /** A track is on the stream from when it is announced. */
@@ -559,15 +575,49 @@ export function* serveStream(
     },
   };
 
-  if (perceptionOptions) perception = LivePerception.create(stream, perceptionOptions);
+  admissionLatest = perceptionOptions && join
+    ? createLatest<PerceptionAdmission>((request) => request.track)
+    : undefined;
+  if (perceptionOptions) {
+    const observeAdmission = perceptionOptions.onAdmission;
+    perception = LivePerception.create(stream, {
+      ...perceptionOptions,
+      onAdmission: (event) => {
+        if (event.type === 'request') {
+          trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
+          if (event.automatic) admissionLatest?.add(copyAdmission(event.request));
+        } else {
+          trace.write({ type: 'perception:admissionSuppressed', decision: copySuppressed(event.decision) });
+        }
+        return observeAdmission?.(event);
+      },
+    });
+    yield* perception.start();
+  }
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
   // speech. Run join inside its own scoped block so a finite join cleans up while the stream stays open.
-  yield* race([
-    fromView(),
-    ...(speaking ? [voices(speaking.speech)] : []),
-    ...(join && facts ? [(function* () {
-      yield* scoped(() => join(stream, perception ? { perception: perceptionView(perception) } : {}));
-      yield* suspend();
-    })()] : []),
-  ]);
+  try {
+    yield* race([
+      fromView(),
+      ...(speaking ? [voices(speaking.speech)] : []),
+      ...(join && facts ? [(function* () {
+        const admission = perception && admissionLatest ? {
+          requests: admissionLatest.requests,
+          requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
+          requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
+        } satisfies LiveAdmission : undefined;
+        try {
+          yield* scoped(() => join(stream, perception ? {
+            perception: perceptionView(perception),
+            ...(admission ? { admission } : {}),
+          } : {}));
+        } finally {
+          admissionLatest?.close();
+        }
+        yield* suspend();
+      })()] : []),
+    ]);
+  } finally {
+    admissionLatest?.close();
+  }
 }

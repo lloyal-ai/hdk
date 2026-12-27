@@ -17,12 +17,12 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
 }
 
 
-/** Stream-time order for observations: time first, arrival sequence tie-break. */
+/** Completed-observation order: end time first, arrival sequence, then start time. */
 export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
-  return a.timeMs - b.timeMs || a.sequence - b.sequence;
+  return a.endMs - b.endMs || a.sequence - b.sequence || a.timeMs - b.timeMs;
 }
 
-/** The newest observation by stream time, or undefined. */
+/** The newest completed observation by the window's observation order. */
 export function newestFrame(observations: Iterable<FrameObservation>): FrameObservation | undefined {
   let newest: FrameObservation | undefined;
   for (const observation of observations) {
@@ -31,16 +31,20 @@ export function newestFrame(observations: Iterable<FrameObservation>): FrameObse
   return newest;
 }
 
-function assertLookback(lookbackMs: number, label: string): void {
-  if (!Number.isFinite(lookbackMs) || lookbackMs < 0) throw new RangeError(`${label}: lookbackMs must be a nonnegative finite number`);
+export function assertNonNegative(value: number, label: string, name: string): void {
+  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: ${name} must be a nonnegative finite number`);
 }
 
-function assertSlots(slots: number, label: string): void {
+export function assertLookback(lookbackMs: number, label: string): void {
+  assertNonNegative(lookbackMs, label, 'lookbackMs');
+}
+
+export function assertSlots(slots: number, label: string): void {
   if (!Number.isSafeInteger(slots) || slots < 1) throw new RangeError(`${label}: slots must be a positive safe integer`);
 }
 
-function assertBoundMs(value: number, label: string): void {
-  if (!Number.isFinite(value) || value < 0) throw new RangeError(`${label}: need finite nonnegative startMs <= endMs`);
+export function assertBoundMs(value: number, label: string): void {
+  assertNonNegative(value, label, 'stream time');
 }
 
 export type FrameGroupInput = Omit<LiveFrames, 'type' | 'track'>;
@@ -64,6 +68,7 @@ export interface FrameObservation {
   timesMs: readonly number[];
   roots: readonly Attachment[];
   detail: Attachment;
+  /** Changed pixels for the sent group; absent when the gate had no comparable baseline (first group or after a resize). */
   changedPixels?: number;
 }
 
@@ -95,6 +100,15 @@ export interface PerceptionSnapshot {
   current?: FrameObservation;
 }
 
+export interface SnapshotOptions {
+  source?: string;
+  track?: string;
+  startMs: number;
+  endMs: number;
+  lookbackMs?: number;
+  slots?: number;
+}
+
 export interface HotWindowOptions {
   /** Hot recent-observation ring capacity. */
   maxObservations?: number;
@@ -116,6 +130,31 @@ const copyObservation = (o: FrameObservation): FrameObservation => ({
   roots: o.roots.map(copyDescriptor),
   detail: copyDescriptor(o.detail),
 });
+
+/** Copy a snapshot window at an exposure boundary. */
+export function copySnapshotWindow(window: PerceptionSnapshot['window']): PerceptionSnapshot['window'] {
+  return { ...window };
+}
+
+/** Copy a snapshot at an exposure boundary so one consumer cannot mutate another's view. */
+export function copySnapshot(snapshot: PerceptionSnapshot): PerceptionSnapshot {
+  return {
+    source: snapshot.source,
+    window: copySnapshotWindow(snapshot.window),
+    observations: snapshot.observations.map(copyObservation),
+    transcripts: snapshot.transcripts.map((transcript) => ({ ...transcript })),
+    moments: snapshot.moments.map((moment) => ({
+      id: moment.id,
+      source: moment.source,
+      t0: moment.t0,
+      t1: moment.t1,
+      frameIds: [...moment.frameIds],
+      detailIds: [...moment.detailIds],
+      transcripts: moment.transcripts.map((transcript) => ({ ...transcript })),
+    })),
+    ...(snapshot.current ? { current: copyObservation(snapshot.current) } : {}),
+  };
+}
 
 /** Bounded recent-observation/transcript window over gated live frame groups and heard spans. */
 export class HotWindow {
@@ -165,7 +204,7 @@ export class HotWindow {
   }
 
   /** One guarded handoff boundary: a broken observer cannot unwind the stream or hide its failure. */
-  private handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
+  protected handoff<T>(callback: ((value: T) => void) | undefined, value: T): void {
     try {
       const result = (callback as ((value: T) => unknown) | undefined)?.(value);
       if (HotWindow.promiseLike(result)) void Promise.resolve(result).catch((error) => this.reportHandoffError(error));
@@ -203,9 +242,8 @@ export class HotWindow {
     if (!prevTrack || compareFrameObservations(observation, prevTrack) >= 0) this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
-    const copy = copyObservation(observation);
-    this.handoff(this.onObservation, copy);
-    return copy;
+    this.handoff(this.onObservation, copyObservation(observation));
+    return copyObservation(observation);
   }
 
   /** Record one heard span on the reader track; samples convert to stream milliseconds. */
@@ -303,14 +341,7 @@ export class HotWindow {
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
   }
 
-  snapshotForUtterance(opts: {
-    source?: string;
-    track?: string;
-    startMs: number;
-    endMs: number;
-    lookbackMs?: number;
-    slots?: number;
-  }): PerceptionSnapshot | undefined {
+  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
     this.validateSnapshotOptions(opts);
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
     const slots = opts.slots ?? this.defaultSlots;
