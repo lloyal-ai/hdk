@@ -15,7 +15,7 @@ import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
-import { createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
+import { copyAdmission, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
 import type {
   AdmissionDecision,
   AdmissionEvent,
@@ -161,14 +161,14 @@ export class LivePerception extends HotWindow {
   requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined {
     const decision = this.admission.requestUtterance(input);
     this.emitDecision(decision);
-    return decision.kind === 'request' ? decision.request : undefined;
+    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
 
   /** Explicit named/manual trigger at a caller-supplied causal stream timestamp. */
   requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined {
     const decision = this.admission.requestWatch(input);
     this.emitDecision(decision);
-    return decision.kind === 'request' ? decision.request : undefined;
+    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
 
   private emitDecision(decision: AdmissionDecision): void {
@@ -183,7 +183,7 @@ export class LivePerception extends HotWindow {
       this.handoff(this.onAdmission, { type: 'suppressed', decision: decision.decision });
       return;
     }
-    this.handoff(this.onAdmission, { type: 'request', request: decision.request, automatic: decision.automatic });
+    this.handoff(this.onAdmission, { type: 'request', request: copyAdmission(decision.request), automatic: decision.automatic });
   }
 
   /** Select the active video observation for an utterance/check when no source/track is named. */

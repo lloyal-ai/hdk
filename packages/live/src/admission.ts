@@ -8,6 +8,7 @@
  * @category Live
  */
 import { assertBoundMs, assertNonNegative, assertSlots } from './hot-window';
+import { copySnapshot } from './hot-window';
 import type { FrameObservation, PerceptionSnapshot, SnapshotOptions } from './hot-window';
 
 export type AdmissionSelection = Pick<SnapshotOptions, 'lookbackMs' | 'slots'>;
@@ -73,6 +74,17 @@ export interface PerceptionAdmission {
   readonly source: string;
   readonly track: string;
   readonly snapshot: PerceptionSnapshot;
+}
+
+/** Copy an admission at an exposure boundary (observer, return, or handoff). */
+export function copyAdmission(request: PerceptionAdmission): PerceptionAdmission {
+  return {
+    id: request.id,
+    trigger: { ...request.trigger },
+    source: request.source,
+    track: request.track,
+    snapshot: copySnapshot(request.snapshot),
+  };
 }
 
 export interface AdmissionSuppressed {

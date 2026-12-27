@@ -251,6 +251,24 @@ describe('admission policy', () => {
     expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', observationId: 'obs-1' });
   });
 
+  it('keeps the returned admission independent from observer mutation', () => {
+    let observed: unknown;
+    const h = harness({ kind: 'utterance' }, {
+      onAdmission: (event) => {
+        if (event.type !== 'request') return;
+        observed = event.request;
+        event.request.snapshot.observations[0]!.endMs = Number.NaN;
+        (event.request as { trigger: unknown }).trigger = { kind: 'watch', atMs: 0, name: 'mutated' };
+      },
+    });
+    h.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
+    h.frames('camera', [1_000], 100);
+    const request = h.perception.requestUtterance({ startMs: 1_000, endMs: 1_000 });
+    expect(request?.trigger).toMatchObject({ kind: 'utterance', atMs: 1_000 });
+    expect(request?.snapshot.observations[0]!.endMs).toBe(1_000);
+    expect(request).not.toBe(observed);
+  });
+
   it('isolates a throwing admission observer through the window handoff boundary', () => {
     const errors: unknown[] = [];
     const h = harness({ kind: 'utterance' }, {

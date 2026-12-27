@@ -130,6 +130,26 @@ const copyObservation = (o: FrameObservation): FrameObservation => ({
   detail: copyDescriptor(o.detail),
 });
 
+/** Copy a snapshot at an exposure boundary so one consumer cannot mutate another's view. */
+export function copySnapshot(snapshot: PerceptionSnapshot): PerceptionSnapshot {
+  return {
+    source: snapshot.source,
+    window: { ...snapshot.window },
+    observations: snapshot.observations.map(copyObservation),
+    transcripts: snapshot.transcripts.map((transcript) => ({ ...transcript })),
+    moments: snapshot.moments.map((moment) => ({
+      id: moment.id,
+      source: moment.source,
+      t0: moment.t0,
+      t1: moment.t1,
+      frameIds: [...moment.frameIds],
+      detailIds: [...moment.detailIds],
+      transcripts: moment.transcripts.map((transcript) => ({ ...transcript })),
+    })),
+    ...(snapshot.current ? { current: copyObservation(snapshot.current) } : {}),
+  };
+}
+
 /** Bounded recent-observation/transcript window over gated live frame groups and heard spans. */
 export class HotWindow {
   private observations: FrameObservation[] = [];
