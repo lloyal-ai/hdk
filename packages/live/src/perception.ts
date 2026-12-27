@@ -15,7 +15,7 @@ import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
-import { copyAdmission, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
+import { copyAdmission, copySuppressed, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
 import type {
   AdmissionDecision,
   AdmissionEvent,
@@ -180,7 +180,7 @@ export class LivePerception extends HotWindow {
       return;
     }
     if (decision.kind === 'suppressed') {
-      this.handoff(this.onAdmission, { type: 'suppressed', decision: decision.decision });
+      this.handoff(this.onAdmission, { type: 'suppressed', decision: copySuppressed(decision.decision) });
       return;
     }
     this.handoff(this.onAdmission, { type: 'request', request: copyAdmission(decision.request), automatic: decision.automatic });

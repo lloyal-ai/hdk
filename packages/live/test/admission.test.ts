@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { run, sleep } from 'effection';
 import type { Attachment } from '@lloyal-labs/media';
 import { LivePerception } from '../src/perception';
-import { admissionRecord } from '../src/admission';
+import { admissionRecord, copySuppressed } from '../src/admission';
 import type {
   AdmissionEvent,
   AdmissionPolicy,
@@ -313,6 +313,14 @@ describe('admission policy', () => {
     request.snapshot.window.endMs = 0;
     expect(record.trigger).toMatchObject({ kind: 'utterance', atMs: 1_000 });
     expect(record.window.endMs).toBe(1_000);
+  });
+
+  it('isolates suppression decisions from later mutation', () => {
+    const decision = { kind: 'change' as const, atMs: 1_000, source: 'screen', track: 'screen', reason: 'cooldown' as const };
+    const copy = copySuppressed(decision);
+    (decision as { atMs: number }).atMs = 0;
+    (decision as { reason: string }).reason = 'threshold';
+    expect(copy).toMatchObject({ atMs: 1_000, reason: 'cooldown' });
   });
 
   it('isolates a throwing admission observer through the window handoff boundary', () => {

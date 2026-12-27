@@ -35,7 +35,7 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
-import { admissionRecord, copyAdmission } from './admission';
+import { admissionRecord, copyAdmission, copySuppressed } from './admission';
 import { createLatest } from './latest';
 import type { Latest } from './latest';
 import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
@@ -587,7 +587,7 @@ export function* serveStream(
           trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
           if (event.automatic) admissionLatest?.add(copyAdmission(event.request));
         } else {
-          trace.write({ type: 'perception:admissionSuppressed', decision: event.decision });
+          trace.write({ type: 'perception:admissionSuppressed', decision: copySuppressed(event.decision) });
         }
         return observeAdmission?.(event);
       },

@@ -100,6 +100,11 @@ export interface AdmissionSuppressed {
   readonly reason: 'threshold' | 'cooldown' | 'noSnapshot' | 'endedTrack' | 'stale';
 }
 
+/** Copy a suppression decision at an exposure boundary. */
+export function copySuppressed(decision: AdmissionSuppressed): AdmissionSuppressed {
+  return { ...decision };
+}
+
 /** What a stream's trace carries for a selected admission; the full snapshot stays on the live objects. */
 export interface AdmissionRecorded {
   readonly requestId: string;
