@@ -194,10 +194,8 @@ export function createAdmissionPolicy(
 
   const selection = (): { lookbackMs?: number; slots?: number } => policy.kind === 'change' ? changeSelection! : utteranceSelection;
 
-  const selectSnapshot = (
-    input: { startMs: number; endMs: number; source?: string; track?: string },
-    selected: { lookbackMs?: number; slots?: number } = selection(),
-  ): PerceptionSnapshot | undefined => {
+  const selectSnapshot = (input: { startMs: number; endMs: number; source?: string; track?: string }): PerceptionSnapshot | undefined => {
+    const selected = selection();
     return select({
       startMs: input.startMs,
       endMs: input.endMs,
@@ -297,7 +295,7 @@ export function createAdmissionPolicy(
       }
       const denied = cooldown(track, atMs, source);
       if (denied) return denied;
-      const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs }, changeSelection!);
+      const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs });
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });
       }
