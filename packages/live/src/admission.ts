@@ -10,10 +10,7 @@
 import { assertBoundMs, assertNonNegative, assertSlots } from './hot-window';
 import type { FrameObservation, PerceptionSnapshot, SnapshotOptions } from './hot-window';
 
-export interface AdmissionSelection {
-  readonly lookbackMs?: number;
-  readonly slots?: number;
-}
+export type AdmissionSelection = Pick<SnapshotOptions, 'lookbackMs' | 'slots'>;
 
 export interface UtteranceAdmissionPolicy extends AdmissionSelection {
   readonly kind: 'utterance';
@@ -132,25 +129,23 @@ function assertWindow(startMs: number, endMs: number, label: string): void {
   if (startMs > endMs) throw new RangeError(`${label}: need startMs <= endMs`);
 }
 
-function validateSelection(selection: AdmissionSelection | undefined, label: string, name: string): void {
-  if (selection?.lookbackMs !== undefined) assertNonNegative(selection.lookbackMs, label, `${name}.lookbackMs`);
+function validateSelection(selection: AdmissionSelection | undefined, label: string, prefix?: string): void {
+  if (selection?.lookbackMs !== undefined) assertNonNegative(selection.lookbackMs, label, `${prefix ? `${prefix}.` : ''}lookbackMs`);
   if (selection?.slots !== undefined) assertSlots(selection.slots, label);
 }
 
 function selectionOf(selection: AdmissionSelection | undefined): AdmissionSelection {
-  return {
-    ...(selection?.lookbackMs !== undefined ? { lookbackMs: selection.lookbackMs } : {}),
-    ...(selection?.slots !== undefined ? { slots: selection.slots } : {}),
-  };
+  return selection === undefined ? {} : { ...selection };
 }
 
 function validatePolicy(policy: AdmissionPolicy): void {
   const label = 'AdmissionPolicy';
   if (policy.kind !== 'utterance' && policy.kind !== 'change') throw new RangeError(`${label}: unknown policy kind`);
-  if (policy.kind === 'utterance') validateSelection(policy, label, 'explicit');
-  else validateSelection(policy.explicit, label, 'explicit');
-  if (policy.lookbackMs !== undefined) assertNonNegative(policy.lookbackMs, label, 'lookbackMs');
-  if (policy.slots !== undefined) assertSlots(policy.slots, label);
+  if (policy.kind === 'utterance') validateSelection(policy, label);
+  else {
+    validateSelection(policy.explicit, label, 'explicit');
+    validateSelection({ lookbackMs: policy.lookbackMs, slots: policy.slots }, label);
+  }
   if (policy.kind === 'change') {
     if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label, 'minChangedPixels');
     if (policy.debounceMs !== undefined) assertNonNegative(policy.debounceMs, label, 'debounceMs');
@@ -207,8 +202,8 @@ export function createAdmissionPolicy(
   };
 
   const selectSnapshot = (
-    input: { startMs: number; endMs: number; source?: string; track?: string },
-    selected: { lookbackMs?: number; slots?: number },
+    input: Pick<SnapshotOptions, 'startMs' | 'endMs' | 'source' | 'track'>,
+    selected: AdmissionSelection,
   ): PerceptionSnapshot | undefined => {
     return select({
       startMs: input.startMs,

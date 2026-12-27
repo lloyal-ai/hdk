@@ -62,7 +62,7 @@ What is heard is transcribed under the harness's own policy, passed beside `wire
 
 ## Live perception and admission policy
 
-`useLiveCommands` can carry a stream's perception window through `perception`. Its `admissionPolicy` decides when a causal snapshot is selected for the model: `utterance` seals a snapshot at the end of a harness-formed utterance, while `change` reacts to gated video observations with `source`, `minChangedPixels`, `debounceMs`, and `cooldownMs` controls. A join handler reads `context.perception` for the window and snapshots, and `context.admission` for `requestUtterance`, `requestWatch`, and automatic change `requests`. `liveVisualAttention.admitSnapshot` admits a selected snapshot to the pool spine; admission events are traced as `perception:admission` and `perception:admissionSuppressed`.
+`useLiveCommands` can carry a stream's perception window through `perception`. Its `admissionPolicy` decides when a causal snapshot is selected for the model: `utterance` seals a snapshot at the end of a harness-formed utterance, while `change` reacts to gated video observations with `source`, `minChangedPixels`, `debounceMs`, and `cooldownMs` controls. In `change` mode, explicit `requestUtterance` and `requestWatch` still work and use the optional `explicit: { lookbackMs, slots }` selection. A join handler reads `context.perception` for the window and snapshots, and `context.admission` for `requestUtterance`, `requestWatch`, and automatic change `requests`. `liveVisualAttention.admitSnapshot` admits a selected snapshot to the pool spine; admission events are traced as `perception:admission` and `perception:admissionSuppressed`.
 
 ## In the view
 
