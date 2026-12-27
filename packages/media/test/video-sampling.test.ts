@@ -422,6 +422,22 @@ describe('captureLiveFrames', () => {
     expect(groups[0]!.changedAt).toBe(0);
   });
 
+  it('uses the first frame that passes the gate for changedAt when the group starts unchanged', async () => {
+    const { track } = liveTrack([
+      { timestamp: 0, width: 1280, height: 720, luma: 10 },
+      { timestamp: 1_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 2_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 3_000_000, width: 1280, height: 720, luma: 200 },
+    ]);
+    let now = 0;
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(0, () => { const value = now; now += 1000; return value; }) })) groups.push(group);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.changedAt).toBe(0);
+    expect(groups[1]!.frames.map((f) => f.tMs)).toEqual([2000, 3000]);
+    expect(groups[1]!.changedAt).toBe(3000);
+  });
+
   it('discards a group when the scaled frame size changes mid-group and sends the new size fresh', async () => {
     const { track, closed } = liveTrack([
       { timestamp: 0, width: 1280, height: 720, luma: 10 },
