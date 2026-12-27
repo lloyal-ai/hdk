@@ -48,7 +48,7 @@ function harness(
     tracks.set(track, info);
     active.set(track, info);
   };
-  const frames = (track: string, times: readonly number[], changedPixels?: number): void => {
+  const frames = (track: string, times: readonly number[], changedPixels?: number, changedAt?: number): void => {
     const fact: LiveFact = {
       type: 'frames',
       track,
@@ -56,6 +56,7 @@ function harness(
       times: [...times],
       detail: root(`${track}-${times[0]}-detail`),
       ...(changedPixels !== undefined ? { changedPixels } : {}),
+      ...(changedAt !== undefined ? { changedAt } : {}),
     } as LiveFact;
     perception.observeFact(fact);
   };
@@ -124,9 +125,9 @@ describe('admission policy', () => {
     expect(h.requests()).toHaveLength(1);
     expect(h.suppressed().at(-1)).toMatchObject({ kind: 'change', atMs: 1_500, reason: 'threshold' });
 
-    h.frames('screen', [1_200], 100);
+    h.frames('screen', [1_200], 100, 1_200);
     expect(h.requests()).toHaveLength(2);
-    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', atMs: 2_200, reason: 'changed' });
+    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', atMs: 2_200, changedAtMs: 2_200, reason: 'changed' });
 
     h.frames('screen', [1_300], 100);
     expect(h.requests()).toHaveLength(2);
@@ -206,7 +207,7 @@ describe('admission policy', () => {
     h.frames('camera', [1_000], 100);
     h.frames('camera', [2_000], 100);
     const request = h.perception.requestWatch({ name: 'check', atMs: 1_500 });
-    expect(request?.trigger).toEqual({ kind: 'watch', atMs: 1_500, name: 'check' });
+    expect(request?.trigger).toEqual({ kind: 'watch', atMs: 1_500, name: 'check', source: 'camera' });
     expect(request?.snapshot.observations.map((o) => o.endMs)).toEqual([1_000]);
     expect(h.events.at(-1)).toMatchObject({ type: 'request', request: { trigger: { kind: 'watch', atMs: 1_500 } } });
   });
@@ -285,6 +286,54 @@ describe('admission policy', () => {
     expect(off.suppressed().at(-1)).toMatchObject({ atMs: 1_000, reason: 'threshold' });
   });
 
+  it('selects explicit snapshot width per source', () => {
+    const h = harness({
+      kind: 'change',
+      explicit: { slots: 6 },
+      explicitBySource: { screen: { slots: 2 } },
+    });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [0], 100);
+    h.frames('screen', [1_000], 100);
+    h.frames('screen', [2_000], 100);
+    const screen = h.perception.requestUtterance({ startMs: 0, endMs: 2_000, source: 'screen' });
+    expect(screen?.snapshot.observations).toHaveLength(2);
+
+    const camera = harness({ kind: 'change', explicit: { slots: 6 }, explicitBySource: { screen: { slots: 2 } } });
+    camera.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 1_000 });
+    camera.frames('camera', [0], 100);
+    camera.frames('camera', [1_000], 100);
+    camera.frames('camera', [2_000], 100);
+    const utterance = camera.perception.requestUtterance({ startMs: 0, endMs: 2_000 });
+    expect(utterance?.snapshot.observations).toHaveLength(3);
+
+    const both = harness({ kind: 'change', explicit: { slots: 6 }, explicitBySource: { screen: { slots: 2 } } });
+    both.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    both.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 1_000 });
+    both.frames('screen', [0], 100);
+    both.frames('screen', [1_000], 100);
+    both.frames('screen', [2_000], 100);
+    both.frames('camera', [3_000], 100);
+    const byTrack = both.perception.requestUtterance({ startMs: 0, endMs: 3_000, track: 'screen' });
+    expect(byTrack?.snapshot.source).toBe('screen');
+    expect(byTrack?.snapshot.observations).toHaveLength(2);
+  });
+
+  it('merges partial per-source overrides over the global explicit selection', () => {
+    const h = harness({
+      kind: 'change',
+      explicit: { lookbackMs: 10_000, slots: 6 },
+      explicitBySource: { screen: { slots: 2 } },
+    });
+    h.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
+    h.frames('screen', [0], 100);
+    h.frames('screen', [3_000], 100);
+    h.frames('screen', [6_000], 100);
+    const screen = h.perception.requestUtterance({ startMs: 6_000, endMs: 6_000, source: 'screen' });
+    expect(screen?.snapshot.window).toEqual({ startMs: -4_000, endMs: 6_000 });
+    expect(screen?.snapshot.observations.map((o) => o.endMs)).toEqual([3_000, 6_000]);
+  });
+
   it('keeps the returned admission independent from observer mutation', () => {
     let observed: unknown;
     const h = harness({ kind: 'utterance' }, {
@@ -354,6 +403,7 @@ describe('admission policy', () => {
     expect(() => harness({ kind: 'change', slots: 0 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', debounceMs: -1 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', explicit: { slots: 0 } })).toThrow(RangeError);
+    expect(() => harness({ kind: 'change', explicitBySource: { screen: { slots: 0 } } })).toThrow(RangeError);
     const h = harness({ kind: 'utterance' });
     expect(() => h.perception.requestUtterance({ startMs: 2_000, endMs: 1_000 })).toThrow(RangeError);
     expect(() => h.perception.requestWatch({ name: 'check', atMs: -1 })).toThrow(RangeError);

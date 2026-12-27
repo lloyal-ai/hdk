@@ -21,6 +21,8 @@ export interface ChangeAdmissionPolicy {
   readonly kind: 'change';
   /** Snapshot selection for explicit utterance/watch admissions; defaults to the window's utterance defaults. */
   readonly explicit?: AdmissionSelection;
+  /** Per-source override for explicit utterance/watch selection (for example, a smaller screen fallback). */
+  readonly explicitBySource?: Readonly<Record<string, AdmissionSelection>>;
   /** Video source to watch; omitted watches every source. */
   readonly source?: string;
   /** Minimum changed pixels for a change trigger after a track's first observation. */
@@ -58,6 +60,8 @@ export type AdmissionTrigger =
       readonly source: string;
       readonly track: string;
       readonly changedPixels?: number;
+      /** Stream-clock time of the first frame in the observation group that passed the pixel gate. */
+      readonly changedAtMs?: number;
       readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
     }
   | {
@@ -170,6 +174,9 @@ function validatePolicy(policy: AdmissionPolicy): void {
   if (policy.kind === 'utterance') validateSelection(policy, label);
   else {
     validateSelection(policy.explicit, label, 'explicit');
+    for (const [source, selection] of Object.entries(policy.explicitBySource ?? {})) {
+      validateSelection(selection, label, `explicitBySource.${source}`);
+    }
     validateSelection({ lookbackMs: policy.lookbackMs, slots: policy.slots }, label);
   }
   if (policy.kind === 'change') {
@@ -200,7 +207,11 @@ export function createAdmissionPolicy(
 ): AdmissionPolicyState {
   validatePolicy(policy);
 
-  const utteranceSelection = policy.kind === 'utterance' ? selectionOf(policy) : selectionOf(policy.explicit);
+  const explicitSelection = (source: string | undefined): AdmissionSelection => {
+    if (policy.kind === 'utterance') return selectionOf(policy);
+    const bySource = source === undefined ? undefined : policy.explicitBySource?.[source];
+    return selectionOf({ ...(policy.explicit ?? {}), ...(bySource ?? {}) });
+  };
   const changeSelection = policy.kind === 'change'
     ? { lookbackMs: policy.lookbackMs ?? 0, slots: policy.slots ?? 1 }
     : undefined;
@@ -254,7 +265,7 @@ export function createAdmissionPolicy(
   return {
     requestUtterance(input) {
       assertWindow(input.startMs, input.endMs, 'AdmissionPolicy.requestUtterance');
-      const snapshot = selectSnapshot({ startMs: input.startMs, endMs: input.endMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, utteranceSelection);
+      const snapshot = selectSnapshot({ startMs: input.startMs, endMs: input.endMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, explicitSelection(input.source));
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'utterance',
@@ -278,7 +289,7 @@ export function createAdmissionPolicy(
 
     requestWatch(input) {
       assertBoundMs(input.atMs, 'AdmissionPolicy.requestWatch');
-      const snapshot = selectSnapshot({ startMs: input.atMs, endMs: input.atMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, utteranceSelection);
+      const snapshot = selectSnapshot({ startMs: input.atMs, endMs: input.atMs, ...(input.source !== undefined ? { source: input.source } : {}), ...(input.track !== undefined ? { track: input.track } : {}) }, explicitSelection(input.source));
       if (!snapshot || snapshot.observations.length === 0) {
         return suppressed({
           kind: 'watch',
@@ -339,6 +350,7 @@ export function createAdmissionPolicy(
         source,
         track,
         ...(observation.changedPixels !== undefined ? { changedPixels: observation.changedPixels } : {}),
+        ...(observation.changedAtMs !== undefined ? { changedAtMs: observation.changedAtMs } : {}),
         reason,
       }, snapshot);
       if (changeOptions!.debounceMs > 0) {

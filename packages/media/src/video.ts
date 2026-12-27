@@ -55,12 +55,17 @@ export function markInterval(frameTimesMs: readonly number[], sampling: Pick<Vid
   return sampling.timestampIntervalMs > 0 ? Math.max(sampling.timestampIntervalMs, 2 * widestGap) : 0;
 }
 
-/** Why a frame group is not one root per whole-millisecond time, or undefined when it is. */
-export function frameGroupRefusal(rootCount: number, times: unknown): string | undefined {
+/** Why a frame group is not one root per whole-millisecond time, or its optional changedAt is not one of those times. */
+export function frameGroupRefusal(rootCount: number, times: unknown, changedAt?: unknown): string | undefined {
   if (!Number.isSafeInteger(rootCount) || rootCount <= 0 || !Array.isArray(times) || times.length !== rootCount) {
     return 'one time per root (and at least one)';
   }
-  return timelineRefusal(times);
+  const refusal = timelineRefusal(times);
+  if (refusal) return refusal;
+  if (changedAt !== undefined && (!isMs(changedAt) || !times.includes(changedAt))) {
+    return 'changedAt must be one of the frame times';
+  }
+  return undefined;
 }
 
 /** The one representation an admitted image root carries, or a refusal naming the frame. */

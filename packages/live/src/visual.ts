@@ -43,7 +43,7 @@ export function prepareSnapshot(store: AttachmentStore, snapshot: PerceptionSnap
     const key = observationKey(observation);
     if (seen.has(key)) continue;
     seen.add(key);
-    const groupRefusal = frameGroupRefusal(observation.roots.length, observation.timesMs);
+    const groupRefusal = frameGroupRefusal(observation.roots.length, observation.timesMs, observation.changedAtMs);
     if (groupRefusal) throw new Error(`live visual: ${observation.id} ${groupRefusal}`);
     const checked = checkVideoFrames(store, observation.roots.map((root, i) => ({ root, tMs: observation.timesMs[i]! })));
     if ('refused' in checked) throw new Error(`live visual: ${observation.id} ${checked.refused}`);

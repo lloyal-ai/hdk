@@ -11,4 +11,6 @@ export interface CaptureStatus {
   lastSampleAt: number;
   lastEmitAt?: number;
   lastChangedPixels?: number;
+  /** Track-clock time of the last sampled frame that passed the pixel gate. */
+  lastChangedAt?: number;
 }

@@ -414,11 +414,28 @@ describe('captureLiveFrames', () => {
       { timestamp: 2_000_000, width: 1280, height: 720, luma: 10 },
       { timestamp: 3_000_000, width: 1280, height: 720, luma: 10 },
     ]);
-    const statuses: { sampled: number; rejected: number; lastSampleAt: number; lastEmitAt?: number; lastChangedPixels?: number }[] = [];
+    const statuses: { sampled: number; rejected: number; lastSampleAt: number; lastEmitAt?: number; lastChangedPixels?: number; lastChangedAt?: number }[] = [];
     const groups = [];
     for await (const group of captureLiveFrames(track, { ...policy(), onCaptureStatus: (status) => statuses.push(status) })) groups.push(group);
     expect(groups).toHaveLength(1);
-    expect(statuses.at(-1)).toMatchObject({ sampled: 4, rejected: 1, lastSampleAt: 3, lastEmitAt: 1, lastChangedPixels: 0 });
+    expect(statuses.at(-1)).toMatchObject({ sampled: 4, rejected: 1, lastSampleAt: 3, lastEmitAt: 1, lastChangedPixels: 0, lastChangedAt: 1 });
+    expect(groups[0]!.changedAt).toBe(0);
+  });
+
+  it('uses the first frame that passes the gate for changedAt when the group starts unchanged', async () => {
+    const { track } = liveTrack([
+      { timestamp: 0, width: 1280, height: 720, luma: 10 },
+      { timestamp: 1_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 2_000_000, width: 1280, height: 720, luma: 10 },
+      { timestamp: 3_000_000, width: 1280, height: 720, luma: 200 },
+    ]);
+    let now = 0;
+    const groups = [];
+    for await (const group of captureLiveFrames(track, { ...policy(0, () => { const value = now; now += 1000; return value; }) })) groups.push(group);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.changedAt).toBe(0);
+    expect(groups[1]!.frames.map((f) => f.tMs)).toEqual([2000, 3000]);
+    expect(groups[1]!.changedAt).toBe(3000);
   });
 
   it('discards a group when the scaled frame size changes mid-group and sends the new size fresh', async () => {
@@ -439,6 +456,7 @@ describe('captureLiveFrames', () => {
     expect(groups[0]!.changedPixels).toBeUndefined();
     expect(groups[1]!.frames.map((f) => f.tMs)).toEqual([3000, 4000]);
     expect(groups[1]!.changedPixels).toBe(640 * 480);
+    expect(groups[1]!.changedAt).toBe(3000);
     expect(closed.count).toBe(5);
   });
 });

@@ -136,6 +136,7 @@ export class LivePerception extends HotWindow {
       const group: FrameGroupInput = {
         roots: fact.roots, times: fact.times, detail: fact.detail,
         ...(fact.changedPixels !== undefined ? { changedPixels: fact.changedPixels } : {}),
+        ...(fact.changedAt !== undefined ? { changedAt: fact.changedAt } : {}),
       };
       const observation = this.observeFrames(source, group, track?.startedAt ?? 0, fact.track);
       this.emitDecision(this.admission.observeObservation(observation));
@@ -157,16 +158,34 @@ export class LivePerception extends HotWindow {
     }
   }
 
+  private activeVideoFrame(endMs: number, source?: string): FrameObservation | undefined {
+    const active = this.stream.videoTracks().filter((track) => source === undefined || track.source === source);
+    const activeTracks = new Set(active.map((track) => track.track));
+    return newestFrame(this.eligibleFrames(endMs, (observation) => activeTracks.has(observation.track)));
+  }
+
+  private explicitTarget(endMs: number, input: { source?: string; track?: string }): { source?: string; track?: string } {
+    if (input.track !== undefined) {
+      const trackSource = this.stream.tracks.get(input.track)?.source;
+      if (trackSource !== undefined && (input.source === undefined || input.source === trackSource)) {
+        return { source: trackSource, track: input.track };
+      }
+      return { ...(input.source !== undefined ? { source: input.source } : {}), track: input.track };
+    }
+    const source = input.source ?? this.activeVideoFrame(endMs)?.source;
+    return source !== undefined ? { source } : {};
+  }
+
   /** Harness-formed utterance boundary: select a causal snapshot through the admission policy. */
   requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined {
-    const decision = this.admission.requestUtterance(input);
+    const decision = this.admission.requestUtterance({ ...input, ...this.explicitTarget(input.endMs, input) });
     this.emitDecision(decision);
     return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
 
   /** Explicit named/manual trigger at a caller-supplied causal stream timestamp. */
   requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined {
-    const decision = this.admission.requestWatch(input);
+    const decision = this.admission.requestWatch({ ...input, ...this.explicitTarget(input.atMs, input) });
     this.emitDecision(decision);
     return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
@@ -190,9 +209,7 @@ export class LivePerception extends HotWindow {
   snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
     if (opts.track !== undefined) return super.snapshotForUtterance(opts);
     this.validateSnapshotOptions(opts);
-    const active = this.stream.videoTracks().filter((t) => opts.source === undefined || t.source === opts.source);
-    const activeTracks = new Set(active.map((t) => t.track));
-    const current = newestFrame(this.eligibleFrames(opts.endMs, (o) => activeTracks.has(o.track)));
+    const current = this.activeVideoFrame(opts.endMs, opts.source);
     if (!current) return undefined;
     return super.snapshotForUtterance({ ...opts, source: current.source, track: current.track });
   }

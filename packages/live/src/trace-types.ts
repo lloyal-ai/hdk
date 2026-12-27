@@ -41,7 +41,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     /** The turn detector answers at a stop. */
     'stream:weighed': { track: string; piece: string; sample: number; ended: number; ms: number };
     /** A view's frame group was admitted or refused on a video track. */
-    'stream:frames': { track: string; frames: number; outcome: 'recorded' | 'refused'; reason?: string };
+    'stream:frames': { track: string; frames: number; outcome: 'recorded' | 'refused'; reason?: string; changedAt?: number };
     /** A perception admission policy selected a causal snapshot for a trigger. */
     'perception:admission': AdmissionRecorded;
     /** A perception admission trigger was suppressed before snapshot selection or emission. */

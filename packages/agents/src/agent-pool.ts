@@ -368,6 +368,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
               ...(entry.attachments ? { attachments: entry.attachments.map(copyDescriptor) } : {}),
             })),
             resolve, reject, discarded: false,
+            requestedAt: performance.now(),
             ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
           };
           pending.spine.push(req);
