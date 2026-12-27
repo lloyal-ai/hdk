@@ -254,7 +254,7 @@ describe('what a view may send on a stream', () => {
     const sparseRoots = (root: unknown): unknown[] => { const roots: unknown[] = [root]; roots.length = 2; return roots; };
     expect(isLiveStreamCommand({ type: 'frames', track: 'camera', roots: [root], times: [0], detail })).toBe(true);
     expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root, root], times: [0, 1000], detail, changedPixels: 73 })).toBe(true);
-    expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root], times: [1000], detail, changedPixels: 0 })).toBe(true);
+    expect(isLiveStreamCommand({ type: 'frames', track: 'screen', roots: [root], times: [1000], detail, changedPixels: 0, changedAt: 1000 })).toBe(true);
     for (const other of [
       { type: 'frames', track: 'camera', roots: [], times: [], detail },
       { type: 'frames', track: 'camera', roots: [root], times: [], detail },
@@ -267,6 +267,7 @@ describe('what a view may send on a stream', () => {
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail: { ...detail, mediaType: 'image/png' } },
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: -1 },
       { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedPixels: 1.5 },
+      { type: 'frames', track: 'camera', roots: [root], times: [0], detail, changedAt: -1 },
       { type: 'frames', track: 'a track', roots: [root], times: [0], detail },
       { type: 'frames', roots: [root], times: [0], detail },
       { type: 'frames', track: 'camera', roots: [root], times: [0] },
@@ -326,7 +327,7 @@ describe('what the view reports', () => {
       { ...base, kind: 'scheduled', track: 'agent', startSample: 0, samples: 1024, startsIn: 0.03, queuedAhead: 0.4 },
       { ...base, kind: 'dropped', track: 'agent', playedTo: 512, samples: 1024, queuedAhead: 0.2 },
       { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000 },
-      { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000, lastEmitAt: 900, lastChangedPixels: 160 },
+      { ...base, kind: 'capture', track: 'screen', sampled: 2, rejected: 1, lastSampleAt: 1000, lastEmitAt: 900, lastChangedPixels: 160, lastChangedAt: 900 },
       { ...base, kind: 'idle' },
     ]) expect(isLiveViewReport(report), JSON.stringify(report)).toBe(true);
   });
@@ -347,6 +348,7 @@ describe('what the view reports', () => {
       { ...base, kind: 'capture', track: 'screen', sampled: 1, rejected: 0, lastSampleAt: -1 },
       { ...base, kind: 'capture', track: 'a track', sampled: 1, rejected: 0, lastSampleAt: 0 },
       { ...base, kind: 'capture', track: 'screen', sampled: 1, rejected: 0, lastSampleAt: 0, lastChangedPixels: -1 },
+      { ...base, kind: 'capture', track: 'screen', sampled: 1, rejected: 0, lastSampleAt: 0, lastChangedAt: -1 },
     ]) expect(isLiveViewReport(other), JSON.stringify(other)).toBe(false);
   });
 });

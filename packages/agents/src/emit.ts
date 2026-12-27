@@ -98,7 +98,7 @@ export type Transition =
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
-  | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[] }
+  | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
   | { kind: 'closedTurnRefused'; cells: number }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
@@ -298,7 +298,12 @@ export function project(t: Transition): Emission[] {
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
     case 'closedTurn':
-      return [{ trace: { type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter, ...(t.media ? { media: t.media } : {}) } }];
+      return [{ trace: {
+        type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter,
+        ...(t.media ? { media: t.media } : {}),
+        ...(t.queuedMs !== undefined ? { queuedMs: t.queuedMs } : {}),
+        ...(t.prefillMs !== undefined ? { prefillMs: t.prefillMs } : {}),
+      } }];
     case 'closedNote':
       return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurnRefused':

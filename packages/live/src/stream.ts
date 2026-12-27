@@ -463,7 +463,7 @@ export function* serveStream(
         yield* report(end);
       });
     },
-    *frames({ track, roots, times, detail, changedPixels }) {
+    *frames({ track, roots, times, detail, changedPixels, changedAt }) {
       const own = viewTracks.get(track);
       if (!own || own.kind !== 'video' || own.ended) return;
       const refused = (reason: string): void => {
@@ -482,14 +482,16 @@ export function* serveStream(
       if ('refused' in checked) { refused(checked.refused); return; }
       const startedAt = tracks.get(track)?.startedAt ?? 0;
       if (!times.every((t) => isMs(startedAt + t))) { refused('frame times overflow the stream clock'); return; }
+      if (changedAt !== undefined && !isMs(startedAt + changedAt)) { refused('changedAt overflows the stream clock'); return; }
       const frames: LiveFrames = {
         type: 'frames', track,
         roots: group,
         times,
         detail: detailRoot,
         ...(changedPixels !== undefined ? { changedPixels } : {}),
+        ...(changedAt !== undefined ? { changedAt } : {}),
       };
-      trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'recorded' });
+      trace.write({ type: 'stream:frames', track, frames: roots.length, outcome: 'recorded', ...(changedAt !== undefined ? { changedAt } : {}) });
       yield* publish(frames);
     },
     *write({ track, text, attachments = [] }) {

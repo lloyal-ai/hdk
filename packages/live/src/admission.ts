@@ -60,6 +60,8 @@ export type AdmissionTrigger =
       readonly source: string;
       readonly track: string;
       readonly changedPixels?: number;
+      /** Stream-clock time of the first frame in the observation group that passed the pixel gate. */
+      readonly changedAtMs?: number;
       readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
     }
   | {
@@ -348,6 +350,7 @@ export function createAdmissionPolicy(
         source,
         track,
         ...(observation.changedPixels !== undefined ? { changedPixels: observation.changedPixels } : {}),
+        ...(observation.changedAtMs !== undefined ? { changedAtMs: observation.changedAtMs } : {}),
         reason,
       }, snapshot);
       if (changeOptions!.debounceMs > 0) {

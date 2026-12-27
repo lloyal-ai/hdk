@@ -161,6 +161,8 @@ export interface LiveFrames {
   detail: Attachment;
   /** Changed pixels for the sent group; absent when the gate had no comparable baseline (first group or after a resize). */
   changedPixels?: number;
+  /** Track-clock time of the first frame in the group that passed the gate; telemetry only. */
+  changedAt?: number;
 }
 
 /** Commands a view sends on a stream's own channel; view reports are `LiveViewReport`, validated separately. */
@@ -215,7 +217,8 @@ const VERBS: { [K in LiveStreamCommand['type']]: (message: Record<string, unknow
     && isTimes(message.times, message.roots.length)
     && isRoots(message.roots)
     && asAttachment(message.detail) !== null
-    && (message.changedPixels === undefined || isCount(message.changedPixels, 0)),
+    && (message.changedPixels === undefined || isCount(message.changedPixels, 0))
+    && (message.changedAt === undefined || isCount(message.changedAt, 0)),
 };
 
 /** Whether a message is something a view may send on a stream: a view's word is checked before it is acted on. */

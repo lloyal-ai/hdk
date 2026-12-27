@@ -114,6 +114,7 @@ export function videoCapture(opts: VideoCaptureOptions): Operation<void> {
               times: group.frames.map((frame) => frame.tMs),
               detail,
               ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
+              ...(group.changedAt !== undefined ? { changedAt: group.changedAt } : {}),
             });
           }
         }

@@ -136,6 +136,7 @@ export class LivePerception extends HotWindow {
       const group: FrameGroupInput = {
         roots: fact.roots, times: fact.times, detail: fact.detail,
         ...(fact.changedPixels !== undefined ? { changedPixels: fact.changedPixels } : {}),
+        ...(fact.changedAt !== undefined ? { changedAt: fact.changedAt } : {}),
       };
       const observation = this.observeFrames(source, group, track?.startedAt ?? 0, fact.track);
       this.emitDecision(this.admission.observeObservation(observation));

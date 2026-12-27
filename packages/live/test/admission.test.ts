@@ -48,7 +48,7 @@ function harness(
     tracks.set(track, info);
     active.set(track, info);
   };
-  const frames = (track: string, times: readonly number[], changedPixels?: number): void => {
+  const frames = (track: string, times: readonly number[], changedPixels?: number, changedAt?: number): void => {
     const fact: LiveFact = {
       type: 'frames',
       track,
@@ -56,6 +56,7 @@ function harness(
       times: [...times],
       detail: root(`${track}-${times[0]}-detail`),
       ...(changedPixels !== undefined ? { changedPixels } : {}),
+      ...(changedAt !== undefined ? { changedAt } : {}),
     } as LiveFact;
     perception.observeFact(fact);
   };
@@ -124,9 +125,9 @@ describe('admission policy', () => {
     expect(h.requests()).toHaveLength(1);
     expect(h.suppressed().at(-1)).toMatchObject({ kind: 'change', atMs: 1_500, reason: 'threshold' });
 
-    h.frames('screen', [1_200], 100);
+    h.frames('screen', [1_200], 100, 1_200);
     expect(h.requests()).toHaveLength(2);
-    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', atMs: 2_200, reason: 'changed' });
+    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', atMs: 2_200, changedAtMs: 2_200, reason: 'changed' });
 
     h.frames('screen', [1_300], 100);
     expect(h.requests()).toHaveLength(2);

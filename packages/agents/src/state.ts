@@ -172,6 +172,8 @@ export interface ClosedTurnRequest {
   plan?: ClosedTurnPlan;
   /** Fresh entry indexes the plan was built from; deferred requests re-resolve only when this selection changes. */
   planEntryIndexes?: readonly number[];
+  /** performance.now() when the request entered the spine lane, for queue/prefill latency telemetry. */
+  requestedAt?: number;
   resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
 }
 

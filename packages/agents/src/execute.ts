@@ -458,7 +458,9 @@ export class Executor {
         yield* ensure(() => {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
+        const prefillStarted = performance.now();
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
+        const prefillMs = performance.now() - prefillStarted;
         if (result?.error) {
           const err = new Error(result.error);
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
@@ -481,7 +483,13 @@ export class Executor {
         const media = [...byKey].map(([key, spans]) => ({ key, spans }));
         if (media.length > 0) d.mediaPlacements.record(media);
         req.resolve({ moved, alreadyLive: false, admittedKeys, media });
-        d.emit.trace({ kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position, ...(media.length > 0 ? { media } : {}) });
+        const queuedMs = req.requestedAt !== undefined ? prefillStarted - req.requestedAt : undefined;
+        d.emit.trace({
+          kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position,
+          ...(media.length > 0 ? { media } : {}),
+          ...(queuedMs !== undefined ? { queuedMs } : {}),
+          prefillMs,
+        });
       } catch (err) {
         const e = toError(err);
         req.reject(e);

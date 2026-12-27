@@ -243,6 +243,8 @@ interface CapturedGroup {
   frames: SampledFrame[];
   detail?: Uint8Array;
   changedPixels?: number;
+  /** Track-clock time of the first frame in this group that passed the gate. */
+  changedAt?: number;
 }
 
 /** Paint one frame into a canvas of the given size; the only place captureGroups creates a canvas for drawing. */
@@ -263,11 +265,13 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
   let lastSampleAt = 0;
   let lastEmitAt: number | undefined;
   let lastChangedPixels: number | undefined;
+  let lastChangedAt: number | undefined;
   const reportStatus = (): void => {
     policy.onCaptureStatus?.({
       sampled, rejected, lastSampleAt,
       ...(lastEmitAt !== undefined ? { lastEmitAt } : {}),
       ...(lastChangedPixels !== undefined ? { lastChangedPixels } : {}),
+      ...(lastChangedAt !== undefined ? { lastChangedAt } : {}),
     });
   };
   for await (const sample of sampledFrames(track, {
@@ -315,7 +319,10 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
     }
     const gateProfile = policy.mode.kind === 'gated' ? gateProfileAtEdge(policy.mode.profile, Math.max(gateSize.width, gateSize.height)) : undefined;
     const gate = policy.mode.kind === 'gated' && luma ? gateFrame(baseline?.luma, luma, gateProfile!) : { changedPixels: 0, passed: true };
-    if (policy.mode.kind === 'gated') lastChangedPixels = gate.changedPixels;
+    if (policy.mode.kind === 'gated') {
+      lastChangedPixels = gate.changedPixels;
+      if (gate.passed) lastChangedAt = tMs;
+    }
     sampled += 1;
     lastSampleAt = tMs;
     group.push({ tMs, width: size.width, height: size.height, gateWidth: gateSize.width, gateHeight: gateSize.height, luma, canvas, detail, changedPixels: gate.changedPixels, passed: gate.passed });
@@ -325,6 +332,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
       group = [];
       if (policy.mode.kind !== 'gated' || baseline === undefined || sending.some((item) => item.passed)) {
         const changedPixels = policy.mode.kind === 'gated' && baseline !== undefined ? Math.max(...sending.map((item) => item.changedPixels)) : undefined;
+        const changedAt = policy.mode.kind === 'gated' ? sending.find((item) => item.passed)?.tMs : undefined;
         const latest = sending.at(-1)!;
         const encoded = await encodeGroup(sending, policy.detailEdgePx !== undefined ? latest.detail : undefined);
         const detail = encoded.detail;
@@ -334,6 +342,7 @@ async function* captureGroups(track: MediaStreamTrack, policy: CaptureGroupPolic
             frames: encoded.frames,
             ...(detail ? { detail } : {}),
             ...(changedPixels !== undefined ? { changedPixels } : {}),
+            ...(changedAt !== undefined ? { changedAt } : {}),
           };
         }
         if (policy.mode.kind === 'gated' && latest.luma) baseline = { luma: latest.luma, width: latest.gateWidth, height: latest.gateHeight };
@@ -378,6 +387,8 @@ export interface CapturedLiveGroup {
   /** Detail JPEG when distinct from the latest frame; absent when the latest frame is the detail. */
   detail?: Uint8Array;
   changedPixels?: number;
+  /** Track-clock time of the first frame in this group that passed the gate. */
+  changedAt?: number;
 }
 
 export interface LiveCapturePolicy {
@@ -422,6 +433,7 @@ export async function* captureLiveFrames(
       frames: group.frames,
       ...(group.detail ? { detail: group.detail } : {}),
       ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
+      ...(group.changedAt !== undefined ? { changedAt: group.changedAt } : {}),
     };
   }
 }

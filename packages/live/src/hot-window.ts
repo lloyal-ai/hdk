@@ -70,6 +70,8 @@ export interface FrameObservation {
   detail: Attachment;
   /** Changed pixels for the sent group; absent when the gate had no comparable baseline (first group or after a resize). */
   changedPixels?: number;
+  /** Stream-clock time of the first frame in the group that passed the gate. */
+  changedAtMs?: number;
 }
 
 export interface TranscriptObservation {
@@ -221,6 +223,10 @@ export class HotWindow {
     if (!timesMs.every(isMs)) {
       throw new RangeError('HotWindow.observeFrames: translated frame times must be nonnegative safe integers');
     }
+    const changedAtMs = group.changedAt !== undefined ? trackStreamTime(startedAtMs, group.changedAt) : undefined;
+    if (changedAtMs !== undefined && !isMs(changedAtMs)) {
+      throw new RangeError('HotWindow.observeFrames: translated changedAt must be a nonnegative safe integer');
+    }
     const sequence = this.nextObservation++;
     const observation: FrameObservation = {
       id: `obs-${sequence}`,
@@ -233,6 +239,7 @@ export class HotWindow {
       roots: group.roots.map(copyDescriptor),
       detail: copyDescriptor(group.detail),
       ...(group.changedPixels !== undefined ? { changedPixels: group.changedPixels } : {}),
+      ...(changedAtMs !== undefined ? { changedAtMs } : {}),
     };
     this.observations.push(observation);
     while (this.observations.length > this.maxObservations) this.observations.shift();
