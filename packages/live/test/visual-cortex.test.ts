@@ -13,6 +13,7 @@ import type { VisualCortexEvent } from '../src/visual-cortex';
 import { prepareObservation } from '../src/visual';
 import type { FrameObservation } from '../src/hot-window';
 import { createTrackLifecycle } from '../src/track-lifecycle';
+import type { TrackLifecycle } from '../src/track-lifecycle';
 
 const folders: string[] = [];
 afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
@@ -39,7 +40,7 @@ function keyOf(store: FileAttachmentStore, observation: FrameObservation): strin
   return prepareObservation(store, observation).key;
 }
 
-function observationStream(): { observations: Subscription<FrameObservation, void>; trackEnds: ReturnType<typeof createTrackLifecycle>; emit(observation: FrameObservation): void } {
+function observationStream(): { observations: Subscription<FrameObservation, void>; trackEnds: TrackLifecycle; emit(observation: FrameObservation): void } {
   const queue = createQueue<FrameObservation, void>();
   return {
     observations: { next: queue.next },

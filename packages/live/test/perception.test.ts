@@ -58,7 +58,7 @@ describe('LivePerception', () => {
       const p = yield* openLivePerception(h.stream, h.facts, {}, createTrackLifecycle());
       const view = perceptionView(p);
       expect(Object.keys(view).sort()).toEqual([
-        'current', 'latestThrough', 'observedThrough', 'recentObservations', 'recentTranscripts', 'trackEnds',
+        'current', 'latestThrough', 'observedThrough', 'recentObservations', 'recentTranscripts',
       ]);
       h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [0], detail: root('cam-detail') } as LiveFact);
       yield* flush();

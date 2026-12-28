@@ -40,7 +40,7 @@ import type { FrameObservation } from './hot-window';
 import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
 import { createLatestTable } from './latest';
 import { createTrackLifecycle } from './track-lifecycle';
-import type { TrackLifecycle } from './track-lifecycle';
+import type { TrackEnds, TrackLifecycle } from './track-lifecycle';
 import type { LatestTable } from './latest';
 import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
@@ -104,6 +104,8 @@ export interface LiveStream {
   hush(participant?: string): Operation<void>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
+  /** Stream-owned track-end lifecycle; read-only subscription for consumers with per-track state. */
+  readonly trackEnds: TrackEnds;
 }
 
 export interface LiveJoinContext {
@@ -540,6 +542,7 @@ export function* serveStream(
   const stream: LiveStream = {
     ...about,
     facts: facts!,
+    trackEnds: { onEnd: (listener) => trackLifecycle.onEnd(listener) },
     tracks: streamTrackRefs,
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];

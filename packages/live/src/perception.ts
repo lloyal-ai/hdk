@@ -14,7 +14,7 @@ import type { LiveFact, LiveStream } from './stream';
 import { HotWindow } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
 import { copyTriggerRequest, copyTriggerSuppressed, createChangeTriggerPolicy, DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
-import type { TrackEnds, TrackLifecycle } from './track-lifecycle';
+import type { TrackLifecycle } from './track-lifecycle';
 import type {
   ChangeTriggerDecision,
   ChangeTriggerEvent,
@@ -32,8 +32,6 @@ export interface LivePerceptionView {
   observedThrough(source: string, track?: string): number;
   /** Latest observation at or before a cutoff, optionally filtered; newest by window order. */
   latestThrough(endMs: number, source?: string, track?: string): FrameObservation | undefined;
-  /** Stream-owned track-end lifecycle, for consumers that hold per-track state. */
-  readonly trackEnds: TrackEnds;
 }
 
 /** A read-only view over a perception window: mutators stay with the stream. */
@@ -44,7 +42,6 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
     current: (source, track) => perception.current(source, track),
     observedThrough: (source, track) => perception.observedThrough(source, track),
     latestThrough: (endMs, source, track) => perception.latestThrough(endMs, source, track),
-    trackEnds: { onEnd: (listener) => perception.trackEnds.onEnd(listener) },
   };
 }
 
@@ -81,10 +78,6 @@ export class LivePerception extends HotWindow {
     this.triggers = createChangeTriggerPolicy(opts.triggerPolicy ?? DEFAULT_CHANGE_TRIGGER_POLICY);
     this.trackLifecycle = trackLifecycle;
     this.trackLifecycle.onEnd((track) => this.endTrack(track));
-  }
-
-  get trackEnds(): TrackLifecycle {
-    return this.trackLifecycle;
   }
 
   private endTrack(track: string): void {
