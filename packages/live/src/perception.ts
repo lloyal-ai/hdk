@@ -14,6 +14,7 @@ import type { LiveFact, LiveStream } from './stream';
 import { HotWindow } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
 import { copyTriggerRequest, copyTriggerSuppressed, createChangeTriggerPolicy, DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
+import type { TrackEnds, TrackLifecycle } from './track-lifecycle';
 import type {
   ChangeTriggerDecision,
   ChangeTriggerEvent,
@@ -31,6 +32,8 @@ export interface LivePerceptionView {
   observedThrough(source: string, track?: string): number;
   /** Latest observation at or before a cutoff, optionally filtered; newest by window order. */
   latestThrough(endMs: number, source?: string, track?: string): FrameObservation | undefined;
+  /** Stream-owned track-end lifecycle, for consumers that hold per-track state. */
+  readonly trackEnds: TrackEnds;
 }
 
 /** A read-only view over a perception window: mutators stay with the stream. */
@@ -41,6 +44,7 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
     current: (source, track) => perception.current(source, track),
     observedThrough: (source, track) => perception.observedThrough(source, track),
     latestThrough: (endMs, source, track) => perception.latestThrough(endMs, source, track),
+    trackEnds: { onEnd: (listener) => perception.trackEnds.onEnd(listener) },
   };
 }
 
@@ -65,19 +69,33 @@ export class LivePerception extends HotWindow {
   private readonly stream: LivePerceptionStream;
   private readonly triggers: ChangeTriggerState;
   private readonly onTrigger?: (event: ChangeTriggerEvent) => void;
+  private readonly trackLifecycle: TrackLifecycle;
   private readonly timerWake = createQueue<void, void>();
   private readonly timers = new Map<string, DeferredTimer>();
   private started = false;
 
-  private constructor(stream: LivePerceptionStream, opts: LivePerceptionOptions) {
+  private constructor(stream: LivePerceptionStream, opts: LivePerceptionOptions, trackLifecycle: TrackLifecycle) {
     super(opts);
     this.stream = stream;
     this.onTrigger = opts.onTrigger;
     this.triggers = createChangeTriggerPolicy(opts.triggerPolicy ?? DEFAULT_CHANGE_TRIGGER_POLICY);
+    this.trackLifecycle = trackLifecycle;
+    this.trackLifecycle.onEnd((track) => this.endTrack(track));
   }
 
-  static create(stream: LivePerceptionStream, opts: LivePerceptionOptions = {}): LivePerception {
-    return new LivePerception(stream, opts);
+  get trackEnds(): TrackLifecycle {
+    return this.trackLifecycle;
+  }
+
+  private endTrack(track: string): void {
+    this.forgetTrack(track);
+    const hadTimer = this.timers.delete(track);
+    this.triggers.onTrackEnd(track);
+    if (this.started && hadTimer) this.timerWake.add();
+  }
+
+  static create(stream: LivePerceptionStream, opts: LivePerceptionOptions, trackLifecycle: TrackLifecycle): LivePerception {
+    return new LivePerception(stream, opts, trackLifecycle);
   }
 
   /** Start the scoped debounce timer owned by this perception. Call under the stream's structured scope. */
@@ -107,8 +125,8 @@ export class LivePerception extends HotWindow {
   }
 
   /** Observe every frame/heard fact from a subscription to the stream's record. */
-  static *open(stream: LivePerceptionStream, facts: Subscription<LiveFact, void>, opts: LivePerceptionOptions = {}): Operation<LivePerception> {
-    const perception = LivePerception.create(stream, opts);
+  static *open(stream: LivePerceptionStream, facts: Subscription<LiveFact, void>, opts: LivePerceptionOptions, trackLifecycle: TrackLifecycle): Operation<LivePerception> {
+    const perception = LivePerception.create(stream, opts, trackLifecycle);
     yield* perception.start();
     yield* spawn(function* () {
       for (const fact of yield* each(facts)) {
@@ -131,11 +149,6 @@ export class LivePerception extends HotWindow {
       };
       const observation = this.observeFrames(source, group, track?.startedAt ?? 0, fact.track);
       this.emitDecision(this.triggers.observeObservation(observation));
-    } else if (fact.type === 'end') {
-      this.forgetTrack(fact.track);
-      const hadTimer = this.timers.delete(fact.track);
-      this.triggers.onTrackEnd(fact.track);
-      if (this.started && hadTimer) this.timerWake.add();
     } else if (fact.type === 'heard') {
       if (!fact.text.trim()) return;
       const track = this.stream.tracks.get(fact.track);
@@ -169,7 +182,8 @@ export class LivePerception extends HotWindow {
 export function* openLivePerception(
   stream: LivePerceptionStream,
   facts: Subscription<LiveFact, void>,
-  opts: LivePerceptionOptions = {},
+  opts: LivePerceptionOptions,
+  trackLifecycle: TrackLifecycle,
 ): Operation<LivePerception> {
-  return yield* LivePerception.open(stream, facts, opts);
+  return yield* LivePerception.open(stream, facts, opts, trackLifecycle);
 }

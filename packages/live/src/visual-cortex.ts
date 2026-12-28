@@ -7,13 +7,15 @@
  *
  * @category Live
  */
-import { createSignal, spawn } from 'effection';
+import { createChannel, ensure, scoped, spawn } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
 import type { AttachmentStore } from '@lloyal-labs/media';
 import type { FrameObservation } from './hot-window';
 import { liveVisualAttention } from './visual';
 import type { VisualAdmission } from './visual';
+import { createWatermark } from './watermark';
+import type { TrackEnds } from './track-lifecycle';
 
 /** One observation's admission outcome, for harness trace and metrics. */
 export interface VisualCortexEvent {
@@ -27,6 +29,8 @@ export interface VisualCortexOptions {
   readonly pool: PoolContext;
   /** Latest unread observation per track, composed by the stream for the join. */
   readonly observations: Subscription<FrameObservation, void>;
+  /** Stream-owned track-end lifecycle, so watermarks are forgotten with the track. */
+  readonly trackEnds: TrackEnds;
   readonly store?: AttachmentStore;
   /** Newest live media records kept in the rolling visual region. Defaults to 6. */
   readonly keep?: number;
@@ -37,10 +41,10 @@ export interface VisualCortexOptions {
 }
 
 export interface VisualCortex {
-  /** Latest observation end time admitted into the spine. */
-  admittedThrough(): number;
-  /** Wait until the cortex admits through `atMs`; false when the cortex ends first. */
-  waitFor(atMs: number): Operation<boolean>;
+  /** Latest admitted observation end time, globally or for one track. */
+  admittedThrough(track?: string): number;
+  /** Wait until the cortex admits through `atMs` for the track; false when refused or the cortex ends first. */
+  waitFor(atMs: number, track?: string): Operation<boolean>;
 }
 
 export function liveVisualCortex(options: VisualCortexOptions): Operation<VisualCortex> {
@@ -50,48 +54,59 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
       pool: options.pool,
       ...(options.store ? { store: options.store } : {}),
     });
-    let admittedMs = -Infinity;
     let closed = false;
-    const advanced = createSignal<void, void>();
+    const admitted = createWatermark();
+    const refused = createWatermark();
+    const advanced = createChannel<void, void>();
 
-    const mark = (endMs: number): void => {
-      if (endMs > admittedMs) {
-        admittedMs = endMs;
-        advanced.send();
-      }
-    };
-
-    function* waitFor(atMs: number): Operation<boolean> {
-      while (admittedMs < atMs) {
-        if (closed) return false;
-        const signal = yield* advanced;
-        const next = yield* signal.next();
-        if (next.done) return false;
-      }
-      return true;
+    function* waitFor(atMs: number, track?: string): Operation<boolean> {
+      return yield* scoped(function* () {
+        const subscription = yield* advanced;
+        for (;;) {
+          if (admitted.get(track) >= atMs) return true;
+          if (refused.get(track) >= atMs) return false;
+          if (closed) return false;
+          const next = yield* subscription.next();
+          if (next.done) return false;
+        }
+      });
     }
 
+    const settle = function* (observation: FrameObservation, admission: VisualAdmission, note: string, began: number): Operation<void> {
+      if (admission.kind === 'admitted') admitted.advance(observation.track, observation.endMs);
+      else refused.advance(observation.track, observation.endMs);
+      yield* advanced.send();
+      options.onEvent?.({ observation, admission, note, ms: Date.now() - began });
+    };
+
+    const admitObservation = function* (observation: FrameObservation, note: string, began: number): Operation<void> {
+      const admission = yield* attention.admitObservation(observation, note);
+      yield* settle(observation, admission, note, began);
+      if (admission.kind === 'admitted' && !admission.alreadyLive) yield* options.pool.evictOldMedia(keep);
+    };
+
     yield* spawn(function* () {
-      try {
+      yield* scoped(function* () {
+        yield* ensure(function* () {
+          closed = true;
+          yield* advanced.close();
+        });
+        const offTrackEnds = options.trackEnds.onEnd((track) => {
+          admitted.forget(track);
+          refused.forget(track);
+        });
+        yield* ensure(() => offTrackEnds());
         for (let next = yield* options.observations.next(); !next.done; next = yield* options.observations.next()) {
           const observation = next.value;
           const began = Date.now();
           const note = yield* options.note(observation);
-          const admission = yield* attention.admitObservation(observation, note);
-          if (admission.kind === 'admitted') {
-            if (!admission.alreadyLive) yield* options.pool.evictOldMedia(keep);
-            mark(observation.endMs);
-          }
-          options.onEvent?.({ observation, admission, note, ms: Date.now() - began });
+          yield* admitObservation(observation, note, began);
         }
-      } finally {
-        closed = true;
-        advanced.close();
-      }
+      });
     });
 
     return {
-      admittedThrough: () => admittedMs,
+      admittedThrough: (track?: string) => admitted.get(track),
       waitFor,
     };
   })();

@@ -39,6 +39,8 @@ import { copyFrameObservation } from './hot-window';
 import type { FrameObservation } from './hot-window';
 import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
 import { createLatestTable } from './latest';
+import { createTrackLifecycle } from './track-lifecycle';
+import type { TrackLifecycle } from './track-lifecycle';
 import type { LatestTable } from './latest';
 import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
@@ -323,10 +325,11 @@ export function* serveStream(
 
   let perception: LivePerception | undefined;
   let joinChannels: LatestTable<{ triggers: ChangeTriggerRequest; observations: FrameObservation }> | undefined;
+  const trackLifecycle: TrackLifecycle = createTrackLifecycle();
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
+      if (fact.type === 'end') trackLifecycle.end(fact.track);
       perception?.observeFact(fact);
-      if (fact.type === 'end') joinChannels?.remove(fact.track);
     } finally { yield* record.send(fact); }
   };
 
@@ -578,6 +581,7 @@ export function* serveStream(
       triggers: (request) => request.trigger.track,
       observations: (observation) => observation.track,
     });
+    trackLifecycle.onEnd((track) => joinChannels?.remove(track));
   }
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;
@@ -603,7 +607,7 @@ export function* serveStream(
         }
         return observeTrigger?.(event);
       },
-    });
+    }, trackLifecycle);
     yield* perception.start();
   }
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases

@@ -79,6 +79,17 @@ describe('HotWindow bounds and retention', () => {
     expect(w.latestThrough(400, 'camera', 'camera')).toBeUndefined();
   });
 
+  it('recomputes source observedThrough from remaining tracks when a generation ends', () => {
+    const w = new HotWindow({ maxObservations: 1 });
+    w.observeFrames('camera', frame([1000]), 0, 'camera-1');
+    w.observeFrames('camera', frame([2000]), 0, 'camera-2');
+    expect(w.observedThrough('camera')).toBe(2000);
+    w.forgetTrack('camera-2');
+    expect(w.observedThrough('camera')).toBe(1000);
+    w.forgetTrack('camera-1');
+    expect(w.observedThrough('camera')).toBe(-Infinity);
+  });
+
   it('forgets retained fallback and watermarks for ended generations', () => {
     const w = new HotWindow({ maxObservations: 1 });
     w.observeFrames('camera', frame([0]), 0, 'camera');
