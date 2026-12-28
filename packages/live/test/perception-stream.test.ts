@@ -77,6 +77,111 @@ describe('stream perception wiring', () => {
     expect(observations[0]).toMatchObject({ track: 'camera', source: 'camera' });
   });
 
+  it('isolates the join observation channel from observer mutation', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
+    folders.push(folder);
+    const store = new FileAttachmentStore(folder);
+    const image = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    const detail = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    let joined: LiveJoinContext | undefined;
+    await session({
+      speech: false,
+      vision: SIGHT,
+      attachments: store,
+      options: {
+        perception: {
+          onObservation: (observation) => {
+            observation.endMs = -1;
+            (observation.timesMs as number[])[0] = -1;
+            (observation.roots as unknown[])[0] = { ...observation.roots[0]!, digest: `sha256:${'f'.repeat(64)}` };
+          },
+        },
+        *join(_stream, context) { joined = context; yield* suspend(); },
+      },
+    }, function* (s) {
+      const stream = yield* s.open();
+      const view = s.hand(stream);
+      view.say(CAMERA);
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [0], detail });
+      for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
+      yield* sleep(5);
+      const next = yield* joined!.observations!.next();
+      expect(next.done).toBe(false);
+      if (!next.done) {
+        expect(next.value.endMs).toBeGreaterThanOrEqual(0);
+        expect(next.value.timesMs[0]).toBeGreaterThanOrEqual(0);
+        expect(next.value.roots[0]!.digest).toBe(image.digest);
+      }
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
+      yield* s.until(has('"live:closed"'));
+    });
+  });
+
+  it('does not replace a newer pending observation with a delayed older frame', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
+    folders.push(folder);
+    const store = new FileAttachmentStore(folder);
+    const image = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    const detail = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    let joined: LiveJoinContext | undefined;
+    await session({
+      speech: false,
+      vision: SIGHT,
+      attachments: store,
+      options: {
+        perception: {},
+        *join(_stream, context) { joined = context; yield* suspend(); },
+      },
+    }, function* (s) {
+      const stream = yield* s.open();
+      const view = s.hand(stream);
+      view.say(CAMERA);
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [2000], detail });
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [1000], detail });
+      for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
+      yield* sleep(5);
+      const next = yield* joined!.observations!.next();
+      expect(next.done).toBe(false);
+      if (!next.done) expect(next.value.id).toBe('obs-1');
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
+      yield* s.until(has('"live:closed"'));
+    });
+  });
+
+  it('routes async observation handoff rejections to onHandoffError', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
+    folders.push(folder);
+    const store = new FileAttachmentStore(folder);
+    const image = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    const detail = store.putAttachment({ representations: [store.putBlob(png(), 'image/png')] });
+    let calls = 0;
+    const errors: unknown[] = [];
+    await session({
+      speech: false,
+      vision: SIGHT,
+      attachments: store,
+      options: {
+        perception: {
+          onObservation: async () => {
+            calls += 1;
+            throw new Error('async index failed');
+          },
+          onHandoffError: (error) => { errors.push(error); },
+        },
+      },
+    }, function* (s) {
+      const stream = yield* s.open();
+      const view = s.hand(stream);
+      view.say(CAMERA);
+      view.say({ type: 'frames', track: 'camera', roots: [image], times: [0], detail });
+      for (let i = 0; i < 200 && errors.length === 0; i++) yield* sleep(1);
+      yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
+      yield* s.until(has('"live:closed"'));
+    });
+    expect(calls).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
   it('delivers change triggers latest-only through the join surface', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
     folders.push(folder);

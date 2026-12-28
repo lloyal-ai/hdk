@@ -77,7 +77,7 @@ export interface HotWindowOptions {
   onHandoffError?(error: unknown): void;
 }
 
-const copyObservation = (o: FrameObservation): FrameObservation => ({
+export const copyFrameObservation = (o: FrameObservation): FrameObservation => ({
   ...o,
   timesMs: [...o.timesMs],
   roots: o.roots.map(copyDescriptor),
@@ -167,8 +167,8 @@ export class HotWindow {
     if (!prevTrack || compareFrameObservations(observation, prevTrack) >= 0) this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
-    this.handoff(this.onObservation, copyObservation(observation));
-    return copyObservation(observation);
+    this.handoff(this.onObservation, copyFrameObservation(observation));
+    return copyFrameObservation(observation);
   }
 
   /** Record one heard span on the reader track; samples convert to stream milliseconds. */
@@ -197,7 +197,7 @@ export class HotWindow {
 
   /** Bounded recent observations, oldest first. */
   recentObservations(): readonly FrameObservation[] {
-    return this.observations.map(copyObservation);
+    return this.observations.map(copyFrameObservation);
   }
 
   recentTranscripts(): readonly TranscriptObservation[] {
@@ -229,19 +229,19 @@ export class HotWindow {
   /** Last known frame for a source, or for one track generation when named. */
   current(source: string, track?: string): FrameObservation | undefined {
     const last = track === undefined ? this.lastBySource.get(source) : this.lastByTrack.get(track);
-    return last ? copyObservation(last) : undefined;
+    return last ? copyFrameObservation(last) : undefined;
   }
 
   observedThrough(source: string, track?: string): number {
     return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
 
-  /** Newest observation at or before a cutoff, optionally for one source/track. */
+  /** Newest observation at or before a cutoff, optionally for one source/track; includes retained fallbacks. */
   latestThrough(endMs: number, source?: string, track?: string): FrameObservation | undefined {
-    const latest = newestFrame(this.observations.filter((observation) =>
+    const latest = newestFrame([...this.observations, ...this.lastByTrack.values(), ...this.lastBySource.values()].filter((observation) =>
       observation.endMs <= endMs
       && (source === undefined || observation.source === source)
       && (track === undefined || observation.track === track)));
-    return latest ? copyObservation(latest) : undefined;
+    return latest ? copyFrameObservation(latest) : undefined;
   }
 }

@@ -35,6 +35,7 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
+import { copyFrameObservation } from './hot-window';
 import type { FrameObservation } from './hot-window';
 import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
 import { createLatestTable } from './latest';
@@ -584,8 +585,10 @@ export function* serveStream(
     perception = LivePerception.create(stream, {
       ...perceptionOptions,
       onObservation: (observation) => {
-        joinChannels?.channels.observations.add(observation);
-        observeObservation?.(observation);
+        if (perception?.current(observation.source, observation.track)?.sequence === observation.sequence) {
+          joinChannels?.channels.observations.add(copyFrameObservation(observation));
+        }
+        return observeObservation?.(observation);
       },
       onTrigger: (event) => {
         if (event.type === 'request') {

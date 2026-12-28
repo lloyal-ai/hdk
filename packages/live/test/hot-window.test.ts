@@ -69,6 +69,16 @@ describe('HotWindow bounds and retention', () => {
     expect(w.recentObservations().map((o) => o.timeMs)).toEqual([2_000, 1_000]);
   });
 
+  it('latestThrough includes retained current frames after ring eviction', () => {
+    const w = new HotWindow({ maxObservations: 1 });
+    w.observeFrames('camera', frame([500]), 0, 'camera');
+    w.observeFrames('screen', frame([1000]), 0, 'screen');
+    expect(w.recentObservations().map((o) => o.source)).toEqual(['screen']);
+    expect(w.current('camera')?.endMs).toBe(500);
+    expect(w.latestThrough(1000, 'camera', 'camera')?.endMs).toBe(500);
+    expect(w.latestThrough(400, 'camera', 'camera')).toBeUndefined();
+  });
+
   it('forgets retained fallback and watermarks for ended generations', () => {
     const w = new HotWindow({ maxObservations: 1 });
     w.observeFrames('camera', frame([0]), 0, 'camera');
