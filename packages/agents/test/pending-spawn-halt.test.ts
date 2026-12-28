@@ -129,7 +129,7 @@ describe('a fork queued while the loop is held', () => {
       const sub = yield* useAgentPool({
         spine: root, orchestrate: twoSpawns(started.promise),
         toolsJson: '', tools: new Map(), policy, maxTurns: 10,
-        eagerGrammar: 'root ::= "x"',
+        eagerGrammar: { grammar: 'root ::= "x"' },
       });
       yield* spawn(function* () {
         yield* until(started.promise);
@@ -206,7 +206,7 @@ describe('a pool that has closed', () => {
           ]);
         },
         toolsJson: '', tools: new Map(), policy, maxTurns: 10,
-        eagerGrammar: 'root ::= "x"',
+        eagerGrammar: { grammar: 'root ::= "x"' },
       });
       yield* spawn(function* () { yield* until(started.promise); release.resolve(); });
       for (;;) {

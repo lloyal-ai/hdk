@@ -2,6 +2,8 @@ import type { ToolHistoryEntry } from './Agent';
 import type { AgentTurnRecord } from './replay';
 import type { Attachment } from '@lloyal-labs/media';
 import type { ClosedTurnMedia } from './media-spans';
+import type { GrammarOrder } from '@lloyal-labs/sdk';
+import type { SpineMutationKind, CarrierMutationKind } from './state';
 
 /**
  * Monotonically increasing trace ID
@@ -358,7 +360,7 @@ export interface TraceVocabulary {
   /** The grammar an agent samples under, each time it is seated or set going again: the template's tool-call grammar,
    *  lazy until one of its `triggers` (how many) appears; an eager one, a schema's or the terminal tool's alone; or
    *  none set, so the branch samples under whatever it was forked with. */
-  'agent:grammar': { agentId: number; bound: 'lazy' | 'eager' | 'inherited'; triggers?: number }
+  'agent:grammar': { agentId: number; bound: 'lazy' | 'eager' | 'order' | 'inherited'; triggers?: number; order?: GrammarOrder }
 
   // ── Spine extension ──────────────────────────
   // Emitted by PoolContext.extendSpine whenever an orchestrator prefills
@@ -369,11 +371,6 @@ export interface TraceVocabulary {
     assistantContent: string;
     deltaTokens: number;
     positionAfter: number;
-  }
-  // A turn the spine had no room for, once nothing could free KV: nothing was prefilled.
-  'spine:refused': {
-    userContent: string;
-    tokens: number;
   }
   /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
   'spine:closedTurn': {
@@ -387,15 +384,14 @@ export interface TraceVocabulary {
   }
   /** A note-only closed user turn appended on the token rail; replayable as text. */
   'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number }
-  /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
-  'spine:closedTurnRefused': { cells: number }
-  /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the
-   *  spine left untouched. */
-  'spine:closedTurnFailed': { cells: number; reason: string }
+  /** One accepted assistant response committed as a clean continuation. */
+  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number }
+  /** A spine mutation refused before commit or a carrier commit whose expected spine head moved. */
+  'spine:commitRefused': { mutation: SpineMutationKind; cells: number; reason: 'spine_moved' | 'pressure' | 'spine_held' | 'native' | 'lane_blocked'; userContent?: string; p0?: number; p1?: number; error?: string }
+  /** A carrier commit whose prefill failed after admission; the carrier was pruned and the spine left untouched. */
+  'spine:commitFailed': { mutation: CarrierMutationKind; cells: number; reason: string }
   /** One exact media span evicted from the spine. */
   'spine:evict': { p0: number; p1: number; cells: number; positionAfter: number }
-  /** An eviction request the pool or native contract refused; nothing was removed. */
-  'spine:evictRefused': { p0: number; p1: number; reason: string } | { reason: string }
 
   // ── Spine fast-forward ───────────────────────
   // Emitted by PoolContext.fastForwardSpine when the spine keeps an agent's

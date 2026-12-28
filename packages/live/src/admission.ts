@@ -33,9 +33,6 @@ export interface ChangeAdmissionPolicy {
   readonly debounceMs?: number;
   /** Minimum stream-time gap between emitted triggers on one track. */
   readonly cooldownMs?: number;
-  /** Snapshot selection for a change trigger. Defaults to 0 lookback and 1 slot: the triggering observation. */
-  readonly lookbackMs?: number;
-  readonly slots?: number;
 }
 
 export type AdmissionPolicy = UtteranceAdmissionPolicy | ChangeAdmissionPolicy;
@@ -44,56 +41,71 @@ export type AdmissionPolicy = UtteranceAdmissionPolicy | ChangeAdmissionPolicy;
  *  the window's defaults. */
 export const DEFAULT_ADMISSION_POLICY: AdmissionPolicy = { kind: 'change', cooldownMs: 2_000 };
 
-export type AdmissionTrigger =
-  | {
-      readonly kind: 'utterance';
-      /** Utterance end on the stream clock, the causal cutoff. */
-      readonly atMs: number;
-      readonly utteranceId?: string;
-      readonly text?: string;
-    }
-  | {
-      readonly kind: 'change';
-      /** Triggering observation end on the stream clock, the causal cutoff. */
-      readonly atMs: number;
-      readonly observationId?: string;
-      readonly source: string;
-      readonly track: string;
-      readonly changedPixels?: number;
-      /** Stream-clock time of the first frame in the observation group that passed the pixel gate. */
-      readonly changedAtMs?: number;
-      readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
-    }
-  | {
-      readonly kind: 'watch';
-      readonly atMs: number;
-      readonly name: string;
-      readonly source?: string;
-      readonly track?: string;
-    };
+export interface UtteranceTrigger {
+  readonly kind: 'utterance';
+  /** Utterance end on the stream clock, the causal cutoff. */
+  readonly atMs: number;
+  readonly utteranceId?: string;
+  readonly text?: string;
+}
 
-export interface PerceptionAdmission {
+export interface ChangeTrigger {
+  readonly kind: 'change';
+  /** Triggering observation end on the stream clock, the causal cutoff. */
+  readonly atMs: number;
+  readonly observationId?: string;
+  readonly source: string;
+  readonly track: string;
+  readonly changedPixels?: number;
+  /** Stream-clock time of the first frame in the observation group that passed the pixel gate. */
+  readonly changedAtMs?: number;
+  readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
+}
+
+export interface WatchTrigger {
+  readonly kind: 'watch';
+  readonly atMs: number;
+  readonly name: string;
+  readonly source?: string;
+  readonly track?: string;
+}
+
+export type AdmissionTrigger = UtteranceTrigger | ChangeTrigger | WatchTrigger;
+
+export interface SnapshotAdmission {
+  readonly kind: 'snapshot';
   readonly id: string;
-  readonly trigger: AdmissionTrigger;
+  readonly trigger: UtteranceTrigger | WatchTrigger;
   readonly source: string;
   readonly track: string;
   readonly snapshot: PerceptionSnapshot;
 }
 
+/** A change trigger carries identity only; its evaluation evidence is resolved when inference runs. */
+export interface DeferredAdmission {
+  readonly kind: 'deferred';
+  readonly id: string;
+  readonly trigger: ChangeTrigger;
+  readonly source: string;
+  readonly track: string;
+}
+
+export type PerceptionAdmission = SnapshotAdmission | DeferredAdmission;
+
 /** Copy an admission trigger at an exposure boundary. */
-export function copyAdmissionTrigger(trigger: AdmissionTrigger): AdmissionTrigger {
+export function copyAdmissionTrigger<T extends AdmissionTrigger>(trigger: T): T {
   return { ...trigger };
 }
 
 /** Copy an admission at an exposure boundary (observer, return, or handoff). */
+export function copyAdmission(request: SnapshotAdmission): SnapshotAdmission;
+export function copyAdmission(request: DeferredAdmission): DeferredAdmission;
+export function copyAdmission(request: PerceptionAdmission): PerceptionAdmission;
 export function copyAdmission(request: PerceptionAdmission): PerceptionAdmission {
-  return {
-    id: request.id,
-    trigger: copyAdmissionTrigger(request.trigger),
-    source: request.source,
-    track: request.track,
-    snapshot: copySnapshot(request.snapshot),
-  };
+  if (request.kind === 'deferred') {
+    return { kind: 'deferred', id: request.id, trigger: copyAdmissionTrigger(request.trigger), source: request.source, track: request.track };
+  }
+  return { kind: 'snapshot', id: request.id, trigger: copyAdmissionTrigger(request.trigger), source: request.source, track: request.track, snapshot: copySnapshot(request.snapshot) };
 }
 
 export interface AdmissionSuppressed {
@@ -110,14 +122,25 @@ export function copySuppressed(decision: AdmissionSuppressed): AdmissionSuppress
 }
 
 /** What a stream's trace carries for a selected admission; the full snapshot stays on the live objects. */
-export interface AdmissionRecorded {
+export interface SnapshotAdmissionRecorded {
+  readonly kind: 'snapshot';
   readonly requestId: string;
-  readonly trigger: AdmissionTrigger;
+  readonly trigger: UtteranceTrigger | WatchTrigger;
   readonly source: string;
   readonly track: string;
   readonly window: PerceptionSnapshot['window'];
   readonly observationIds: readonly string[];
 }
+
+export interface DeferredAdmissionRecorded {
+  readonly kind: 'deferred';
+  readonly requestId: string;
+  readonly trigger: ChangeTrigger;
+  readonly source: string;
+  readonly track: string;
+}
+
+export type AdmissionRecorded = SnapshotAdmissionRecorded | DeferredAdmissionRecorded;
 
 export type AdmissionEvent =
   | { readonly type: 'request'; readonly request: PerceptionAdmission; readonly automatic: boolean }
@@ -139,17 +162,29 @@ export interface WatchAdmissionInput {
   readonly track?: string;
 }
 
-export type AdmissionDecision =
-  | { readonly kind: 'request'; readonly request: PerceptionAdmission; readonly automatic: boolean }
-  | { readonly kind: 'deferred'; readonly track: string; readonly token: number; readonly delayMs: number }
-  | { readonly kind: 'suppressed'; readonly decision: AdmissionSuppressed }
+export interface AdmissionSuppressedDecision {
+  readonly kind: 'suppressed';
+  readonly decision: AdmissionSuppressed;
+}
+
+export interface AdmissionDeferredDecision {
+  readonly kind: 'deferred';
+  readonly track: string;
+  readonly token: number;
+  readonly delayMs: number;
+}
+
+export type AdmissionDecision<T extends PerceptionAdmission = PerceptionAdmission> =
+  | { readonly kind: 'request'; readonly request: T; readonly automatic: boolean }
+  | AdmissionDeferredDecision
+  | AdmissionSuppressedDecision
   | { readonly kind: 'none' };
 
 export interface AdmissionPolicyState {
-  requestUtterance(input: UtteranceAdmissionInput): AdmissionDecision;
-  requestWatch(input: WatchAdmissionInput): AdmissionDecision;
-  observeObservation(observation: FrameObservation): AdmissionDecision;
-  flushDeferred(track: string, token: number): AdmissionDecision;
+  requestUtterance(input: UtteranceAdmissionInput): AdmissionDecision<SnapshotAdmission>;
+  requestWatch(input: WatchAdmissionInput): AdmissionDecision<SnapshotAdmission>;
+  observeObservation(observation: FrameObservation): AdmissionDecision<DeferredAdmission>;
+  flushDeferred(track: string, token: number): AdmissionDecision<DeferredAdmission>;
   onTrackEnd(track: string): void;
 }
 
@@ -177,7 +212,6 @@ function validatePolicy(policy: AdmissionPolicy): void {
     for (const [source, selection] of Object.entries(policy.explicitBySource ?? {})) {
       validateSelection(selection, label, `explicitBySource.${source}`);
     }
-    validateSelection({ lookbackMs: policy.lookbackMs, slots: policy.slots }, label);
   }
   if (policy.kind === 'change') {
     if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label, 'minChangedPixels');
@@ -187,13 +221,14 @@ function validatePolicy(policy: AdmissionPolicy): void {
 }
 
 export function admissionRecord(request: PerceptionAdmission): AdmissionRecorded {
+  const copied = copyAdmission(request);
+  if (copied.kind === 'deferred') {
+    return { kind: 'deferred', requestId: copied.id, trigger: copied.trigger, source: copied.source, track: copied.track };
+  }
   return {
-    requestId: request.id,
-    trigger: copyAdmissionTrigger(request.trigger),
-    source: request.source,
-    track: request.track,
-    window: copySnapshotWindow(request.snapshot.window),
-    observationIds: request.snapshot.observations.map((observation) => observation.id),
+    kind: 'snapshot', requestId: copied.id, trigger: copied.trigger, source: copied.source, track: copied.track,
+    window: copySnapshotWindow(copied.snapshot.window),
+    observationIds: copied.snapshot.observations.map((observation) => observation.id),
   };
 }
 
@@ -212,9 +247,6 @@ export function createAdmissionPolicy(
     const bySource = source === undefined ? undefined : policy.explicitBySource?.[source];
     return selectionOf({ ...(policy.explicit ?? {}), ...(bySource ?? {}) });
   };
-  const changeSelection = policy.kind === 'change'
-    ? { lookbackMs: policy.lookbackMs ?? 0, slots: policy.slots ?? 1 }
-    : undefined;
   const changeOptions = policy.kind === 'change'
     ? {
         minChangedPixels: policy.minChangedPixels ?? 0,
@@ -229,13 +261,17 @@ export function createAdmissionPolicy(
   const seenTracks = new Set<string>();
   const lastTrackBySource = new Map<string, string>();
   const lastTriggerAt = new Map<string, number>();
-  const pending = new Map<string, { readonly request: PerceptionAdmission; readonly token: number; readonly source: string; readonly track: string; readonly atMs: number }>();
+  const pending = new Map<string, { readonly request: DeferredAdmission; readonly token: number; readonly source: string; readonly track: string; readonly atMs: number }>();
 
-  const makeRequest = (trigger: AdmissionTrigger, snapshot: PerceptionSnapshot): PerceptionAdmission => {
+  const nextId = (): string => `adm-${nextRequest++}`;
+  const makeDeferredRequest = (trigger: ChangeTrigger): DeferredAdmission => ({
+    kind: 'deferred', id: nextId(), trigger, source: trigger.source, track: trigger.track,
+  });
+  const makeSnapshotRequest = (trigger: UtteranceTrigger | WatchTrigger, snapshot: PerceptionSnapshot): SnapshotAdmission => {
     const latest = snapshot.observations[snapshot.observations.length - 1];
     const track = latest?.track ?? snapshot.current?.track;
     if (track === undefined) throw new Error('AdmissionPolicy: selected snapshot has no observation track');
-    return { id: `adm-${nextRequest++}`, trigger, source: snapshot.source, track, snapshot };
+    return { kind: 'snapshot', id: nextId(), trigger, source: snapshot.source, track, snapshot };
   };
 
   const selectSnapshot = (
@@ -252,9 +288,9 @@ export function createAdmissionPolicy(
     });
   };
 
-  const suppressed = (decision: AdmissionSuppressed): AdmissionDecision => ({ kind: 'suppressed', decision });
+  const suppressed = (decision: AdmissionSuppressed): AdmissionSuppressedDecision => ({ kind: 'suppressed', decision });
 
-  const cooldown = (track: string, atMs: number, source: string): AdmissionDecision | undefined => {
+  const cooldown = (track: string, atMs: number, source: string): AdmissionSuppressedDecision | undefined => {
     const last = lastTriggerAt.get(track);
     if (last === undefined) return undefined;
     if (atMs < last) return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
@@ -278,7 +314,7 @@ export function createAdmissionPolicy(
       return {
         kind: 'request',
         automatic: false,
-        request: makeRequest({
+        request: makeSnapshotRequest({
           kind: 'utterance',
           atMs: input.endMs,
           ...(input.utteranceId !== undefined ? { utteranceId: input.utteranceId } : {}),
@@ -302,7 +338,7 @@ export function createAdmissionPolicy(
       return {
         kind: 'request',
         automatic: false,
-        request: makeRequest({
+        request: makeSnapshotRequest({
           kind: 'watch',
           atMs: input.atMs,
           name: input.name,
@@ -339,11 +375,7 @@ export function createAdmissionPolicy(
       if (pendingForTrack && atMs < pendingForTrack.atMs) {
         return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
       }
-      const snapshot = selectSnapshot({ source, track, startMs: atMs, endMs: atMs }, changeSelection!);
-      if (!snapshot || snapshot.observations.length === 0) {
-        return suppressed({ kind: 'change', atMs, source, track, reason: 'noSnapshot' });
-      }
-      const request = makeRequest({
+      const request = makeDeferredRequest({
         kind: 'change',
         atMs,
         observationId: observation.id,
@@ -352,7 +384,7 @@ export function createAdmissionPolicy(
         ...(observation.changedPixels !== undefined ? { changedPixels: observation.changedPixels } : {}),
         ...(observation.changedAtMs !== undefined ? { changedAtMs: observation.changedAtMs } : {}),
         reason,
-      }, snapshot);
+      });
       if (changeOptions!.debounceMs > 0) {
         const token = nextPendingToken++;
         pending.set(track, { request, token, source, track, atMs });

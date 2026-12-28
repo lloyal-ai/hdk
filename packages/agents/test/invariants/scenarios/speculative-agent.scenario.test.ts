@@ -24,7 +24,7 @@ import type { JsonSchema } from '../../../src/types';
 import { callsOnce } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { TraceEvent } from '../../../src/trace-types';
-import { SpawnRefused, FastForwardRefused } from '../../../src/spawns';
+import { SpawnRefused, FastForwardRefused } from '../../../src/refusals';
 import { GrammarTriggerType } from '@lloyal-labs/sdk';
 import { runPool, STOP } from '../harness';
 import type { InstrumentedMockSessionContext, PoolRun } from '../harness';

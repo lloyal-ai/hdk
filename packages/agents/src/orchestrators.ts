@@ -2,9 +2,11 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
+import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry, SpineCommitPrecondition } from './state';
+import type { EagerGrammarBinding } from './types';
 import type { Agent } from './Agent';
-import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
+import { outcomeOfAgent } from './spawns';
+import { SpineCommitRefused, SpawnRefused } from './refusals';
 import type { SpawnOutcome } from './types';
 
 /**
@@ -64,6 +66,8 @@ export interface SpawnSpec {
    * a spawn with the other cannot be priced, and fails as the caller's error, as any spawn that cannot be priced does.
    */
   enableThinking?: boolean;
+  /** Eager grammar and order for this spawn alone; beats the pool's eager grammar and the lazy tool grammar. */
+  eagerGrammar?: EagerGrammarBinding;
 }
 
 
@@ -94,27 +98,36 @@ export interface PoolContext {
    * Serialize a user+assistant turn and prefill it into the spine, advancing spine.position.
    * No-op (returns 0) when assistantContent is empty. Admitted against headroom like
    * every other prefill: it waits for room while agents can still free KV, and throws
-   * {@link ExtensionRefused} once nothing can — the spine is never handed a delta that does not fit.
+   * {@link SpineCommitRefused} once nothing can — the spine is never handed a delta that does not fit.
+   * It commits directly on the spine with no precondition or cancellation isolation; use
+   * {@link appendAssistantTurnToSpine} for a guarded continuation.
    */
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
+
+  /**
+   * Append one accepted assistant response to the spine as a clean assistant turn, without a user prompt or
+   * tool scaffolding. A carrier isolates the prefill; a cancelled caller commits nothing. When `expected` is set,
+   * commit only if the spine is still at that position and revision, otherwise throw {@link SpineCommitRefused}. The accepted turn is recorded as a clean assistant spine turn and replayed by checkpoint rebuild.
+   */
+  appendAssistantTurnToSpine(content: string, opts?: { expected?: SpineCommitPrecondition }): Operation<number>;
 
   /**
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
    * media inputs; keyed entries whose media is already live are skipped and the turn becomes note-only when no
    * fresh entry remains. The pool prices the resolved turn (token vs media), stages only fresh attachments,
    * takes a sequence only for media, and defers while spine topology is held. `alreadyLiveContent` replaces
-   * `content` only when every keyed entry is already live; `audioLimits` is required when inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill
+   * `content` only when every keyed entry is already live; `audioLimits` is required when inputs include audio. Refused with `SpineCommitRefused` when nothing can free it; a failed carrier prefill
    * leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,
     entries: readonly ClosedTurnEntry[],
-    opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string },
+    opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string; expected?: SpineCommitPrecondition },
   ): Operation<ClosedTurnOutcome>;
 
   /**
    * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Deferred while spine
-   * topology is held; refused with `EvictionRefused` when it can never be admitted, or with the native branch
+   * topology is held; refused with `SpineCommitRefused` when it can never be admitted, or with the native branch
    * error when the native contract refuses the span. Nothing is removed on refusal.
    */
   evictMedia(p0: number, p1: number): Operation<number>;
@@ -122,7 +135,7 @@ export interface PoolContext {
   /**
    * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
    * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
-   * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,
+   * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `SpineCommitRefused`,
    * and pool-closed errors propagate.
    */
   evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
@@ -306,7 +319,7 @@ export const chain = <T>(
         try {
           delta = yield* ctx.extendSpine(step.userContent, agent.result);
         } catch (e) {
-          if (!(e instanceof ExtensionRefused)) throw e;
+          if (!(e instanceof SpineCommitRefused)) throw e;
         }
       }
       if (step.afterExtend) yield* step.afterExtend(delta, ctx.spine.position);
@@ -347,7 +360,7 @@ export const fanout = (landscape: ChainStep, domains: SpawnSpec[]): Orchestrator
       try {
         yield* ctx.extendSpine(landscape.userContent, l.result);
       } catch (e) {
-        if (!(e instanceof ExtensionRefused)) throw e;
+        if (!(e instanceof SpineCommitRefused)) throw e;
       }
     }
     yield* parallel(domains)(ctx);

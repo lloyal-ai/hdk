@@ -2,18 +2,19 @@
  * Turning live visual observations into media inputs and bounded spine attention.
  *
  * `prepareSnapshot` is the pure half: materialize the stored frame roots and build the projector's
- * inputs. `liveVisualAttention` is the pool half: append a closed visual turn to the spine and
- * stage its roots. Refusals are returned as outcomes so a harness does not have to import
- * agents' refusal classes or read the branch ledger.
+ * inputs. `liveVisualAttention` is the pool half: append a closed visual turn to the spine, stage its
+ * roots, and report the committed snapshot to the visual-evidence lifecycle. Refusals are returned as
+ * outcomes so a harness does not have to import agents' refusal classes or read the branch ledger.
  *
  * @category Live
  */
 import type { Operation } from 'effection';
-import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
+import { Attachments, SpineCommitRefused, type SpineCommitRefusal } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext, ClosedTurnMedia } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { PerceptionSnapshot } from './hot-window';
+import type { VisualEvidence } from './evidence';
 
 const observationKey = (o: PerceptionSnapshot['observations'][number]): string =>
   JSON.stringify([o.source, o.track, o.timeMs, o.timesMs, o.roots.map((r) => r.digest), o.detail.digest]);
@@ -87,18 +88,20 @@ export type VisualAdmission =
   | {
       kind: 'refused';
       snapshot: PerceptionSnapshot;
-      reason: 'closedTurn';
+      reason: SpineCommitRefusal;
     };
 
 export interface LiveVisualAttentionOptions {
   pool: PoolContext;
   /** Defaults to the active `Attachments` context. */
   store?: AttachmentStore;
+  /** The evidence lifecycle this attention reports committed snapshots to and resolves change evidence from. */
+  evidence: VisualEvidence;
 }
 
 export interface VisualAttention {
   /** Admit an already selected snapshot. `alreadyLiveNote` is appended when every keyed observation is already live;
-   *  `note` is used otherwise. */
+   *  `note` is used otherwise. Admission reports the commit to the evidence lifecycle. */
   admitSnapshot(snapshot: PerceptionSnapshot | undefined, note: string, opts?: { alreadyLiveNote?: string }): Operation<VisualAdmission>;
 }
 
@@ -122,11 +125,12 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           mediaKey: entry.key,
         })), opts?.alreadyLiveNote !== undefined ? { alreadyLiveContent: opts.alreadyLiveNote } : undefined);
       } catch (error) {
-        if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
+        if (error instanceof SpineCommitRefused) return { kind: 'refused', snapshot, reason: error.reason };
         throw error;
       }
       const admitted = new Set(admission.admittedKeys);
       const staged = prepared.entries.filter((entry) => admitted.has(entry.key));
+      options.evidence.commit(snapshot);
       return {
         kind: 'admitted', snapshot,
         alreadyLive: admission.alreadyLive,

@@ -2,7 +2,7 @@ import type { Branch, SessionContext, ParseChatOutputResult } from '@lloyal-labs
 import type { GrammarTrigger, ChatParser, FormattedChatResult } from '@lloyal-labs/sdk';
 import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { TraceToken, AgentExitReason, AgentTaskSpec } from './types';
+import type { TraceToken, AgentExitReason, AgentTaskSpec, EagerGrammarBinding } from './types';
 import type { AgentTurnRecord } from './replay';
 import type { Lineage } from './state';
 import type { Outcome } from './Tool';
@@ -194,6 +194,8 @@ export class Agent {
    * (`tool:authReject`) and harness UI can attribute work to an ability.
    */
   readonly assignedAbility: string | null;
+  /** Optional eager grammar binding for this agent alone; overrides the pool's eager grammar. */
+  readonly eagerGrammar?: EagerGrammarBinding;
 
   // ── Mutable state ───────────────────────────────────────
 
@@ -300,6 +302,8 @@ export class Agent {
     prompt?: string;
     /** Optional non-enforcing ability label — see {@link assignedAbility}. */
     assignedAbility?: string | null;
+    /** Optional eager grammar binding for this agent alone. */
+    eagerGrammar?: EagerGrammarBinding;
     /** The parent branch's revision at fork time; absent for hand-built test agents. */
     forkRevision?: number;
     /** The clock `startedAt` stamps through — the pool passes its run clock
@@ -315,6 +319,7 @@ export class Agent {
     this.prompt = opts.prompt ?? '';
     this.parent = opts.parent ?? null;
     this.assignedAbility = opts.assignedAbility ?? null;
+    this.eagerGrammar = opts.eagerGrammar;
     this.forkRevision = opts.forkRevision ?? 0;
     this._clock = opts.clock ?? (() => performance.now());
   }

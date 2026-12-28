@@ -308,7 +308,7 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([ext]);
     expect(S.rejectedSpine).toEqual([]);
     S = scheduler().schedule(state([], 1000, {}, { spine: [ext] }), quiet);
-    expect(S.rejectedSpine).toEqual([ext]);
+    expect(S.rejectedSpine).toEqual([{ request: ext, reason: 'pressure' }]);
   });
 
   it('an extracting agent is finished when the room above the floor is gone, not only when its budget is spent', () => {
@@ -452,7 +452,7 @@ describe('DefaultScheduler.schedule', () => {
     const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([]);
-    expect(S.rejectedSpine).toEqual([req]);
+    expect(S.rejectedSpine).toEqual([{ request: req, reason: 'pressure' }]);
   });
 
   it('queued work belongs to an agent still awaiting it: a cancelled owner from an earlier tick gets no dispatch, no retry, no item', () => {

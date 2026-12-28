@@ -18,7 +18,10 @@ export function trackSampleMs(track: { startedAt: number; sampleRate: number }, 
 
 
 /** Completed-observation order: end time first, arrival sequence, then start time. */
-export function compareFrameObservations(a: FrameObservation, b: FrameObservation): number {
+export function compareFrameObservations(
+  a: Pick<FrameObservation, 'endMs' | 'sequence' | 'timeMs'>,
+  b: Pick<FrameObservation, 'endMs' | 'sequence' | 'timeMs'>,
+): number {
   return a.endMs - b.endMs || a.sequence - b.sequence || a.timeMs - b.timeMs;
 }
 
@@ -155,6 +158,40 @@ export function copySnapshot(snapshot: PerceptionSnapshot): PerceptionSnapshot {
       transcripts: moment.transcripts.map((transcript) => ({ ...transcript })),
     })),
     ...(snapshot.current ? { current: copyObservation(snapshot.current) } : {}),
+  };
+}
+
+/** Transcripts wholly inside one stream-time window. */
+export function transcriptsIn(transcripts: readonly TranscriptObservation[], window: PerceptionSnapshot['window']): TranscriptObservation[] {
+  return transcripts
+    .filter((t) => t.endMs <= window.endMs && spansOverlap(t.startMs, t.endMs, window.startMs, window.endMs))
+    .map((t) => ({ ...t }));
+}
+
+/** Build one snapshot from selected observations with one moment/snapshot assembly rule. */
+export function snapshotFromObservations(
+  source: string | undefined,
+  selected: readonly FrameObservation[],
+  current: FrameObservation | undefined,
+  transcripts: readonly TranscriptObservation[],
+  window: PerceptionSnapshot['window'],
+): PerceptionSnapshot {
+  const moments: MomentView[] = selected.map((o) => ({
+    id: `moment-${o.id}`,
+    source: o.source,
+    t0: o.timeMs,
+    t1: o.endMs,
+    frameIds: [o.id],
+    detailIds: [attachmentId(o.detail)],
+    transcripts: transcripts.filter((t) => spansOverlap(t.startMs, t.endMs, o.timeMs, o.endMs)),
+  }));
+  return {
+    source: source ?? current?.source ?? selected[0]?.source ?? '',
+    window,
+    observations: selected,
+    transcripts,
+    moments,
+    ...(current ? { current: copyObservation(current) } : {}),
   };
 }
 
@@ -327,10 +364,13 @@ export class HotWindow {
     return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
 
-  /**
-   * Select a bounded turn snapshot from the utterance window. The utterance span and lookback use stream ms;
-   * still screens fall back to the last known frame at or before `endMs`. Never waits for a fresh frame.
-   */
+  /** Retained eligible observations for one source/track at or before a cutoff, including fallbacks. */
+  observationsThrough(endMs: number, source?: string, track?: string): FrameObservation[] {
+    return this.eligibleFrames(endMs, (o) =>
+      (source === undefined || o.source === source) && (track === undefined || o.track === track))
+      .map(copyObservation);
+  }
+
   protected validateSnapshotOptions(opts: {
     startMs: number;
     endMs: number;
@@ -348,6 +388,8 @@ export class HotWindow {
     assertSlots(slots, 'HotWindow.snapshotForUtterance');
   }
 
+  /** Select a bounded turn snapshot from the utterance window. The utterance span and lookback use stream ms;
+   *  still screens fall back to the last known frame at or before `endMs`. Never waits for a fresh frame. */
   snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
     this.validateSnapshotOptions(opts);
     const lookbackMs = opts.lookbackMs ?? this.defaultLookbackMs;
@@ -365,25 +407,7 @@ export class HotWindow {
     if (current && !chosen.some((o) => o.id === current.id)) chosen.push(current);
     chosen.sort(compareFrameObservations);
     const selected = chosen.slice(-slots).map(copyObservation);
-    const transcripts = this.transcripts
-      .filter((t) => t.endMs <= window.endMs && spansOverlap(t.startMs, t.endMs, window.startMs, window.endMs))
-      .map((t) => ({ ...t }));
-    const moments: MomentView[] = selected.map((o) => ({
-      id: `moment-${o.id}`,
-      source: o.source,
-      t0: o.timeMs,
-      t1: o.endMs,
-      frameIds: [o.id],
-      detailIds: [attachmentId(o.detail)],
-      transcripts: transcripts.filter((t) => spansOverlap(t.startMs, t.endMs, o.timeMs, o.endMs)),
-    }));
-    return {
-      source: source ?? current?.source ?? selected[0]?.source ?? '',
-      window,
-      observations: selected,
-      transcripts,
-      moments,
-      ...(current ? { current: copyObservation(current) } : {}),
-    };
+    const transcripts = transcriptsIn(this.transcripts, window);
+    return snapshotFromObservations(source, selected, current, transcripts, window);
   }
 }

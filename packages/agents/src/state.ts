@@ -136,6 +136,12 @@ export function spawnCells(req: SpawnRequest): number {
   return req.suffixTokens.length + (req.replay?.cells ?? 0);
 }
 
+/** The spine position and revision a carrier commit expects; checked through parentChanged. Only carrier mutations accept it. */
+export interface SpineCommitPrecondition {
+  readonly position: number;
+  readonly revision: number;
+}
+
 /**
  * One request that changes the spine, in the order the orchestrator asked:
  * an append (text extend or closed multimodal user turn) or an eviction of an
@@ -174,7 +180,20 @@ export interface ClosedTurnRequest {
   planEntryIndexes?: readonly number[];
   /** performance.now() when the request entered the spine lane, for queue/prefill latency telemetry. */
   requestedAt?: number;
+  /** When set, commit only if the spine is still at this position and revision. */
+  expected?: SpineCommitPrecondition;
   resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
+}
+
+/** Append one accepted assistant response without a user prompt or tool scaffolding. */
+export interface AssistantAppendRequest {
+  kind: 'assistant';
+  content: string;
+  tokens: number[];
+  cells: number;
+  /** When set, commit only if the spine is still at this position and revision. */
+  expected?: SpineCommitPrecondition;
+  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
 export interface SpineEvictRequest {
@@ -190,7 +209,11 @@ export interface SpineEvictOldRequest {
   reject: (err: Error) => void; discarded: boolean;
 }
 
-export type SpineMutation = SpineAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
+export type SpineMutation = SpineAppendRequest | AssistantAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
+export type SpineMutationKind = SpineMutation['kind'];
+export type CarrierMutation = Extract<SpineMutation, { kind: 'assistant' | 'closedTurn' }>;
+export type CarrierMutationKind = CarrierMutation['kind'];
+
 
 /** Outcome of one ordered closed-turn append. */
 export interface ClosedTurnOutcome {
@@ -218,8 +241,13 @@ export type SpineRail = 'evict' | 'token' | 'media';
 
 export function mutationRail(m: SpineMutation): SpineRail | undefined {
   if (isEvictionMutation(m)) return 'evict';
-  if (m.kind === 'append') return 'token';
+  if (m.kind === 'append' || m.kind === 'assistant') return 'token';
   return m.plan?.rail;
+}
+
+/** Whether a spine mutation commits through an isolated carrier fork, costing one sequence and one topology move. */
+export function mutationCarrier(m: SpineMutation): m is CarrierMutation {
+  return m.kind === 'closedTurn' || m.kind === 'assistant';
 }
 
 /** What admission spends on a spine mutation: an append's cells, or nothing for an eviction. */
@@ -227,11 +255,13 @@ export function mutationCells(m: SpineMutation): number {
   const rail = mutationRail(m);
   if (rail === 'evict') return 0;
   if (m.kind === 'closedTurn') return m.plan?.cells ?? Infinity;
-  return m.kind === 'append' ? m.tokens.length : Infinity;
+  return m.kind === 'append' || m.kind === 'assistant' ? m.tokens.length : Infinity;
 }
 
 /** Why the spine did not take an agent's branch: the wire union is the vocabulary. */
 export type FastForwardRefusal = Extract<TraceEvent, { type: 'spine:fastForwardRefused' }>['reason'];
+/** A `spine:commitRefused` reason — the wire union is the vocabulary. */
+export type SpineCommitRefusal = Extract<TraceEvent, { type: 'spine:commitRefused' }>['reason'];
 
 /**
  * An orchestrator's request that work on a fork be kept: `fastForwardSpine` (the spine is to keep this agent's
@@ -364,7 +394,7 @@ export interface Schedule {
   /** Spine appends and evictions admitted this tick, in request order. */
   spine: SpineMutation[];
   /** Spine mutations that can never be admitted: no capacity, no sequence, or topology held. */
-  rejectedSpine: SpineMutation[];
+  rejectedSpine: { request: SpineMutation; reason: SpineCommitRefusal }[];
   /** Admitted items, in admission order. */
   prefills: PrefillItem[];
   /** Stall-break outcomes for items that could not be admitted, in item order. */
