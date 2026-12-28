@@ -316,7 +316,7 @@ describe('DefaultScheduler.schedule', () => {
     const tokens = Array(4).fill(1);
     const request = {
       kind: 'closedTurn' as const, content: 'frame', entries: [],
-      plan: { rail: 'token' as const, tokens, cells: tokens.length, content: 'frame' },
+      plan: { rail: 'token' as const, tokens, cells: tokens.length, content: 'frame', alreadyLive: false },
       resolve: () => {}, reject: () => {}, discarded: false,
     };
     const waiting = scheduler({ spineHandle: 1 }).schedule(state([held], 8000, {}, { spine: [request] }), quiet);

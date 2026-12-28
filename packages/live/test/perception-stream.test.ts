@@ -63,7 +63,7 @@ describe('stream perception wiring', () => {
       speech: false,
       vision: SIGHT,
       attachments: store,
-      options: { perception: { onObservation: (observation) => observations.push(observation) } },
+      options: { perception: { onObservation: (observation) => { observations.push(observation); } } },
     }, function* (s) {
       const stream = yield* s.open();
       const view = s.hand(stream);
