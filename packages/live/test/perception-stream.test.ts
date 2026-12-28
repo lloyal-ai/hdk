@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { call, race, sleep, suspend } from 'effection';
+import { sleep, suspend } from 'effection';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import type { FrameObservation } from '../src/hot-window';
 import type { LiveJoinContext } from '../src/stream';
@@ -77,7 +77,7 @@ describe('stream perception wiring', () => {
     expect(observations[0]).toMatchObject({ track: 'camera', source: 'camera' });
   });
 
-  it('delivers automatic admissions latest-only through the join surface and keeps explicit requests off it', async () => {
+  it('delivers change triggers latest-only through the join surface', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
     folders.push(folder);
     const store = new FileAttachmentStore(folder);
@@ -89,7 +89,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { kind: 'change', cooldownMs: 0 } },
+        perception: { admissionPolicy: { cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {
@@ -104,14 +104,6 @@ describe('stream perception wiring', () => {
       const next = yield* joined!.admission!.requests.next();
       expect(next.done).toBe(false);
       if (!next.done) expect(next.value.trigger).toMatchObject({ kind: 'change', track: 'camera', observationId: 'obs-2' });
-      const atMs = next.done ? Date.now() : next.value.trigger.atMs;
-      const explicit = joined!.admission!.requestUtterance({ startMs: atMs, endMs: atMs });
-      expect(explicit?.trigger).toMatchObject({ kind: 'utterance' });
-      const absent = yield* race([
-        call(function* () { return { request: yield* joined!.admission!.requests.next() }; }),
-        call(function* () { yield* sleep(5); return { quiet: true }; }),
-      ]);
-      expect(absent).toEqual({ quiet: true });
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
       expect((yield* joined!.admission!.requests.next()).done).toBe(true);
@@ -130,7 +122,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { kind: 'change', debounceMs: 50, cooldownMs: 0 } },
+        perception: { admissionPolicy: { debounceMs: 50, cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {
@@ -158,7 +150,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { kind: 'change', cooldownMs: 0 } },
+        perception: { admissionPolicy: { cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {

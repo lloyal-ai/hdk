@@ -159,14 +159,12 @@ export interface ClosedTurnEntry {
 
 /** How the pool resolved one closed turn before scheduling it. */
 export type ClosedTurnPlan =
-  | { rail: 'token'; tokens: number[]; cells: number; alreadyLive: boolean; content: string }
+  | { rail: 'token'; tokens: number[]; cells: number; content: string }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
 export interface ClosedTurnRequest {
   kind: 'closedTurn';
   content: string;
-  /** What the turn appends when every keyed entry is already live; defaults to `content`. */
-  alreadyLiveContent?: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
   plan?: ClosedTurnPlan;
@@ -207,7 +205,7 @@ export interface ClosedTurnOutcome {
   alreadyLive: boolean;
   /** Media keys whose entries were actually admitted by this call. */
   admittedKeys: readonly string[];
-  /** Per-key ledger spans admitted by this call; empty for note-only turns. */
+  /** Per-key ledger spans admitted by this call; empty when every keyed entry was already live. */
   media: readonly ClosedTurnMedia[];
 }
 

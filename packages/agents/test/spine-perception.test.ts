@@ -182,17 +182,22 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(run.ctx._branchLedger(run.rootHandle).filter((r) => r.kind === 'media')).toHaveLength(1);
   });
 
-  it('appends alreadyLiveContent when every keyed entry is already live', async () => {
-    let moved = 0;
+  it('skips a closed turn when every keyed entry is already live', async () => {
+    let duplicate: { moved: number; alreadyLive: boolean; admittedKeys: readonly string[] } | undefined;
+    let positionBefore = 0;
+    let positionAfter = 0;
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       yield* ctx.appendClosedTurnToSpine('full note', [{ input: image, mediaKey: 'obs-1' }]);
-      moved = (yield* ctx.appendClosedTurnToSpine('full note', [{ input: image, mediaKey: 'obs-1' }], { alreadyLiveContent: 'short note' })).moved;
+      positionBefore = ctx.spine.position;
+      duplicate = yield* ctx.appendClosedTurnToSpine('full note', [{ input: image, mediaKey: 'obs-1' }]);
+      positionAfter = ctx.spine.position;
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(run.ctx.multimodalPrefills).toHaveLength(1);
-    const note = run.traceEvents.find((e) => e.type === 'spine:closedNote') as { userContent?: string } | undefined;
-    expect(note?.userContent).toBe('short note');
-    expect(moved).toBeGreaterThan(0);
+    expect(duplicate).toEqual({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] });
+    expect(positionAfter).toBe(positionBefore);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedNote')).toHaveLength(0);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(1);
   });
 
   it('caches a closed-turn plan while unrelated placement revisions change', async () => {
@@ -468,17 +473,19 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(seen[0]!.annotations).toEqual({ role: 'frame' });
   });
 
-  it('dedupes a live keyed entry into a note-only turn and re-admits after eviction', async () => {
+  it('skips a live keyed entry and re-admits after eviction', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
       expect(first.moved).toBeGreaterThan(0);
       expect(first.alreadyLive).toBe(false);
       expect(first.admittedKeys).toEqual(['visual-1']);
       const beforeMedia = ctx.spine.ledger.filter((r) => r.kind === 'media').length;
+      const beforePosition = ctx.spine.position;
       const duplicate = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'visual-1' }]);
-      expect(duplicate.moved).toBeGreaterThan(0);
+      expect(duplicate.moved).toBe(0);
       expect(duplicate.alreadyLive).toBe(true);
       expect(duplicate.admittedKeys).toEqual([]);
+      expect(ctx.spine.position).toBe(beforePosition);
       expect(ctx.spine.ledger.filter((r) => r.kind === 'media')).toHaveLength(beforeMedia);
       const media = ctx.spine.ledger.find((r) => r.kind === 'media')!;
       yield* ctx.evictMedia(media.p0, media.p0 + 1);
@@ -492,7 +499,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
-  it('admits only fresh entries of a mixed keyed turn and prices note-only turns on the token rail', async () => {
+  it('admits only fresh entries of a mixed keyed turn and skips an all-live duplicate', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* ctx.appendClosedTurnToSpine('first', [{ input: image, mediaKey: 'obs-1' }]);
       expect(first.admittedKeys).toEqual(['obs-1']);
@@ -508,14 +515,14 @@ describe('spine closed multimodal intake and media eviction', () => {
       const duplicate = yield* ctx.appendClosedTurnToSpine('duplicate', [{ input: image, mediaKey: 'obs-2' }]);
       expect(duplicate.alreadyLive).toBe(true);
       expect(duplicate.admittedKeys).toEqual([]);
-      expect(duplicate.moved).toBeGreaterThan(0);
-      expect(ctx.spine.position).toBeGreaterThan(prefillCount);
+      expect(duplicate.moved).toBe(0);
+      expect(ctx.spine.position).toBe(prefillCount);
       expect(ctx.spine.ledger.filter((r) => r.kind === 'media')).toHaveLength(before + 1);
     };
     const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
     expect(run.ctx.multimodalPrefills).toHaveLength(2);
     expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(2);
-    expect(run.traceEvents.filter((e) => e.type === 'spine:closedNote')).toHaveLength(1);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedNote')).toHaveLength(0);
     expect(run.traceEvents.filter((e) => e.type === 'spine:extend')).toHaveLength(0);
     expect(formatResult('I1', I1_nativeStoreSingleFiber(run))).toBe('I1: ok');
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
@@ -535,6 +542,7 @@ describe('spine closed multimodal intake and media eviction', () => {
         { input: image, mediaKey: 'obs-2' },
       ]);
       expect(duplicate.alreadyLive).toBe(true);
+      expect(duplicate.moved).toBe(0);
       expect(duplicate.admittedKeys).toEqual([]);
       const [firstMedia, secondMedia] = ctx.spine.ledger.filter((r) => r.kind === 'media');
       yield* ctx.evictMedia(firstMedia!.p0, firstMedia!.p0 + 1);
@@ -546,6 +554,7 @@ describe('spine closed multimodal intake and media eviction', () => {
       expect(again.admittedKeys).toEqual(['obs-1']);
       const survivor = yield* ctx.appendClosedTurnToSpine('survivor', [{ input: image, mediaKey: 'obs-2' }]);
       expect(survivor.alreadyLive).toBe(true);
+      expect(survivor.moved).toBe(0);
       expect(survivor.admittedKeys).toEqual([]);
       yield* ctx.evictMedia(secondMedia!.p0, secondMedia!.p1);
       const reAdmitted = yield* ctx.appendClosedTurnToSpine('re-admitted', [{ input: image, mediaKey: 'obs-2' }]);

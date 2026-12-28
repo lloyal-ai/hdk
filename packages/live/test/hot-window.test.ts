@@ -25,10 +25,6 @@ describe('HotWindow bounds and retention', () => {
     expect(() => new HotWindow({ maxTranscripts: n })).toThrow(RangeError);
   });
 
-  it.each([0, -1, 2.5, NaN, Infinity])('rejects invalid default slots %s', (n) => {
-    expect(() => new HotWindow({ slots: n })).toThrow(RangeError);
-  });
-
   it('accepts capacity zero without spinning, and trims positive capacities', () => {
     const zero = new HotWindow({ maxObservations: 0, maxTranscripts: 0 });
     zero.observeFrames('camera', frame([0]), 0, 'camera');
@@ -40,7 +36,6 @@ describe('HotWindow bounds and retention', () => {
     one.observeFrames('camera', frame([0]), 0, 'camera');
     one.observeFrames('camera', frame([1_000]), 0, 'camera');
     expect(one.recentObservations().map((o) => o.timeMs)).toEqual([1_000]);
-    expect(() => one.snapshotForUtterance({ startMs: 0, endMs: 1_000, slots: 0 })).toThrow();
   });
 
   it('reports every observation and transcript once to handoff callbacks, including shifted ones', () => {
@@ -66,14 +61,12 @@ describe('HotWindow bounds and retention', () => {
     expect(errors).toHaveLength(1);
   });
 
-  it('orders current and snapshot selection by stream time, not arrival order', () => {
-    const w = new HotWindow({ maxObservations: 2, slots: 6 });
+  it('orders current by stream time, not arrival order, and keeps ring order by arrival', () => {
+    const w = new HotWindow({ maxObservations: 2 });
     w.observeFrames('camera', frame([2_000]), 0, 'camera');
     w.observeFrames('camera', frame([1_000]), 0, 'camera'); // delayed older frame arrives second
     expect(w.current('camera')?.timeMs).toBe(2_000);
-    const snap = w.snapshotForUtterance({ source: 'camera', track: 'camera', startMs: 0, endMs: 2_500 });
-    expect(snap?.current?.timeMs).toBe(2_000);
-    expect(snap?.observations.map((o) => o.timeMs)).toEqual([1_000, 2_000]);
+    expect(w.recentObservations().map((o) => o.timeMs)).toEqual([2_000, 1_000]);
   });
 
   it('forgets retained fallback and watermarks for ended generations', () => {
@@ -88,7 +81,7 @@ describe('HotWindow bounds and retention', () => {
     expect(w.current('screen')).toBeDefined();
   });
 
-  it('bounds ring, callbacks, snapshot slots and fallback times over arbitrary fact sequences', () => {
+  it('bounds ring, callbacks and transcripts over arbitrary fact sequences', () => {
     fc.assert(fc.property(
       fc.integer({ min: 0, max: 4 }),
       fc.array(fc.record({
@@ -117,41 +110,8 @@ describe('HotWindow bounds and retention', () => {
         expect(w.recentTranscripts().length).toBeLessThanOrEqual(3);
         expect(observed).toHaveLength(frames);
         expect(heard).toHaveLength(transcripts);
-        for (const source of ['camera', 'screen']) {
-          const snap = w.snapshotForUtterance({ source, startMs: 5_000, endMs: 7_000, slots: 4 });
-          if (!snap) continue;
-          expect(snap.observations.length).toBeLessThanOrEqual(4);
-          expect(snap.observations.every((o) => o.endMs <= 7_000)).toBe(true);
-          for (let i = 1; i < snap.observations.length; i++) expect(snap.observations[i]!.endMs).toBeGreaterThanOrEqual(snap.observations[i - 1]!.endMs);
-          if (snap.current) expect(snap.current.endMs).toBeLessThanOrEqual(7_000);
-        }
       },
     ), { numRuns: 100 });
-  });
-
-  it('excludes frame groups that cross the utterance cutoff and never selects future groups as current', () => {
-    const w = new HotWindow({ maxObservations: 4 });
-    w.observeFrames('screen', frame([1_000, 1_200]), 0, 'screen');
-    w.observeFrames('camera', frame([5_000, 5_200]), 0, 'camera');
-    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 5_000, endMs: 5_100 });
-    expect(snap?.observations).toEqual([]);
-    expect(snap?.current).toBeUndefined();
-    const before = w.snapshotForUtterance({ source: 'screen', startMs: 1_000, endMs: 1_200 });
-    expect(before?.observations.map((o) => o.id)).toHaveLength(1);
-  });
-
-  it('attributes transcripts only to the moment whose own span they overlap', () => {
-    const w = new HotWindow({ maxObservations: 4, lookbackMs: 5_000 });
-    w.observeFrames('camera', frame([4_000]), 0, 'camera');
-    w.observeFrames('camera', frame([7_000, 8_000]), 0, 'camera');
-    w.observeHeard({ id: 'early', text: 'before both', startSample: 0, endSample: 1_000, sampleRate: 1_000, startedAt: 0 });
-    w.observeHeard({ id: 'between', text: 'between them', startSample: 6_000, endSample: 7_000, sampleRate: 1_000, startedAt: 0 });
-    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 8_000, endMs: 8_500, lookbackMs: 8_000 });
-    const first = snap!.moments.find((m) => m.t0 === 4_000)!;
-    const second = snap!.moments.find((m) => m.t0 === 7_000)!;
-    expect(first.transcripts).toEqual([]);
-    expect(second.transcripts.map((t) => t.id)).toEqual(['between']);
-    expect(snap!.transcripts.map((t) => t.id)).toEqual(['early', 'between']);
   });
 
   it('drops all fallback and watermark state when many track generations end', () => {
@@ -167,44 +127,14 @@ describe('HotWindow bounds and retention', () => {
     expect(w.recentObservations().length).toBeLessThanOrEqual(2);
   });
 
-
-  it('excludes transcript text that runs past the snapshot cutoff', () => {
-    const w = new HotWindow({ maxObservations: 4, lookbackMs: 5_000 });
-    w.observeFrames('camera', frame([1_000, 2_000]), 0, 'camera');
-    w.observeHeard({ id: 'inside', text: 'inside', startSample: 500, endSample: 1_500, sampleRate: 1_000, startedAt: 0 });
-    w.observeHeard({ id: 'past', text: 'past', startSample: 1_500, endSample: 2_500, sampleRate: 1_000, startedAt: 0 });
-    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 2_000 });
-    expect(snap?.transcripts.map((t) => t.id)).toEqual(['inside']);
-  });
-
-
-  it('preserves arrival order when equal-time observations cross obs-9 to obs-10', () => {
-    const w = new HotWindow({ maxObservations: 20 });
-    for (let i = 0; i < 10; i++) w.observeFrames('camera', { roots: [root('same')], times: [1_000], detail: root('detail') }, 0, 'camera');
-    const snap = w.snapshotForUtterance({ source: 'camera', startMs: 0, endMs: 2_000, slots: 10 });
-    expect(snap?.current?.id).toBe('obs-10');
-    expect(snap?.observations.map((o) => o.id)).toEqual(Array.from({ length: 10 }, (_, i) => `obs-${i + 1}`));
-  });
-
-
   it('removes ended track observations from the ring as well as its fallback state', () => {
     const w = new HotWindow({ maxObservations: 4 });
     w.observeFrames('camera', frame([1_000]), 0, 'camera');
-    expect(w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })?.current?.id).toBeDefined();
+    expect(w.current('camera')?.id).toBeDefined();
     w.forgetTrack('camera');
-    expect(w.snapshotForUtterance({ source: 'camera', startMs: 1_000, endMs: 1_500 })?.current).toBeUndefined();
+    expect(w.current('camera')).toBeUndefined();
     expect(w.recentObservations()).toEqual([]);
   });
-
-  it('rejects invalid per-call snapshot times and lookback', () => {
-    const w = new HotWindow();
-    expect(() => w.snapshotForUtterance({ startMs: Number.NaN, endMs: 1 })).toThrow(RangeError);
-    expect(() => w.snapshotForUtterance({ startMs: 2, endMs: 1 })).toThrow(RangeError);
-    expect(() => w.snapshotForUtterance({ startMs: 0, endMs: 1, lookbackMs: -1 })).toThrow(RangeError);
-    expect(() => w.snapshotForUtterance({ startMs: -0.0625, endMs: 1 })).toThrow(RangeError);
-    expect(() => w.snapshotForUtterance({ startMs: 1_000.0625, endMs: 1_500.5 })).not.toThrow();
-  });
-
 
   it('isolates returned descriptor annotations from later mutation', () => {
     const annotated = { ...root('annotated'), annotations: { role: 'frame' } };
@@ -221,5 +151,4 @@ describe('HotWindow bounds and retention', () => {
     const w = new HotWindow();
     expect(() => w.observeFrames('camera', frame([1_000]), Number.MAX_SAFE_INTEGER - 10, 'camera')).toThrow(RangeError);
   });
-
 });

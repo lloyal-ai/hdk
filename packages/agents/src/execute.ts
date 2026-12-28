@@ -447,7 +447,7 @@ export class Executor {
           m.req.resolve(m.tokens.length);
         } else {
           d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [], media: [] });
+          m.req.resolve({ moved: m.tokens.length, alreadyLive: false, admittedKeys: [], media: [] });
         }
       }
     }
