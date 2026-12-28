@@ -89,7 +89,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { cooldownMs: 0 } },
+        perception: { triggerPolicy: { cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {
@@ -99,14 +99,14 @@ describe('stream perception wiring', () => {
       view.say({ type: 'frames', track: 'camera', roots: [image], times: [0], detail });
       view.say({ type: 'frames', track: 'camera', roots: [image], times: [1000], detail });
       for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
-      expect(joined?.admission).toBeDefined();
+      expect(joined?.triggers).toBeDefined();
       yield* sleep(5);
-      const next = yield* joined!.admission!.requests.next();
+      const next = yield* joined!.triggers!.requests.next();
       expect(next.done).toBe(false);
-      if (!next.done) expect(next.value.trigger).toMatchObject({ kind: 'change', track: 'camera', observationId: 'obs-2' });
+      if (!next.done) expect(next.value.trigger).toMatchObject({ track: 'camera', observationId: 'obs-2' });
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
-      expect((yield* joined!.admission!.requests.next()).done).toBe(true);
+      expect((yield* joined!.triggers!.requests.next()).done).toBe(true);
     });
   });
 
@@ -122,7 +122,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { debounceMs: 50, cooldownMs: 0 } },
+        perception: { triggerPolicy: { debounceMs: 50, cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {
@@ -134,7 +134,7 @@ describe('stream perception wiring', () => {
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
       yield* sleep(60);
-      expect((yield* joined!.admission!.requests.next()).done).toBe(true);
+      expect((yield* joined!.triggers!.requests.next()).done).toBe(true);
     });
   });
 
@@ -150,7 +150,7 @@ describe('stream perception wiring', () => {
       vision: SIGHT,
       attachments: store,
       options: {
-        perception: { admissionPolicy: { cooldownMs: 0 } },
+        perception: { triggerPolicy: { cooldownMs: 0 } },
         *join(_stream, context) { joined = context; yield* suspend(); },
       },
     }, function* (s) {
@@ -163,9 +163,9 @@ describe('stream perception wiring', () => {
       view.say({ type: 'frames', track: 'camera-2', roots: [image], times: [1000], detail });
       for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
       yield* sleep(5);
-      const next = yield* joined!.admission!.requests.next();
+      const next = yield* joined!.triggers!.requests.next();
       expect(next.done).toBe(false);
-      if (!next.done) expect(next.value.trigger).toMatchObject({ kind: 'change', track: 'camera-2' });
+      if (!next.done) expect(next.value.trigger).toMatchObject({ track: 'camera-2' });
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
     });

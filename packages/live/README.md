@@ -62,7 +62,7 @@ What is heard is transcribed under the harness's own policy, passed beside `wire
 
 ## Live perception and admission policy
 
-`useLiveCommands` can carry a stream's observation window through `perception`. Its `admissionPolicy` decides when gated video observations emit a change trigger, using `source`, `minChangedPixels`, `triggerOnTrackStart`, `debounceMs`, and `cooldownMs` controls (the default session policy uses a 2s cooldown). A join handler reads `context.perception` for recent observations, transcripts, the current frame and the observed-through watermark, and `context.admission.requests` for latest-per-track change triggers. `liveVisualAttention.admitObservation` admits one observation with its model-facing note to the pool spine, and the harness owns the rolling eviction policy. Trigger events are traced as `perception:admission` and `perception:admissionSuppressed`.
+`useLiveCommands` can carry a stream's observation window through `perception`. Its `triggerPolicy` decides when gated video observations emit a change trigger, using `source`, `minChangedPixels`, `triggerOnTrackStart`, `debounceMs`, and `cooldownMs` controls (the default session policy uses a 2s cooldown). A join handler reads `context.perception` for recent observations, transcripts, the current frame and the observed-through watermark, and `context.triggers.requests` for latest-per-track change triggers. `liveVisualAttention.admitObservation` admits one observation with its model-facing note to the pool spine, and the harness owns the rolling eviction policy. Trigger events are traced as `perception:trigger` and `perception:triggerSuppressed`.
 
 ## In the view
 

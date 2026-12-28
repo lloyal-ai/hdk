@@ -2,9 +2,9 @@
  * A live stream's observation window: recent gated frame groups and heard spans, plus change-trigger policy.
  * The stream owns track lifecycle and fact publication; this only keeps the ephemeral window and emits triggers.
  *
- * Admission policy is composed here because it is a lifecycle over the stream's observations: the window feeds it
- * admitted observations and track ends, and owns the scoped debounce timer. The harness receives change triggers;
- * the cortex owns visual admission to the pool spine.
+ * Change-trigger policy is composed here because it is a lifecycle over the stream's observations: the window feeds
+ * it observations and track ends, and owns the scoped debounce timer. The harness receives change triggers; the
+ * visual admission layer owns the spine append.
  *
  * @category Live
  */
@@ -13,13 +13,13 @@ import type { Operation, Subscription } from 'effection';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
-import { copyAdmission, copySuppressed, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
+import { copyTriggerRequest, copyTriggerSuppressed, createChangeTriggerPolicy, DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
 import type {
-  AdmissionDecision,
-  AdmissionEvent,
-  AdmissionPolicy,
-  AdmissionPolicyState,
-} from './admission';
+  ChangeTriggerDecision,
+  ChangeTriggerEvent,
+  ChangeTriggerPolicy,
+  ChangeTriggerState,
+} from './change-trigger';
 
 export type LivePerceptionStream = Pick<LiveStream, 'tracks' | 'videoTracks'>;
 
@@ -46,10 +46,10 @@ export interface LivePerceptionOptions extends HotWindowOptions {
   onObservation?(observation: FrameObservation): void;
   /** Every complete heard span, for scribe/index consumers. */
   onTranscript?(transcript: TranscriptObservation): void;
-  /** Stream/session trigger policy; defaults to change-triggered admission with a 2s cooldown. */
-  admissionPolicy?: AdmissionPolicy;
-  /** Every emitted or suppressed trigger, including automatic change requests. */
-  onAdmission?(event: AdmissionEvent): void | Promise<void>;
+  /** Stream/session trigger policy; defaults to change-triggered speculation with a 2s cooldown. */
+  triggerPolicy?: ChangeTriggerPolicy;
+  /** Every emitted or suppressed change trigger. */
+  onTrigger?(event: ChangeTriggerEvent): void | Promise<void>;
 }
 
 interface DeferredTimer {
@@ -60,8 +60,8 @@ interface DeferredTimer {
 /** A stream's observation window, bound to that stream's own fact and video-track boundary. */
 export class LivePerception extends HotWindow {
   private readonly stream: LivePerceptionStream;
-  private readonly admission: AdmissionPolicyState;
-  private readonly onAdmission?: (event: AdmissionEvent) => void;
+  private readonly triggers: ChangeTriggerState;
+  private readonly onTrigger?: (event: ChangeTriggerEvent) => void;
   private readonly timerWake = createQueue<void, void>();
   private readonly timers = new Map<string, DeferredTimer>();
   private started = false;
@@ -69,8 +69,8 @@ export class LivePerception extends HotWindow {
   private constructor(stream: LivePerceptionStream, opts: LivePerceptionOptions) {
     super(opts);
     this.stream = stream;
-    this.onAdmission = opts.onAdmission;
-    this.admission = createAdmissionPolicy(opts.admissionPolicy ?? DEFAULT_ADMISSION_POLICY);
+    this.onTrigger = opts.onTrigger;
+    this.triggers = createChangeTriggerPolicy(opts.triggerPolicy ?? DEFAULT_CHANGE_TRIGGER_POLICY);
   }
 
   static create(stream: LivePerceptionStream, opts: LivePerceptionOptions = {}): LivePerception {
@@ -97,7 +97,7 @@ export class LivePerception extends HotWindow {
             continue;
           }
           self.timers.delete(due[0]);
-          self.emitDecision(self.admission.flushDeferred(due[0], due[1].token));
+          self.emitDecision(self.triggers.flushDeferred(due[0], due[1].token));
         }
       });
     })();
@@ -127,11 +127,11 @@ export class LivePerception extends HotWindow {
         ...(fact.changedAt !== undefined ? { changedAt: fact.changedAt } : {}),
       };
       const observation = this.observeFrames(source, group, track?.startedAt ?? 0, fact.track);
-      this.emitDecision(this.admission.observeObservation(observation));
+      this.emitDecision(this.triggers.observeObservation(observation));
     } else if (fact.type === 'end') {
       this.forgetTrack(fact.track);
       const hadTimer = this.timers.delete(fact.track);
-      this.admission.onTrackEnd(fact.track);
+      this.triggers.onTrackEnd(fact.track);
       if (this.started && hadTimer) this.timerWake.add();
     } else if (fact.type === 'heard') {
       if (!fact.text.trim()) return;
@@ -146,7 +146,7 @@ export class LivePerception extends HotWindow {
     }
   }
 
-  private emitDecision(decision: AdmissionDecision): void {
+  private emitDecision(decision: ChangeTriggerDecision): void {
     if (decision.kind === 'none') return;
     if (decision.kind === 'deferred') {
       // Debounce measures arrival quiet; the trigger's atMs stays the pending observation's stream end.
@@ -155,10 +155,10 @@ export class LivePerception extends HotWindow {
       return;
     }
     if (decision.kind === 'suppressed') {
-      this.handoff(this.onAdmission, { type: 'suppressed', decision: copySuppressed(decision.decision) });
+      this.handoff(this.onTrigger, { type: 'suppressed', decision: copyTriggerSuppressed(decision.decision) });
       return;
     }
-    this.handoff(this.onAdmission, { type: 'request', request: copyAdmission(decision.request) });
+    this.handoff(this.onTrigger, { type: 'request', request: copyTriggerRequest(decision.request) });
   }
 }
 

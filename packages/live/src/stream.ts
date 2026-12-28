@@ -35,10 +35,10 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
-import { admissionRecord, copyAdmission, copySuppressed } from './admission';
+import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
 import { createLatest } from './latest';
 import type { Latest } from './latest';
-import type { AdmissionRequest } from './admission';
+import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -103,15 +103,15 @@ export interface LiveStream {
 }
 
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
-export interface LiveAdmission {
+export interface LiveTriggers {
   /** Change triggers from the stream's observation window. */
-  readonly requests: Subscription<AdmissionRequest, void>;
+  readonly requests: Subscription<ChangeTriggerRequest, void>;
 }
 
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
   /** Stream change triggers. */
-  readonly admission?: LiveAdmission;
+  readonly triggers?: LiveTriggers;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -324,11 +324,11 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
-  let admissionLatest: Latest<AdmissionRequest> | undefined;
+  let triggerLatest: Latest<ChangeTriggerRequest> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
       perception?.observeFact(fact);
-      if (fact.type === 'end') admissionLatest?.remove(fact.track);
+      if (fact.type === 'end') triggerLatest?.remove(fact.track);
     } finally { yield* record.send(fact); }
   };
 
@@ -575,21 +575,25 @@ export function* serveStream(
     },
   };
 
-  admissionLatest = perceptionOptions && join
-    ? createLatest<AdmissionRequest>((request) => request.trigger.track)
+  triggerLatest = perceptionOptions && join
+    ? createLatest<ChangeTriggerRequest>((request) => request.trigger.track)
     : undefined;
   if (perceptionOptions) {
-    const observeAdmission = perceptionOptions.onAdmission;
+    const observeTrigger = perceptionOptions.onTrigger;
     perception = LivePerception.create(stream, {
       ...perceptionOptions,
-      onAdmission: (event) => {
+      onTrigger: (event) => {
         if (event.type === 'request') {
-          trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
-          admissionLatest?.add(copyAdmission(event.request));
+          trace.write({
+            type: 'perception:trigger',
+            requestId: event.request.id,
+            trigger: copyChangeTrigger(event.request.trigger),
+          });
+          triggerLatest?.add(copyTriggerRequest(event.request));
         } else {
-          trace.write({ type: 'perception:admissionSuppressed', decision: copySuppressed(event.decision) });
+          trace.write({ type: 'perception:triggerSuppressed', decision: copyTriggerSuppressed(event.decision) });
         }
-        return observeAdmission?.(event);
+        return observeTrigger?.(event);
       },
     });
     yield* perception.start();
@@ -601,21 +605,21 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const admission = perception && admissionLatest
-          ? { requests: admissionLatest.requests } satisfies LiveAdmission
+        const triggers = perception && triggerLatest
+          ? { requests: triggerLatest.requests } satisfies LiveTriggers
           : undefined;
         try {
           yield* scoped(() => join(stream, perception ? {
             perception: perceptionView(perception),
-            ...(admission ? { admission } : {}),
+            ...(triggers ? { triggers } : {}),
           } : {}));
         } finally {
-          admissionLatest?.close();
+          triggerLatest?.close();
         }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    admissionLatest?.close();
+    triggerLatest?.close();
   }
 }
