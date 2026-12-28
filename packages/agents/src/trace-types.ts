@@ -375,6 +375,10 @@ export interface TraceVocabulary {
     userContent: string;
     tokens: number;
   }
+  /** One accepted assistant response committed as a clean continuation. */
+  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number }
+  /** A clean assistant turn was refused before commit. */
+  'spine:assistantTurnRefused': { reason: string }
   /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
   'spine:closedTurn': {
     cells: number;

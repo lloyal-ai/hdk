@@ -103,6 +103,12 @@ export interface PoolContext {
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
 
   /**
+   * Append one accepted assistant response to the spine as a clean assistant turn, without the prompt or
+   * tool scaffolding that produced it.
+   */
+  appendAssistantTurnToSpine(content: string): Operation<number>;
+
+  /**
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
    * media inputs; keyed entries whose media is already live are skipped and the turn becomes note-only when no
    * fresh entry remains. The pool prices the resolved turn (token vs media), stages only fresh attachments,

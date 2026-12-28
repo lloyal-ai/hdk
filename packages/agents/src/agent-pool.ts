@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildAssistantDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
 import type { AudioLimits } from '@lloyal-labs/sdk';
 import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -351,6 +351,21 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         const tokens = buildTurnDelta(ctx, userContent, assistantContent);
         return yield* action<number>((resolve, reject) => {
           const req = { kind: 'append' as const, rail: 'token' as const, tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, discarded: false };
+          pending.spine.push(req);
+          wake.add();
+          return () => { req.discarded = true; };
+        });
+      },
+
+      *appendAssistantTurnToSpine(content) {
+        if (closed) throw new Error('useAgentPool: the pool has closed');
+        if (!content) return 0;
+        const tokens = buildAssistantDelta(ctx, content);
+        return yield* action<number>((resolve, reject) => {
+          const req: AssistantAppendRequest = {
+            kind: 'assistant', content, tokens, cells: tokens.length,
+            resolve, reject, discarded: false,
+          };
           pending.spine.push(req);
           wake.add();
           return () => { req.discarded = true; };

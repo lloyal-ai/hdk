@@ -401,6 +401,7 @@ export class Executor {
       }
       type TokenBatchItem =
         | { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] }
+        | { kind: 'assistant'; req: Extract<SpineMutation, { kind: 'assistant' }>; tokens: number[] }
         | { kind: 'closedTurn'; req: ClosedTurnRequest; plan: Extract<ClosedTurnPlan, { rail: 'token' }>; tokens: number[] };
       // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
       const batch: TokenBatchItem[] = [];
@@ -408,6 +409,11 @@ export class Executor {
         const next = reqs[i]!;
         if (next.kind === 'append') {
           if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
+          i++;
+          continue;
+        }
+        if (next.kind === 'assistant') {
+          if (!next.discarded) batch.push({ kind: 'assistant', req: next, tokens: next.tokens });
           i++;
           continue;
         }
@@ -435,6 +441,9 @@ export class Executor {
         if (m.kind === 'append') {
           d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
             deltaTokens: m.tokens.length, positionAfter });
+          m.req.resolve(m.tokens.length);
+        } else if (m.kind === 'assistant') {
+          d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter });
           m.req.resolve(m.tokens.length);
         } else {
           d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });

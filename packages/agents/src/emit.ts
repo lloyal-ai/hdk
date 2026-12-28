@@ -97,6 +97,8 @@ export type Transition =
   | { kind: 'toolError'; agent: Agent; tool: string; error: string; parentTraceId?: number }
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
+  | { kind: 'assistantTurn'; content: string; deltaTokens: number; positionAfter: number }
+  | { kind: 'assistantTurnRefused'; reason: string }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
   | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
@@ -295,6 +297,10 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'extended':
       return [{ trace: { type: 'spine:extend', userContent: t.userContent, assistantContent: t.assistantContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
+    case 'assistantTurn':
+      return [{ trace: { type: 'spine:assistantTurn', content: t.content, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
+    case 'assistantTurnRefused':
+      return [{ trace: { type: 'spine:assistantTurnRefused', reason: t.reason } }];
     case 'extensionRefused':
       return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
     case 'closedTurn':
