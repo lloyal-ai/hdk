@@ -93,7 +93,7 @@ describe('liveVisualAttention', () => {
     let refuse = false;
     const pool = {
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]) {
-        if (refuse) throw new ClosedTurnRefused(10);
+        if (refuse) throw new ClosedTurnRefused(10, 'pressure_init');
         requests.push(entries);
         return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []), media: [] };
       },
@@ -113,7 +113,7 @@ describe('liveVisualAttention', () => {
       expect(requests[0]![0]).toEqual({ input: expect.anything(), attachments: [...roots, detail], mediaKey: expect.any(String) });
       refuse = true;
       const refused = yield* visual.admitObservation(observationOf(roots, detail, { id: 'obs-2', sequence: 2, timeMs: 2_000, endMs: 2_100, timesMs: [2_000, 2_100] }), 'a frame');
-      expect(refused).toEqual({ kind: 'refused', reason: 'closedTurn' });
+      expect(refused).toEqual({ kind: 'refused', reason: 'pressure_init' });
       expect(requests).toHaveLength(1);
     });
   });

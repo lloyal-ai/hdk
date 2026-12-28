@@ -7,7 +7,7 @@
 export { useLiveCommands } from './commands';
 export type { LiveCommandsOptions } from './commands';
 export type { Listener } from './listening';
-export type { LiveFact, LiveJoinContext, LiveStream, LiveTriggers } from './stream';
+export type { LiveFact, LiveJoinContext, LiveStream } from './stream';
 export { HotWindow } from './hot-window';
 export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
 export { LivePerception } from './perception';
@@ -16,3 +16,5 @@ export { DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
 export type { ChangeTrigger, ChangeTriggerEvent, ChangeTriggerPolicy, ChangeTriggerRequest, ChangeTriggerSuppressed } from './change-trigger';
 export { prepareObservation, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedObservation, VisualAdmission, VisualAttention } from './visual';
+export { liveVisualCortex } from './visual-cortex';
+export type { VisualCortex, VisualCortexEvent, VisualCortexOptions } from './visual-cortex';

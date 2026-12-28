@@ -29,6 +29,8 @@ export interface LivePerceptionView {
   recentTranscripts(): readonly TranscriptObservation[];
   current(source: string, track?: string): FrameObservation | undefined;
   observedThrough(source: string, track?: string): number;
+  /** Latest observation at or before a cutoff, optionally filtered; newest by window order. */
+  latestThrough(endMs: number, source?: string, track?: string): FrameObservation | undefined;
 }
 
 /** A read-only view over a perception window: mutators stay with the stream. */
@@ -38,6 +40,7 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
     recentTranscripts: () => perception.recentTranscripts(),
     current: (source, track) => perception.current(source, track),
     observedThrough: (source, track) => perception.observedThrough(source, track),
+    latestThrough: (endMs, source, track) => perception.latestThrough(endMs, source, track),
   };
 }
 

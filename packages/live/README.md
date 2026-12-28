@@ -62,7 +62,9 @@ What is heard is transcribed under the harness's own policy, passed beside `wire
 
 ## Live perception and change triggers
 
-`useLiveCommands` can carry a stream's observation window through `perception`. Its `triggerPolicy` decides when gated video observations emit a change trigger, using `source`, `minChangedPixels`, `triggerOnTrackStart`, `debounceMs`, and `cooldownMs` controls (the default session policy uses a 2s cooldown). A join handler reads `context.perception` for recent observations, transcripts, the current frame and the observed-through watermark, and `context.triggers.requests` for latest-per-track change triggers. `liveVisualAttention.admitObservation` admits one observation with its model-facing note to the pool spine, and the harness owns the rolling eviction policy. Trigger events are traced as `perception:trigger` and `perception:triggerSuppressed`.
+`useLiveCommands` can carry a stream's observation window through `perception`. Its `triggerPolicy` decides when gated video observations emit a change trigger, using `source`, `minChangedPixels`, `triggerOnTrackStart`, `debounceMs`, and `cooldownMs` controls (the default session policy uses a 2s cooldown). A join handler reads `context.perception` for recent observations, transcripts, the current frame and the observed-through watermark, and `context.triggers` for latest-per-track change triggers. Trigger events are traced as `perception:trigger` and `perception:triggerSuppressed`.
+
+`liveVisualCortex({ pool, observations, keep, note, onEvent })` owns the rolling visual region over the pool spine and starts under the harness's scope: it consumes `context.observations` (latest unread observation per track, coalesced by the stream), admits each with the harness's model-facing note at a safe point (waiting while a live fork holds the spine), evicts old media, and tracks the admitted watermark for turns and triggers. `perception.latestThrough(...)` is the window query for turns and triggers. `liveVisualAttention.admitObservation` is the lower-level single-observation append.
 
 ## In the view
 

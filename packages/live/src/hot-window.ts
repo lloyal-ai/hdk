@@ -235,4 +235,13 @@ export class HotWindow {
   observedThrough(source: string, track?: string): number {
     return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
+
+  /** Newest observation at or before a cutoff, optionally for one source/track. */
+  latestThrough(endMs: number, source?: string, track?: string): FrameObservation | undefined {
+    const latest = newestFrame(this.observations.filter((observation) =>
+      observation.endMs <= endMs
+      && (source === undefined || observation.source === source)
+      && (track === undefined || observation.track === track)));
+    return latest ? copyObservation(latest) : undefined;
+  }
 }

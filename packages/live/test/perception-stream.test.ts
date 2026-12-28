@@ -101,12 +101,12 @@ describe('stream perception wiring', () => {
       for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
       expect(joined?.triggers).toBeDefined();
       yield* sleep(5);
-      const next = yield* joined!.triggers!.requests.next();
+      const next = yield* joined!.triggers!.next();
       expect(next.done).toBe(false);
       if (!next.done) expect(next.value.trigger).toMatchObject({ track: 'camera', observationId: 'obs-2' });
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
-      expect((yield* joined!.triggers!.requests.next()).done).toBe(true);
+      expect((yield* joined!.triggers!.next()).done).toBe(true);
     });
   });
 
@@ -134,7 +134,7 @@ describe('stream perception wiring', () => {
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });
       yield* s.until(has('"live:closed"'));
       yield* sleep(60);
-      expect((yield* joined!.triggers!.requests.next()).done).toBe(true);
+      expect((yield* joined!.triggers!.next()).done).toBe(true);
     });
   });
 
@@ -163,7 +163,7 @@ describe('stream perception wiring', () => {
       view.say({ type: 'frames', track: 'camera-2', roots: [image], times: [1000], detail });
       for (let i = 0; i < 200 && !joined; i++) yield* sleep(1);
       yield* sleep(5);
-      const next = yield* joined!.triggers!.requests.next();
+      const next = yield* joined!.triggers!.next();
       expect(next.done).toBe(false);
       if (!next.done) expect(next.value.trigger).toMatchObject({ track: 'camera-2' });
       yield* s.group.handlers['live:close']!({ type: 'live:close', stream });

@@ -57,7 +57,7 @@ describe('LivePerception', () => {
       const p = yield* openLivePerception(h.stream, h.facts);
       const view = perceptionView(p);
       expect(Object.keys(view).sort()).toEqual([
-        'current', 'observedThrough', 'recentObservations', 'recentTranscripts',
+        'current', 'latestThrough', 'observedThrough', 'recentObservations', 'recentTranscripts',
       ]);
       h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [0], detail: root('cam-detail') } as LiveFact);
       yield* flush();
@@ -78,6 +78,8 @@ describe('LivePerception', () => {
       yield* flush();
       expect(p.current('camera')?.timeMs).toBe(2_000);
       expect(p.observedThrough('camera', 'camera')).toBe(2_000);
+      expect(perceptionView(p).latestThrough(2_500)?.timeMs).toBe(2_000);
+      expect(perceptionView(p).latestThrough(1_500)?.timeMs).toBe(1_000);
       expect(p.recentTranscripts()).toEqual([{ id: 'heard-1', text: 'hello', startMs: 2_000, endMs: 3_000 }]);
     });
   });
