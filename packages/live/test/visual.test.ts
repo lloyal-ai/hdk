@@ -10,7 +10,8 @@ import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import { liveVisualAttention, prepareSnapshot } from '../src/visual';
 import type { PerceptionSnapshot } from '../src/hot-window';
-import type { VisualEvidence } from '../src/evidence';
+import { VisualEvidence } from '../src/evidence';
+import { HotWindow } from '../src/hot-window';
 
 const folders: string[] = [];
 afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
@@ -86,7 +87,7 @@ describe('prepareSnapshot', () => {
   });
 });
 
-const reportingEvidence = { commit: () => {} } as unknown as VisualEvidence;
+const reportingEvidence = new VisualEvidence(new HotWindow());
 
 describe('liveVisualAttention', () => {
   it('rejects video manifests used as frame or detail roots', async () => {
@@ -158,7 +159,9 @@ describe('liveVisualAttention', () => {
       },
     } as unknown as PoolContext;
     let committed: PerceptionSnapshot | undefined;
-    const evidence = { commit: (snapshot: PerceptionSnapshot) => { committed = snapshot; } } as unknown as VisualEvidence;
+    const evidence = new VisualEvidence(new HotWindow());
+    const commit = evidence.commit.bind(evidence);
+    evidence.commit = (snapshot: PerceptionSnapshot) => { committed = snapshot; commit(snapshot); };
     await run(function* () {
       const visual = yield* liveVisualAttention({ pool, store, evidence });
       const snap = snapshotOf(roots, detail);

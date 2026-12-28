@@ -197,14 +197,14 @@ export class LivePerception extends HotWindow {
   requestUtterance(input: UtteranceAdmissionInput): SnapshotAdmission | undefined {
     const decision = this.admission.requestUtterance({ ...input, ...this.explicitTarget(input.endMs, input) });
     this.emitDecision(decision);
-    return decision.kind === 'request' && decision.request.kind === 'snapshot' ? copyAdmission(decision.request) : undefined;
+    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
 
   /** Explicit named/manual trigger at a caller-supplied causal stream timestamp. */
   requestWatch(input: WatchAdmissionInput): SnapshotAdmission | undefined {
     const decision = this.admission.requestWatch({ ...input, ...this.explicitTarget(input.atMs, input) });
     this.emitDecision(decision);
-    return decision.kind === 'request' && decision.request.kind === 'snapshot' ? copyAdmission(decision.request) : undefined;
+    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
   }
 
   private emitDecision(decision: AdmissionDecision): void {

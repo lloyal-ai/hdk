@@ -2,9 +2,9 @@
  * Turning live visual observations into media inputs and bounded spine attention.
  *
  * `prepareSnapshot` is the pure half: materialize the stored frame roots and build the projector's
- * inputs. `liveVisualAttention` is the pool half: append a closed visual turn to the spine and
- * stage its roots. Refusals are returned as outcomes so a harness does not have to import
- * agents' refusal classes or read the branch ledger.
+ * inputs. `liveVisualAttention` is the pool half: append a closed visual turn to the spine, stage its
+ * roots, and report the committed snapshot to the visual-evidence lifecycle. Refusals are returned as
+ * outcomes so a harness does not have to import agents' refusal classes or read the branch ledger.
  *
  * @category Live
  */

@@ -39,6 +39,7 @@ import { admissionRecord, copyAdmission, copySuppressed } from './admission';
 import { createLatest } from './latest';
 import type { Latest } from './latest';
 import type { DeferredAdmission, PerceptionAdmission, SnapshotAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
+import { evaluationRecord } from './evidence';
 import type { ResolvedEvaluation } from './evidence';
 import type { VisualEvidence } from './evidence';
 import { reason } from './reason';
@@ -599,14 +600,7 @@ export function* serveStream(
         return observeAdmission?.(event);
       },
       onEvaluation: (evaluation: ResolvedEvaluation) => {
-        trace.write({
-          type: 'perception:evaluation',
-          source: evaluation.source,
-          track: evaluation.track,
-          triggers: evaluation.triggers,
-          selection: evaluation.selection,
-          ...(evaluation.through ? { through: evaluation.through } : {}),
-        });
+        trace.write({ type: 'perception:evaluation', ...evaluationRecord(evaluation) });
         return observeEvaluation?.(evaluation);
       },
     });

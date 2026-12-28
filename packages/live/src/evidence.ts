@@ -5,7 +5,7 @@
  *
  * @category Live
  */
-import { compareFrameObservations, newestFrame, snapshotFromObservations, transcriptsIn } from './hot-window';
+import { assertSlots, compareFrameObservations, newestFrame, snapshotFromObservations, transcriptsIn } from './hot-window';
 import type { FrameObservation, HotWindow, PerceptionSnapshot, TranscriptObservation } from './hot-window';
 import type { ChangeTrigger } from './admission';
 
@@ -51,6 +51,25 @@ export interface ResolveChangeOptions {
   readonly slots: number;
 }
 
+/** The trace projection of one resolved change evaluation. */
+export interface EvaluationRecorded {
+  readonly source: string;
+  readonly track: string;
+  readonly triggers: readonly ChangeTrigger[];
+  readonly selection: SelectionProvenance;
+  readonly through?: ObservationCursor;
+}
+
+export function evaluationRecord(evaluation: ResolvedEvaluation): EvaluationRecorded {
+  return {
+    source: evaluation.source,
+    track: evaluation.track,
+    triggers: evaluation.triggers.map((trigger) => ({ ...trigger })),
+    selection: { ...evaluation.selection },
+    ...(evaluation.through ? { through: { ...evaluation.through } } : {}),
+  };
+}
+
 const cursorKey = (source: string, track: string): string => `${source}\u0000${track}`;
 
 /** The cursor of one observation: the evidence-admission position it represents. */
@@ -84,6 +103,7 @@ export class VisualEvidence {
 
   /** Resolve fresh bounded evidence for one change evaluation against the committed cursor. */
   resolveChange(opts: ResolveChangeOptions): ResolvedEvaluation {
+    assertSlots(opts.slots, 'VisualEvidence.resolveChange');
     const { source, track } = opts;
     const triggers = opts.triggers.map((trigger) => ({ ...trigger }));
     const triggerIds = [...new Set(triggers.flatMap((trigger) => trigger.observationId !== undefined ? [trigger.observationId] : []))];
