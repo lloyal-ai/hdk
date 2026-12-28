@@ -19,7 +19,7 @@ import type { JsonSchema } from '../../../src/types';
 import { callsOnce } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { PoolContext } from '../../../src/orchestrators';
-import { SpawnRefused } from '../../../src/spawns';
+import { SpawnRefused } from '../../../src/refusals';
 import { runPool, STOP } from '../harness';
 
 /** A fan-out tool handed the pool it runs in: it asks that pool for one agent and answers once it is seated. */

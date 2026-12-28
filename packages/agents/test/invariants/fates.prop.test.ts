@@ -9,7 +9,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
-import { FastForwardRefused } from '../../src/spawns';
+import { FastForwardRefused } from '../../src/refusals';
 import type { Agent } from '../../src/Agent';
 import { callsOnce } from '../helpers/lifecycle';
 import { runPool, STOP } from './harness';

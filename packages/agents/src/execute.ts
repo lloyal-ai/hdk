@@ -22,7 +22,7 @@ import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
-import { EvictionRefused, FastForwardRefused } from './spawns';
+import { EvictionRefused, FastForwardRefused } from './refusals';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';

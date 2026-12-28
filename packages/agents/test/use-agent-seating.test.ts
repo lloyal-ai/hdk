@@ -20,7 +20,7 @@ import type { ChatFormat, ParseChatOutputOptions, ParseChatOutputResult } from '
 import { MediaTool, PNG_BYTES } from './helpers/media';
 import type { Tool } from '../src/Tool';
 import { useAgent } from '../src/use-agent';
-import { SpawnRefused } from '../src/spawns';
+import { SpawnRefused } from '../src/refusals';
 import { Ctx, Store, Events, Trace, Attachments, Ingress } from '../src/context';
 import { MemoryAttachmentStore } from './helpers/memory-store';
 import { rawIngress } from './helpers/raw-ingress';

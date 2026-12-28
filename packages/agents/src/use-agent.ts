@@ -9,7 +9,7 @@ import { useAgentPool } from './agent-pool';
 import { createToolkit } from './toolkit';
 import { useTraceScope } from './trace-scope';
 import { parallel } from './orchestrators';
-import { SpawnRefused } from './spawns';
+import { SpawnRefused } from './refusals';
 import type { Tool, ToolLifecycleHooks } from './Tool';
 import type { AgentPolicy, Budget, GuardOverrides } from './AgentPolicy';
 import type { JsonSchema, SamplingParams, AgentEvent } from './types';

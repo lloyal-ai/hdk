@@ -4,7 +4,8 @@ import type { AudioLimits, Branch } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
 import type { Agent } from './Agent';
-import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
+import { outcomeOfAgent } from './spawns';
+import { ExtensionRefused, SpawnRefused } from './refusals';
 import type { SpawnOutcome } from './types';
 
 /**

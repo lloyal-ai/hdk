@@ -28,7 +28,7 @@ import type { JsonSchema } from '../../../src/types';
 import { callsOnce, HeldTool } from '../../helpers/lifecycle';
 import type { Agent } from '../../../src/Agent';
 import type { TraceEvent } from '../../../src/trace-types';
-import { FastForwardRefused } from '../../../src/spawns';
+import { FastForwardRefused } from '../../../src/refusals';
 import { runPool, STOP } from '../harness';
 import type { InstrumentedMockSessionContext, PoolRun } from '../harness';
 import {

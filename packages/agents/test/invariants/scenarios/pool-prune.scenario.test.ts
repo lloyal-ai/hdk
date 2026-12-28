@@ -22,7 +22,7 @@ import { sleep, spawn } from 'effection';
 import { callsOnce, HeldTool } from '../../helpers/lifecycle';
 import type { Tool } from '../../../src/Tool';
 import type { Agent } from '../../../src/Agent';
-import { FastForwardRefused } from '../../../src/spawns';
+import { FastForwardRefused } from '../../../src/refusals';
 import { runPool, STOP } from '../harness';
 import type { InstrumentedMockSessionContext } from '../harness';
 import { I1_nativeStoreSingleFiber, I29_recoveryDiagnostic, I42_noLeakedBranches, I47_nothingAfterItsBranchIsPruned, formatResult } from '../predicates';

@@ -16,7 +16,7 @@ import {
   type PrefillOutcome, type Ladder, type DropReason, type SettleFailure,
   alive, classifyRc, isFatalRc, spawnCells, mutationRail, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
 } from './state';
-import { ClosedTurnRefused, EvictionRefused, ExtensionRefused, SpawnRefused } from './spawns';
+import { ClosedTurnRefused, EvictionRefused, ExtensionRefused, SpawnRefused } from './refusals';
 import type { SpawnLedger } from './spawns';
 import type { PressureThresholds } from './types';
 

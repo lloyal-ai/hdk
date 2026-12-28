@@ -31,7 +31,7 @@ import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
 
 export { ContextPressure } from './pressure';
-export { ClosedTurnRefused, EvictionRefused, ExtensionRefused, FastForwardRefused, SpawnRefused } from './spawns';
+export { ClosedTurnRefused, EvictionRefused, ExtensionRefused, FastForwardRefused, SpawnRefused } from './refusals';
 
 /** The grammar that forces a recovery output to be a valid call to the pool's
  *  TERMINAL tool. `toolChoice: 'auto'` — the root rule is the bare call;
