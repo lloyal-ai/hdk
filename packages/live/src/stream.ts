@@ -38,7 +38,7 @@ import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import { admissionRecord, copyAdmission, copySuppressed } from './admission';
 import { createLatest } from './latest';
 import type { Latest } from './latest';
-import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
+import type { AdmissionRequest } from './admission';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -104,15 +104,13 @@ export interface LiveStream {
 
 /** What the join handler also gets: the stream's observation window when the harness requested one. */
 export interface LiveAdmission {
-  /** Automatic perception admissions (currently change triggers). */
-  readonly requests: Subscription<PerceptionAdmission, void>;
-  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined;
-  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined;
+  /** Change triggers from the stream's observation window. */
+  readonly requests: Subscription<AdmissionRequest, void>;
 }
 
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
-  /** Stream admission triggers and automatic admission requests. */
+  /** Stream change triggers. */
   readonly admission?: LiveAdmission;
 }
 
@@ -326,7 +324,7 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
-  let admissionLatest: Latest<PerceptionAdmission> | undefined;
+  let admissionLatest: Latest<AdmissionRequest> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
       perception?.observeFact(fact);
@@ -578,7 +576,7 @@ export function* serveStream(
   };
 
   admissionLatest = perceptionOptions && join
-    ? createLatest<PerceptionAdmission>((request) => request.track)
+    ? createLatest<AdmissionRequest>((request) => request.trigger.track)
     : undefined;
   if (perceptionOptions) {
     const observeAdmission = perceptionOptions.onAdmission;
@@ -587,7 +585,7 @@ export function* serveStream(
       onAdmission: (event) => {
         if (event.type === 'request') {
           trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
-          if (event.automatic) admissionLatest?.add(copyAdmission(event.request));
+          admissionLatest?.add(copyAdmission(event.request));
         } else {
           trace.write({ type: 'perception:admissionSuppressed', decision: copySuppressed(event.decision) });
         }
@@ -603,11 +601,9 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const admission = perception && admissionLatest ? {
-          requests: admissionLatest.requests,
-          requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
-          requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
-        } satisfies LiveAdmission : undefined;
+        const admission = perception && admissionLatest
+          ? { requests: admissionLatest.requests } satisfies LiveAdmission
+          : undefined;
         try {
           yield* scoped(() => join(stream, perception ? {
             perception: perceptionView(perception),
