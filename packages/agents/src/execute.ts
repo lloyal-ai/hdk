@@ -397,20 +397,18 @@ export class Executor {
         i++;
         continue;
       }
-      type TokenBatchItem =
-        | { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] }
-        | { kind: 'closedTurn'; req: ClosedTurnRequest; plan: Extract<ClosedTurnPlan, { rail: 'token' }>; tokens: number[] };
+      if (req.kind === 'closedTurn' && req.plan?.rail === 'token') {
+        yield* this.appendSpineTokenTurn(req);
+        i++;
+        continue;
+      }
+      type TokenBatchItem = { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] };
       // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
       const batch: TokenBatchItem[] = [];
       while (i < reqs.length) {
         const next = reqs[i]!;
         if (next.kind === 'append') {
           if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
-          i++;
-          continue;
-        }
-        if (next.kind === 'closedTurn' && next.plan?.rail === 'token') {
-          if (!next.discarded) batch.push({ kind: 'closedTurn', req: next, plan: next.plan, tokens: next.plan.tokens });
           i++;
           continue;
         }
@@ -430,27 +428,22 @@ export class Executor {
       let positionAfter = before;
       for (const m of batch) {
         positionAfter += m.tokens.length;
-        if (m.kind === 'append') {
-          d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
-            deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve(m.tokens.length);
-        } else {
-          d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve({ moved: m.tokens.length, alreadyLive: m.plan.alreadyLive, admittedKeys: [], media: [] });
-        }
+        d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
+          deltaTokens: m.tokens.length, positionAfter });
+        m.req.resolve(m.tokens.length);
       }
     }
   }
 
-  /** Media append: fork a carrier so a failed multimodal prefill never poisons the spine, prefill it, then
-   *  fast-forward onto the spine; a failed carrier is pruned and reported without touching the spine. */
-  private *appendSpineMedia(req: ClosedTurnRequest): Operation<void> {
+  /** Commit a closed turn through one isolated carrier: fork, prefill, settle cancellation, fast-forward, or report failure. */
+  private *carrierCommit<T>(
+    req: ClosedTurnRequest,
+    spec: {
+      prefill(carrier: Branch): Operation<T>;
+      settle(result: T, moved: number): void;
+    },
+  ): Operation<void> {
     const d = this.d;
-    const plan = req.plan;
-    if (!plan || plan.rail !== 'media') {
-      req.reject(new Error('closedTurn: request was scheduled without a media plan'));
-      return;
-    }
     yield* scoped(function* () {
       let carrier: Branch | null = null;
       try {
@@ -458,19 +451,61 @@ export class Executor {
         yield* ensure(() => {
           if (carrier && !carrier.disposed) carrier.pruneSync();
         });
+        const result = yield* spec.prefill(carrier);
+        if (req.discarded) return;
+        const before = d.spine.position;
+        d.spine.fastForwardSync(carrier);
+        const moved = d.spine.position - before;
+        spec.settle(result, moved);
+      } catch (err) {
+        const e = toError(err);
+        req.reject(e);
+        d.emit.trace({ kind: 'closedTurnFailed', cells: req.plan?.cells ?? 0, reason: e.message });
+      }
+    });
+  }
+
+  /** Note-only closed turn: commit one closed note through the carrier. */
+  private *appendSpineTokenTurn(req: ClosedTurnRequest): Operation<void> {
+    const d = this.d;
+    const plan = req.plan;
+    if (!plan || plan.rail !== 'token') {
+      req.reject(new Error('closedTurn: request was scheduled without a token plan'));
+      return;
+    }
+    yield* this.carrierCommit(req, {
+      prefill: function* (carrier) {
+        yield* prefill(d.store, [[carrier, plan.tokens]]);
+      },
+      settle: (_result, moved) => {
+        d.emit.trace({ kind: 'closedNote', userContent: plan.content, deltaTokens: moved, positionAfter: d.spine.position });
+        req.resolve({ moved, alreadyLive: plan.alreadyLive, admittedKeys: [], media: [] });
+      },
+    });
+  }
+
+  /** Media append: commit one multimodal turn through the carrier; a failed or withdrawn carrier is pruned without touching the spine. */
+  private *appendSpineMedia(req: ClosedTurnRequest): Operation<void> {
+    const d = this.d;
+    const plan = req.plan;
+    if (!plan || plan.rail !== 'media') {
+      req.reject(new Error('closedTurn: request was scheduled without a media plan'));
+      return;
+    }
+    yield* this.carrierCommit(req, {
+      prefill: function* (carrier) {
         const prefillStarted = performance.now();
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
         const prefillMs = performance.now() - prefillStarted;
-        if (req.discarded) return;
         if (result?.error) {
           const err = new Error(result.error);
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });
           throw err;
         }
         const landed = landedMediaSpans(result, plan.delta.bitmaps.length);
-        const before = d.spine.position;
-        d.spine.fastForwardSync(carrier);
-        const moved = d.spine.position - before;
+        return { result, landed, prefillStarted, prefillMs };
+      },
+      settle: ({ result, landed, prefillStarted, prefillMs }, moved) => {
         if (plan.attachments.length > 0) d.available.admit(plan.attachments);
         const byKey = new Map<string, { p0: number; p1: number }[]>();
         for (const span of landed) {
@@ -491,11 +526,7 @@ export class Executor {
           ...(queuedMs !== undefined ? { queuedMs } : {}),
           prefillMs,
         });
-      } catch (err) {
-        const e = toError(err);
-        req.reject(e);
-        d.emit.trace({ kind: 'closedTurnFailed', cells: plan.cells ?? 0, reason: e.message });
-      }
+      },
     });
   }
 

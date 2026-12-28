@@ -222,6 +222,11 @@ export function mutationRail(m: SpineMutation): SpineRail | undefined {
   return m.plan?.rail;
 }
 
+/** Whether a spine mutation commits through an isolated carrier fork, costing one sequence and one topology move. */
+export function mutationCarrier(m: SpineMutation): boolean {
+  return m.kind === 'closedTurn';
+}
+
 /** What admission spends on a spine mutation: an append's cells, or nothing for an eviction. */
 export function mutationCells(m: SpineMutation): number {
   const rail = mutationRail(m);

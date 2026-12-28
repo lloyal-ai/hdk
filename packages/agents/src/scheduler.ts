@@ -10,7 +10,7 @@ import { type ContextPressure } from './pressure';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches, mutationCells, mutationRail, spineHeld,
+  leases, keepsStretches, mutationCarrier, mutationCells, mutationRail, spineHeld,
 } from './state';
 
 /**
@@ -228,15 +228,14 @@ export class DefaultScheduler implements Scheduler {
       if (req.discarded) continue;
       const cost = mutationCells(req);
       const rail = mutationRail(req);
+      const carrier = mutationCarrier(req);
       let admit = true;
       if (rail === 'evict') {
         if (topologyMoved || spineIsHeld) admit = false;
-      } else if (rail === 'token') {
-        // A closed turn's token plan depends on liveness and the spine topology; defer it behind either.
-        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld)) admit = false;
-        if (!Number.isFinite(cost) || cost > headroom) admit = false;
-      } else if (rail === 'media') {
+      } else if (carrier) {
         if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
+      } else if (rail === 'token') {
+        if (!Number.isFinite(cost) || cost > headroom) admit = false;
       } else {
         admit = false;
       }
@@ -247,10 +246,10 @@ export class DefaultScheduler implements Scheduler {
       S.spine.push(req);
       if (rail === 'evict') {
         topologyMoved = true;
-      } else if (rail === 'token') {
-        headroom -= cost; room -= cost; spent += cost;
-      } else {
+      } else if (carrier) {
         headroom -= cost; room -= cost; spent += cost; sequences -= 1; topologyMoved = true;
+      } else {
+        headroom -= cost; room -= cost; spent += cost;
       }
     }
     // The post-admission value every produce-phase decision reads.
