@@ -578,7 +578,6 @@ export function* serveStream(
       observations: (observation) => observation.track,
     });
   }
-  const closeJoinChannels = (): void => joinChannels?.close();
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;
     const observeObservation = perceptionOptions.onObservation;
@@ -620,12 +619,12 @@ export function* serveStream(
             ...(observations ? { observations } : {}),
           } : {}));
         } finally {
-          closeJoinChannels();
+          joinChannels?.close();
         }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    closeJoinChannels();
+    joinChannels?.close();
   }
 }

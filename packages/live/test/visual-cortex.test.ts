@@ -111,7 +111,7 @@ describe('liveVisualCortex', () => {
     expect(events[0]).toMatchObject({ admission: { kind: 'admitted', alreadyLive: true, moved: 0 } });
   });
 
-  it('validates keep, reports a refused observation, and admits the next one', async () => {
+  it('reports a refused observation and admits the next one', async () => {
     const { store, observation } = storeAndObservation();
     let attempts = 0;
     const events: VisualCortexEvent[] = [];
@@ -123,15 +123,6 @@ describe('liveVisualCortex', () => {
       },
       *evictOldMedia() { return { evicted: [], refused: [] }; },
     } as unknown as PoolContext;
-    await expect(run(function* () {
-      yield* liveVisualCortex({
-        pool,
-        store,
-        keep: -1,
-        observations: observationStream().observations,
-        note: function* () { return 'note'; },
-      });
-    })).rejects.toThrow(RangeError);
     const newerObservation = { ...observation, id: 'obs-2', sequence: 2, timeMs: 2_000, endMs: 2_100, timesMs: [2_000, 2_100] };
     const stream = observationStream();
     await run(function* () {

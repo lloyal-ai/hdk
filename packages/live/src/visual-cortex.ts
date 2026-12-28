@@ -46,9 +46,6 @@ export interface VisualCortex {
 export function liveVisualCortex(options: VisualCortexOptions): Operation<VisualCortex> {
   return (function* () {
     const keep = options.keep ?? 6;
-    if (!Number.isSafeInteger(keep) || keep < 0) {
-      throw new RangeError('liveVisualCortex: keep must be a nonnegative safe integer');
-    }
     const attention = yield* liveVisualAttention({
       pool: options.pool,
       ...(options.store ? { store: options.store } : {}),
