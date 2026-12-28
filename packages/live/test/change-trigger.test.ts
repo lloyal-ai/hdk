@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Attachment } from '@lloyal-labs/media';
-import { admissionRecord, copyAdmission, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from '../src/admission';
-import type { AdmissionEvent, AdmissionPolicy } from '../src/admission';
+import { copyTriggerRequest, createChangeTriggerPolicy, DEFAULT_CHANGE_TRIGGER_POLICY } from '../src/change-trigger';
+import type { ChangeTriggerEvent, ChangeTriggerPolicy } from '../src/change-trigger';
 import type { FrameObservation } from '../src/hot-window';
 
 const root = (name: string): Attachment => ({
@@ -24,9 +24,9 @@ const observation = (over: Partial<FrameObservation> = {}): FrameObservation => 
   ...over,
 });
 
-function harness(policy: AdmissionPolicy = { cooldownMs: 0 }) {
-  const policyState = createAdmissionPolicy(policy);
-  const events: AdmissionEvent[] = [];
+function harness(policy: ChangeTriggerPolicy = { cooldownMs: 0 }) {
+  const policyState = createChangeTriggerPolicy(policy);
+  const events: ChangeTriggerEvent[] = [];
   const emit = (decision: ReturnType<typeof policyState.observeObservation>) => {
     if (decision.kind === 'request') events.push({ type: 'request', request: decision.request });
     else if (decision.kind === 'suppressed') events.push({ type: 'suppressed', decision: decision.decision });
@@ -44,7 +44,7 @@ describe('change trigger admission policy', () => {
     expect(decision.kind).toBe('request');
     expect(h.requests()).toHaveLength(1);
     expect(h.requests()[0]?.trigger).toMatchObject({
-      kind: 'change', atMs: 1_000, source: 'camera', track: 'camera', changedPixels: 100, reason: 'trackStart',
+      atMs: 1_000, source: 'camera', track: 'camera', changedPixels: 100, reason: 'trackStart',
     });
     expect(h.requests()[0]?.trigger.observationId).toMatch(/^obs-/);
   });
@@ -109,20 +109,19 @@ describe('change trigger admission policy', () => {
     expect(h.requests()[1]?.trigger).toMatchObject({ reason: 'trackStart' });
   });
 
-  it('copies triggers and admission records at boundaries', () => {
+  it('copies trigger requests at boundaries', () => {
     const h = harness();
     h.observe(observation({ endMs: 1_000 }));
     const request = h.requests()[0]!;
-    const copy = copyAdmission(request);
+    const copy = copyTriggerRequest(request);
     expect(copy).toEqual(request);
     expect(copy.trigger).not.toBe(request.trigger);
-    expect(admissionRecord(request)).toEqual({ requestId: request.id, trigger: request.trigger });
   });
 
   it('validates policy numbers and exposes the default cooldown policy', () => {
-    expect(DEFAULT_ADMISSION_POLICY).toEqual({ cooldownMs: 2_000 });
-    expect(() => createAdmissionPolicy({ cooldownMs: -1 })).toThrow(RangeError);
-    expect(() => createAdmissionPolicy({ debounceMs: Number.NaN })).toThrow(RangeError);
-    expect(() => createAdmissionPolicy({ minChangedPixels: -1 })).toThrow(RangeError);
+    expect(DEFAULT_CHANGE_TRIGGER_POLICY).toEqual({ cooldownMs: 2_000 });
+    expect(() => createChangeTriggerPolicy({ cooldownMs: -1 })).toThrow(RangeError);
+    expect(() => createChangeTriggerPolicy({ debounceMs: Number.NaN })).toThrow(RangeError);
+    expect(() => createChangeTriggerPolicy({ minChangedPixels: -1 })).toThrow(RangeError);
   });
 });

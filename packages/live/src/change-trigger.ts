@@ -1,20 +1,20 @@
 /**
- * Admission policy: when a gated video observation becomes a change trigger for the harness.
+ * Change-trigger policy: when a gated video observation becomes a trigger for the harness.
  *
  * This is the pure trigger state machine. LivePerception owns the stream facts, track lifecycle, and timer scope;
- * the harness owns what to say and do with a trigger, and the cortex owns visual admission to the spine.
+ * the harness owns what to say and do with a trigger, and the visual admission layer owns the spine append.
  *
  * @category Live
  */
 import { assertNonNegative } from './hot-window';
 import type { FrameObservation } from './hot-window';
 
-export interface AdmissionPolicy {
+export interface ChangeTriggerPolicy {
   /** Video source to watch; omitted watches every source. */
   readonly source?: string;
-  /** Minimum changed pixels for a change trigger after a track's first observation. */
+  /** Minimum changed pixels for a trigger after a track's first observation. */
   readonly minChangedPixels?: number;
-  /** A track's first observation is a change even when the gate reports no changed pixels. Default true. */
+  /** A track's first observation is a trigger even when the gate reports no changed pixels. Default true. */
   readonly triggerOnTrackStart?: boolean;
   /** Quiet period in arrival (wall-clock) milliseconds after the latest qualifying observation. */
   readonly debounceMs?: number;
@@ -22,11 +22,10 @@ export interface AdmissionPolicy {
   readonly cooldownMs?: number;
 }
 
-/** The session default: change-triggered admission with a 2s cooldown. */
-export const DEFAULT_ADMISSION_POLICY: AdmissionPolicy = { cooldownMs: 2_000 };
+/** The session default: change-triggered speculation with a 2s cooldown. */
+export const DEFAULT_CHANGE_TRIGGER_POLICY: ChangeTriggerPolicy = { cooldownMs: 2_000 };
 
-export interface AdmissionTrigger {
-  readonly kind: 'change';
+export interface ChangeTrigger {
   /** Triggering observation end on the stream clock, the causal cutoff. */
   readonly atMs: number;
   readonly observationId?: string;
@@ -38,23 +37,22 @@ export interface AdmissionTrigger {
   readonly reason: 'changed' | 'trackStart' | 'sourceSwitch';
 }
 
-export interface AdmissionRequest {
+export interface ChangeTriggerRequest {
   readonly id: string;
-  readonly trigger: AdmissionTrigger;
+  readonly trigger: ChangeTrigger;
 }
 
-/** Copy an admission trigger at an exposure boundary. */
-export function copyAdmissionTrigger(trigger: AdmissionTrigger): AdmissionTrigger {
+/** Copy a change trigger at an exposure boundary. */
+export function copyChangeTrigger(trigger: ChangeTrigger): ChangeTrigger {
   return { ...trigger };
 }
 
-/** Copy an admission at an exposure boundary (observer, return, or handoff). */
-export function copyAdmission(request: AdmissionRequest): AdmissionRequest {
-  return { id: request.id, trigger: copyAdmissionTrigger(request.trigger) };
+/** Copy a change trigger request at an exposure boundary (observer, return, or handoff). */
+export function copyTriggerRequest(request: ChangeTriggerRequest): ChangeTriggerRequest {
+  return { id: request.id, trigger: copyChangeTrigger(request.trigger) };
 }
 
-export interface AdmissionSuppressed {
-  readonly kind: 'change';
+export interface ChangeTriggerSuppressed {
   readonly atMs: number;
   readonly source: string;
   readonly track: string;
@@ -62,48 +60,35 @@ export interface AdmissionSuppressed {
 }
 
 /** Copy a suppression decision at an exposure boundary. */
-export function copySuppressed(decision: AdmissionSuppressed): AdmissionSuppressed {
+export function copyTriggerSuppressed(decision: ChangeTriggerSuppressed): ChangeTriggerSuppressed {
   return { ...decision };
 }
 
-/** What a stream's trace carries for an emitted trigger. */
-export interface AdmissionRecorded {
-  readonly requestId: string;
-  readonly trigger: AdmissionTrigger;
-}
+export type ChangeTriggerEvent =
+  | { readonly type: 'request'; readonly request: ChangeTriggerRequest }
+  | { readonly type: 'suppressed'; readonly decision: ChangeTriggerSuppressed };
 
-export type AdmissionEvent =
-  | { readonly type: 'request'; readonly request: AdmissionRequest }
-  | { readonly type: 'suppressed'; readonly decision: AdmissionSuppressed };
-
-export type AdmissionDecision =
-  | { readonly kind: 'request'; readonly request: AdmissionRequest }
+export type ChangeTriggerDecision =
+  | { readonly kind: 'request'; readonly request: ChangeTriggerRequest }
   | { readonly kind: 'deferred'; readonly track: string; readonly token: number; readonly delayMs: number }
-  | { readonly kind: 'suppressed'; readonly decision: AdmissionSuppressed }
+  | { readonly kind: 'suppressed'; readonly decision: ChangeTriggerSuppressed }
   | { readonly kind: 'none' };
 
-export interface AdmissionPolicyState {
-  observeObservation(observation: FrameObservation): AdmissionDecision;
-  flushDeferred(track: string, token: number): AdmissionDecision;
+export interface ChangeTriggerState {
+  observeObservation(observation: FrameObservation): ChangeTriggerDecision;
+  flushDeferred(track: string, token: number): ChangeTriggerDecision;
   onTrackEnd(track: string): void;
 }
 
-function validatePolicy(policy: AdmissionPolicy): void {
-  const label = 'AdmissionPolicy';
+function validatePolicy(policy: ChangeTriggerPolicy): void {
+  const label = 'ChangeTriggerPolicy';
   if (policy.minChangedPixels !== undefined) assertNonNegative(policy.minChangedPixels, label, 'minChangedPixels');
   if (policy.debounceMs !== undefined) assertNonNegative(policy.debounceMs, label, 'debounceMs');
   if (policy.cooldownMs !== undefined) assertNonNegative(policy.cooldownMs, label, 'cooldownMs');
 }
 
-export function admissionRecord(request: AdmissionRequest): AdmissionRecorded {
-  return {
-    requestId: request.id,
-    trigger: copyAdmissionTrigger(request.trigger),
-  };
-}
-
 /** Build the pure change-trigger policy state. */
-export function createAdmissionPolicy(policy: AdmissionPolicy): AdmissionPolicyState {
+export function createChangeTriggerPolicy(policy: ChangeTriggerPolicy): ChangeTriggerState {
   validatePolicy(policy);
   const options = {
     minChangedPixels: policy.minChangedPixels ?? 0,
@@ -117,15 +102,15 @@ export function createAdmissionPolicy(policy: AdmissionPolicy): AdmissionPolicyS
   const seenTracks = new Set<string>();
   const lastTrackBySource = new Map<string, string>();
   const lastTriggerAt = new Map<string, number>();
-  const pending = new Map<string, { readonly request: AdmissionRequest; readonly token: number; readonly source: string; readonly track: string; readonly atMs: number }>();
+  const pending = new Map<string, { readonly request: ChangeTriggerRequest; readonly token: number; readonly source: string; readonly track: string; readonly atMs: number }>();
 
-  const suppressed = (decision: AdmissionSuppressed): AdmissionDecision => ({ kind: 'suppressed', decision });
+  const suppressed = (decision: ChangeTriggerSuppressed): ChangeTriggerDecision => ({ kind: 'suppressed', decision });
 
-  const cooldown = (track: string, atMs: number, source: string): AdmissionDecision | undefined => {
+  const cooldown = (track: string, atMs: number, source: string): ChangeTriggerDecision | undefined => {
     const last = lastTriggerAt.get(track);
     if (last === undefined) return undefined;
-    if (atMs < last) return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
-    if (atMs - last < options.cooldownMs) return suppressed({ kind: 'change', atMs, source, track, reason: 'cooldown' });
+    if (atMs < last) return suppressed({ atMs, source, track, reason: 'stale' });
+    if (atMs - last < options.cooldownMs) return suppressed({ atMs, source, track, reason: 'cooldown' });
     return undefined;
   };
 
@@ -148,16 +133,15 @@ export function createAdmissionPolicy(policy: AdmissionPolicy): AdmissionPolicyS
         ? options.triggerOnTrackStart
         : observation.changedPixels === undefined;
       if (!freshBaseline && changedPixels < options.minChangedPixels) {
-        return suppressed({ kind: 'change', atMs, source, track, reason: 'threshold' });
+        return suppressed({ atMs, source, track, reason: 'threshold' });
       }
       const denied = cooldown(track, atMs, source);
       if (denied) return denied;
       const pendingForTrack = pending.get(track);
       if (pendingForTrack && atMs < pendingForTrack.atMs) {
-        return suppressed({ kind: 'change', atMs, source, track, reason: 'stale' });
+        return suppressed({ atMs, source, track, reason: 'stale' });
       }
-      const trigger: AdmissionTrigger = {
-        kind: 'change',
+      const trigger: ChangeTrigger = {
         atMs,
         observationId: observation.id,
         source,
@@ -166,7 +150,7 @@ export function createAdmissionPolicy(policy: AdmissionPolicy): AdmissionPolicyS
         ...(observation.changedAtMs !== undefined ? { changedAtMs: observation.changedAtMs } : {}),
         reason,
       };
-      const request: AdmissionRequest = { id: `adm-${nextRequest++}`, trigger };
+      const request: ChangeTriggerRequest = { id: `adm-${nextRequest++}`, trigger };
       if (options.debounceMs > 0) {
         const token = nextPendingToken++;
         pending.set(track, { request, token, source, track, atMs });

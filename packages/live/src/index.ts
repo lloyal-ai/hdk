@@ -7,12 +7,12 @@
 export { useLiveCommands } from './commands';
 export type { LiveCommandsOptions } from './commands';
 export type { Listener } from './listening';
-export type { LiveAdmission, LiveFact, LiveJoinContext, LiveStream } from './stream';
+export type { LiveFact, LiveJoinContext, LiveStream, LiveTriggers } from './stream';
 export { HotWindow } from './hot-window';
 export type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
 export { LivePerception } from './perception';
 export type { LivePerceptionOptions, LivePerceptionView } from './perception';
-export { DEFAULT_ADMISSION_POLICY } from './admission';
-export type { AdmissionEvent, AdmissionPolicy, AdmissionRecorded, AdmissionRequest, AdmissionSuppressed, AdmissionTrigger } from './admission';
+export { DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
+export type { ChangeTrigger, ChangeTriggerEvent, ChangeTriggerPolicy, ChangeTriggerRequest, ChangeTriggerSuppressed } from './change-trigger';
 export { prepareObservation, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedObservation, VisualAdmission, VisualAttention } from './visual';
