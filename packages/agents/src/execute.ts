@@ -461,6 +461,7 @@ export class Executor {
         const prefillStarted = performance.now();
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
         const prefillMs = performance.now() - prefillStarted;
+        if (req.discarded) return;
         if (result?.error) {
           const err = new Error(result.error);
           if (result.rc !== undefined) Object.assign(err, { rc: result.rc, partial: result.partial === true });

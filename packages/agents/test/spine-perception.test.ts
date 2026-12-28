@@ -375,7 +375,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
-  it('stages the original attachments when a canceled caller was waiting on carrier prefill', async () => {
+  it('does not stage attachments or commit media when a canceled caller was waiting on carrier prefill', async () => {
     const root = asAttachment({ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: `sha256:${'b'.repeat(64)}`, size: 1 })!;
     const attachments = [root];
     let seen: readonly Attachment[] = [];
@@ -418,7 +418,8 @@ describe('spine closed multimodal intake and media eviction', () => {
       },
     });
     expect(run.error).toBeUndefined();
-    expect(seen.map((a) => a.digest)).toEqual([root.digest]);
+    expect(seen).toEqual([]);
+    expect(run.ctx._branchLedger(run.rootHandle).some((r) => r.kind === 'media')).toBe(false);
   });
 
   it('copies attachment descriptors at enqueue so later mutations cannot change staged metadata', async () => {
