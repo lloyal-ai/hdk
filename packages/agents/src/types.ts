@@ -1,6 +1,6 @@
 import type { Operation } from 'effection';
 import type { Branch } from '@lloyal-labs/sdk';
-import type { SessionContext } from '@lloyal-labs/sdk';
+import type { SessionContext, GrammarOrder } from '@lloyal-labs/sdk';
 import type { AgentPolicy, Budget, GuardOverrides } from './AgentPolicy';
 import type { EntailmentScorer } from './scorer';
 import type { TraceEvent } from './trace-types';
@@ -157,6 +157,10 @@ export interface AgentTaskSpec {
   ending?: string;
   /** Whether it reasons before it answers, unset for the pool's setting: see {@link SpawnSpec.enableThinking}. */
   enableThinking?: boolean;
+  /** Eager GBNF grammar for this spawn alone; beats the pool's eager grammar and the lazy tool grammar. */
+  eagerGrammar?: string;
+  /** Grammar consultation order for this spawn's eager grammar. Defaults to mask-first. */
+  eagerGrammarOrder?: GrammarOrder;
 }
 
 /**

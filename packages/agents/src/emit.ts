@@ -18,7 +18,7 @@ export type SettleBatch = Extract<TraceEvent, { type: 'tool:settle_order' }>['ba
 export type SampledToken = Pick<Extract<TraceEvent, { type: 'agent:token' }>, 'token' | 'text' | 'stop' | 'written' | 'position'>;
 
 /** A grammar binding's fields, as `agent:grammar` declares them. */
-export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers'>;
+export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers' | 'order'>;
 
 /**
  * The projection from what the pool DID to what the wire says.

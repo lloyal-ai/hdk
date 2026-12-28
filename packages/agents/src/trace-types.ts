@@ -358,7 +358,7 @@ export interface TraceVocabulary {
   /** The grammar an agent samples under, each time it is seated or set going again: the template's tool-call grammar,
    *  lazy until one of its `triggers` (how many) appears; an eager one, a schema's or the terminal tool's alone; or
    *  none set, so the branch samples under whatever it was forked with. */
-  'agent:grammar': { agentId: number; bound: 'lazy' | 'eager' | 'inherited'; triggers?: number }
+  'agent:grammar': { agentId: number; bound: 'lazy' | 'eager' | 'inherited'; triggers?: number; order?: 'maskFirst' | 'sampleFirst' }
 
   // ── Spine extension ──────────────────────────
   // Emitted by PoolContext.extendSpine whenever an orchestrator prefills
