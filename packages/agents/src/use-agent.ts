@@ -11,6 +11,7 @@ import { useTraceScope } from './trace-scope';
 import { parallel } from './orchestrators';
 import { SpawnRefused } from './refusals';
 import type { Tool, ToolLifecycleHooks } from './Tool';
+import type { EagerGrammarBinding } from './types';
 import type { AgentPolicy, Budget, GuardOverrides } from './AgentPolicy';
 import type { JsonSchema, SamplingParams, AgentEvent } from './types';
 
@@ -140,9 +141,9 @@ export function useAgent(opts: UseAgentOpts): Operation<Agent> {
     // decodes, so the agent free-ran (e.g. the planner emitting ```json fences
     // / dropping required fields). The pool sets it in applyLazyGrammar, after
     // the suffix prefill, the same seam tool grammar uses.
-    let eagerGrammar: string | undefined;
+    let eagerGrammar: EagerGrammarBinding | undefined;
     if (opts.schema) {
-      eagerGrammar = yield* call(() => ctx.jsonSchemaToGrammar(JSON.stringify(opts.schema)));
+      eagerGrammar = { grammar: yield* call(() => ctx.jsonSchemaToGrammar(JSON.stringify(opts.schema))) };
     }
 
     // Delegate to useAgentPool N=1 via a trivial parallel orchestrator

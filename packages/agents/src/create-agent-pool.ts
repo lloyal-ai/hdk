@@ -156,7 +156,7 @@ export function* agentPool(opts: CreateAgentPoolOpts): Operation<AgentPoolResult
   // Compiled once here; the pool installs it on each agent's branch as the agent activates.
   const ctx = yield* Ctx.expect();
   const eagerGrammar = opts.schema
-    ? yield* call(() => ctx.jsonSchemaToGrammar(JSON.stringify(opts.schema)))
+    ? { grammar: yield* call(() => ctx.jsonSchemaToGrammar(JSON.stringify(opts.schema))) }
     : undefined;
 
   // Warm path priority: explicit parent > session trunk > cold

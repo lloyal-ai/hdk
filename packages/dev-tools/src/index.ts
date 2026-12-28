@@ -751,7 +751,8 @@ export function foldEvent(
         }
 
         case 'spine:extend':
-        case 'spine:closedNote': {
+        case 'spine:closedNote':
+        case 'spine:assistantTurn': {
           // A settled contribution committed onto the spine mid-run (chain
           // steps or a note-only closed turn). Later forks inherit it — the
           // growth entry is what makes their inherited-at-fork snapshot and

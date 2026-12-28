@@ -92,7 +92,7 @@ describe('a chain whose stages recover their findings', () => {
   // 6,000 cells, a soft line at 3,000: a ~3,000-token report has no room on the spine once the stage before it landed.
   const tooBig = 'findings' + ' word'.repeat(2400);
   const spineFull = (stage: number) => runChain(3, { nCtx: 6000, softLimit: 3000, big: { stage, report: tooBig } });
-  const refusals = (trace: CapturingTraceWriter) => trace.ofType('spine:refused' as never) as unknown as { tokens: number }[];
+  const refusals = (trace: CapturingTraceWriter) => trace.ofType('spine:commitRefused').filter((e) => (e as { mutation?: string }).mutation === 'append') as unknown as { cells: number }[];
 
   it('keeps a report the spine has no room for off it, and goes on: the next stage runs and is written', async () => {
     const { result, trace } = await spineFull(2);
@@ -101,7 +101,7 @@ describe('a chain whose stages recover their findings', () => {
     const extended = trace.ofType('spine:extend').map((e) => (e as { assistantContent: string }).assistantContent);
     expect(extended).toEqual(['findings 1', 'findings 3']);
     expect(refusals(trace)).toHaveLength(1);
-    expect(refusals(trace)[0].tokens).toBeGreaterThan(2000);
+    expect(refusals(trace)[0].cells).toBeGreaterThan(2000);
   });
 
   it('a last report the spine has no room for is kept off it, and the pool closes whole, not partial', async () => {

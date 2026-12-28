@@ -1,7 +1,7 @@
 import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
-import { buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
+import { buildTurnDelta, buildAssistantDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
 import type { AudioLimits } from '@lloyal-labs/sdk';
 import { MediaPlacements } from './placements';
 import { Ctx, Store, Trace, TraceParent, CallingAgent, GrantStoreCtx, WindDown, CancelAgent, Pause, Attachments, Ingress, PoolDefaults } from './context';
@@ -25,13 +25,14 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type SpineMutation, type SpineCommitPrecondition, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
 
 export { ContextPressure } from './pressure';
-export { ClosedTurnRefused, EvictionRefused, ExtensionRefused, FastForwardRefused, SpawnRefused } from './refusals';
+export { FastForwardRefused, SpawnRefused, SpineCommitRefused } from './refusals';
+export type { SpineCommitRefusal } from './state';
 
 /** The grammar that forces a recovery output to be a valid call to the pool's
  *  TERMINAL tool. `toolChoice: 'auto'` — the root rule is the bare call;
@@ -285,14 +286,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const fastForward = (agent: Agent, into: FastForwardRequest['into']): Operation<number> =>
       decide<number>(agent, (resolve, reject) => ({ fate: 'keep', agent, into, resolve, reject, discarded: false }));
 
-    function* evictMedia(p0: number, p1: number): Operation<number> {
+    function* enqueueSpine<T>(make: (resolve: (value: T) => void, reject: (err: Error) => void) => SpineMutation): Operation<T> {
       if (closed) throw new Error('useAgentPool: the pool has closed');
-      return yield* action<number>((resolve, reject) => {
-        const req = { kind: 'evict' as const, p0, p1, resolve, reject, discarded: false };
+      return yield* action<T>((resolve, reject) => {
+        const req = make(resolve, reject);
         pending.spine.push(req);
         wake.add();
         return () => { req.discarded = true; };
       });
+    }
+
+    function* evictMedia(p0: number, p1: number): Operation<number> {
+      return yield* enqueueSpine<number>((resolve, reject) => ({ kind: 'evict', p0, p1, resolve, reject, discarded: false }));
     }
 
     // ── PoolContext — the orchestrator's API ─────────────────────
@@ -309,6 +314,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           ...(spec.speculative ? { speculative: true } : {}),
           ...(spec.ending ? { ending: spec.ending } : {}),
           ...(spec.enableThinking !== undefined ? { enableThinking: spec.enableThinking } : {}),
+          ...(spec.eagerGrammar !== undefined ? { eagerGrammar: spec.eagerGrammar } : {}),
         };
         // The entry first: a repeated key is refused before anything is priced.
         const entry = spawns.open(spec.key);
@@ -347,34 +353,35 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         if (closed) throw new Error('useAgentPool: the pool has closed');
         if (!assistantContent) return 0;
         const tokens = buildTurnDelta(ctx, userContent, assistantContent);
-        return yield* action<number>((resolve, reject) => {
-          const req = { kind: 'append' as const, rail: 'token' as const, tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, discarded: false };
-          pending.spine.push(req);
-          wake.add();
-          return () => { req.discarded = true; };
-        });
+        return yield* enqueueSpine<number>((resolve, reject) => ({ kind: 'append', rail: 'token', tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, discarded: false }));
       },
 
-      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string }) {
+      *appendAssistantTurnToSpine(content, opts) {
+        if (!content) return 0;
+        const tokens = buildAssistantDelta(ctx, content);
+        return yield* enqueueSpine<number>((resolve, reject) => ({
+          kind: 'assistant', content, tokens, cells: tokens.length,
+          ...(opts?.expected !== undefined ? { expected: opts.expected } : {}),
+          resolve, reject, discarded: false,
+        }));
+      },
+
+      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string; expected?: SpineCommitPrecondition }) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         assertAudioAdmission(entries.map((entry) => entry.input), opts?.audioLimits);
-        return yield* action<ClosedTurnOutcome>((resolve, reject) => {
-          const req: ClosedTurnRequest = {
-            kind: 'closedTurn', content,
-            ...(opts?.alreadyLiveContent !== undefined ? { alreadyLiveContent: opts.alreadyLiveContent } : {}),
-            entries: entries.map((entry) => ({
-              ...entry,
-              input: snapshotMultimodalInput(entry.input),
-              ...(entry.attachments ? { attachments: entry.attachments.map(copyDescriptor) } : {}),
-            })),
-            resolve, reject, discarded: false,
-            requestedAt: performance.now(),
-            ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
-          };
-          pending.spine.push(req);
-          wake.add();
-          return () => { req.discarded = true; };
-        });
+        return yield* enqueueSpine<ClosedTurnOutcome>((resolve, reject) => ({
+          kind: 'closedTurn', content,
+          ...(opts?.alreadyLiveContent !== undefined ? { alreadyLiveContent: opts.alreadyLiveContent } : {}),
+          entries: entries.map((entry) => ({
+            ...entry,
+            input: snapshotMultimodalInput(entry.input),
+            ...(entry.attachments ? { attachments: entry.attachments.map(copyDescriptor) } : {}),
+          })),
+          resolve, reject, discarded: false,
+          requestedAt: performance.now(),
+          ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
+          ...(opts?.expected !== undefined ? { expected: opts.expected } : {}),
+        }));
       },
 
       *evictMedia(p0, p1) {
@@ -382,14 +389,8 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       },
 
       *evictOldMedia(keep) {
-        if (closed) throw new Error('useAgentPool: the pool has closed');
         assertEvictionKeep(keep);
-        return yield* action<MediaEvictionOutcome>((resolve, reject) => {
-          const req = { kind: 'evictOld' as const, keep, resolve, reject, discarded: false };
-          pending.spine.push(req);
-          wake.add();
-          return () => { req.discarded = true; };
-        });
+        return yield* enqueueSpine<MediaEvictionOutcome>((resolve, reject) => ({ kind: 'evictOld', keep, resolve, reject, discarded: false }));
       },
 
       *fastForwardSpine(agent) {

@@ -2,7 +2,7 @@ import { ensure } from 'effection';
 import type { Operation } from 'effection';
 import { prefill, prefillBranch, prefillBranchMultimodal, measureCells, spawnSuffix } from './execute';
 import {
-  Branch, buildToolResultDelta,
+  Branch, buildAssistantDelta, buildToolResultDelta,
   buildToolResultDeltaMultimodal, buildTurnDelta, buildUserDelta, MEDIA_MARKER,
 } from '@lloyal-labs/sdk';
 import type { MultimodalDelta, MultimodalInput } from '@lloyal-labs/sdk';
@@ -22,6 +22,7 @@ import { materialize, ContentLost } from '@lloyal-labs/media';
 export type SpineTurn =
   | { kind: 'extend'; userContent: string; assistantContent: string }
   | { kind: 'closedNote'; userContent: string }
+  | { kind: 'assistant'; content: string }
   | { kind: 'fastForward'; prompt: string; records: readonly AgentTurnRecord[]; enableThinking: boolean; ending?: string };
 
 /**
@@ -122,13 +123,13 @@ export function extractSpineCheckpoint(
   }
   const turns: BranchCheckpoint['turns'] = [];
   for (const e of events) {
-    if (e.type !== 'spine:extend' && e.type !== 'spine:closedNote' && e.type !== 'spine:fastForward') continue;
     if (!inPool(e)) continue;
-    turns.push(e.type === 'spine:extend'
-      ? { kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }
-      : e.type === 'spine:closedNote'
-        ? { kind: 'closedNote', userContent: e.userContent }
-        : { kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) });
+    switch (e.type) {
+      case 'spine:extend': turns.push({ kind: 'extend', userContent: e.userContent, assistantContent: e.assistantContent }); break;
+      case 'spine:closedNote': turns.push({ kind: 'closedNote', userContent: e.userContent }); break;
+      case 'spine:assistantTurn': turns.push({ kind: 'assistant', content: e.content }); break;
+      case 'spine:fastForward': turns.push({ kind: 'fastForward', prompt: e.prompt, records: e.records, enableThinking: e.enableThinking, ...(e.ending ? { ending: e.ending } : {}) }); break;
+    }
   }
   return {
     seedPrompt: seed.seedPrompt,
@@ -275,6 +276,19 @@ export function* reconstructBranch(checkpoint: BranchCheckpoint): Operation<Bran
  *
  * @category Agents
  */
+type TextSpineTurn = Extract<SpineTurn, { kind: 'extend' | 'closedNote' | 'assistant' }>;
+type TextTurnDelta = { [K in TextSpineTurn['kind']]: (ctx: Parameters<typeof buildTurnDelta>[0], turn: Extract<TextSpineTurn, { kind: K }>) => number[] };
+
+const textTurnDelta: TextTurnDelta = {
+  extend: (ctx, turn) => buildTurnDelta(ctx, turn.userContent, turn.assistantContent),
+  closedNote: (ctx, turn) => buildUserDelta(ctx, turn.userContent, { closed: true }).tokens,
+  assistant: (ctx, turn) => buildAssistantDelta(ctx, turn.content),
+};
+
+function replayTurnDelta(ctx: Parameters<typeof buildTurnDelta>[0], turn: TextSpineTurn): number[] {
+  return (textTurnDelta[turn.kind] as (ctx: Parameters<typeof buildTurnDelta>[0], turn: TextSpineTurn) => number[])(ctx, turn);
+}
+
 export function* replayTurns(
   branch: Branch,
   turns: BranchCheckpoint['turns'],
@@ -290,9 +304,7 @@ export function* replayTurns(
       yield* runReplay(branch, [{ kind: 'tokens', tokens: suffix }, ...steps]);
       continue;
     }
-    const tokens = turn.kind === 'closedNote'
-      ? buildUserDelta(ctx, turn.userContent, { closed: true }).tokens
-      : buildTurnDelta(ctx, turn.userContent, turn.assistantContent);
+    const tokens = replayTurnDelta(ctx, turn);
     yield* prefill(store, [[branch, tokens]]);
   }
 }

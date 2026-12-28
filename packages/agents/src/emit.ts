@@ -18,7 +18,7 @@ export type SettleBatch = Extract<TraceEvent, { type: 'tool:settle_order' }>['ba
 export type SampledToken = Pick<Extract<TraceEvent, { type: 'agent:token' }>, 'token' | 'text' | 'stop' | 'written' | 'position'>;
 
 /** A grammar binding's fields, as `agent:grammar` declares them. */
-export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers'>;
+export type GrammarSet = Pick<Extract<TraceEvent, { type: 'agent:grammar' }>, 'bound' | 'triggers' | 'order'>;
 
 /**
  * The projection from what the pool DID to what the wire says.
@@ -97,14 +97,12 @@ export type Transition =
   | { kind: 'toolError'; agent: Agent; tool: string; error: string; parentTraceId?: number }
   // ── the spine and the pool ──
   | { kind: 'extended'; userContent: string; assistantContent: string; deltaTokens: number; positionAfter: number }
-  | { kind: 'extensionRefused'; userContent: string; tokens: number }
+  | { kind: 'assistantTurn'; content: string; deltaTokens: number; positionAfter: number }
   | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
-  | { kind: 'closedTurnRefused'; cells: number }
-  | { kind: 'closedTurnFailed'; cells: number; reason: string }
+  | ({ kind: 'commitRefused' } & Omit<Extract<TraceEvent, { type: 'spine:commitRefused' }>, 'type' | 'traceId' | 'ts' | 'parentTraceId'>)
+  | ({ kind: 'commitFailed' } & Omit<Extract<TraceEvent, { type: 'spine:commitFailed' }>, 'type' | 'traceId' | 'ts' | 'parentTraceId'>)
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
-  | { kind: 'spineEvictRefused'; p0: number; p1: number; reason: string }
-  | { kind: 'spineEvictRefused'; reason: string }
   /** The spine was fast-forwarded to an agent's branch: what it took, as a rebuild will need it. */
   | { kind: 'fastForwarded'; agent: Agent; positionBefore: number; positionAfter: number; records: readonly AgentTurnRecord[] }
   | { kind: 'fastForwardRefused'; agent: Agent; reason: FastForwardRefusal }
@@ -295,8 +293,8 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'extended':
       return [{ trace: { type: 'spine:extend', userContent: t.userContent, assistantContent: t.assistantContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
-    case 'extensionRefused':
-      return [{ trace: { type: 'spine:refused', userContent: t.userContent, tokens: t.tokens } }];
+    case 'assistantTurn':
+      return [{ trace: { type: 'spine:assistantTurn', content: t.content, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurn':
       return [{ trace: {
         type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter,
@@ -306,14 +304,12 @@ export function project(t: Transition): Emission[] {
       } }];
     case 'closedNote':
       return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
-    case 'closedTurnRefused':
-      return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells } }];
-    case 'closedTurnFailed':
-      return [{ trace: { type: 'spine:closedTurnFailed', cells: t.cells, reason: t.reason } }];
+    case 'commitRefused':
+      return [{ trace: { type: 'spine:commitRefused', mutation: t.mutation, cells: t.cells, reason: t.reason, ...(t.userContent !== undefined ? { userContent: t.userContent } : {}), ...(t.p0 !== undefined ? { p0: t.p0, p1: t.p1 } : {}), ...(t.error !== undefined ? { error: t.error } : {}) } }];
+    case 'commitFailed':
+      return [{ trace: { type: 'spine:commitFailed', mutation: t.mutation, cells: t.cells, reason: t.reason } }];
     case 'spineEvicted':
       return [{ trace: { type: 'spine:evict', p0: t.p0, p1: t.p1, cells: t.cells, positionAfter: t.positionAfter } }];
-    case 'spineEvictRefused':
-      return [{ trace: { type: 'spine:evictRefused', ...('p0' in t ? { p0: t.p0, p1: t.p1 } : {}), reason: t.reason } }];
     case 'fastForwarded':
       return [{ trace: {
         type: 'spine:fastForward', agentId: t.agent.id, positionBefore: t.positionBefore, positionAfter: t.positionAfter,

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run } from 'effection';
-import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
+import { SpineCommitRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, asAttachment, composeVideo, representationsOf } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
@@ -126,7 +126,7 @@ describe('liveVisualAttention', () => {
     let refuse = false;
     const pool = {
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string; attachments?: readonly Attachment[] }[]) {
-        if (refuse) throw new ClosedTurnRefused(10);
+        if (refuse) throw new SpineCommitRefused('pressure');
         requests.push(entries);
         return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []), media: [] };
       },

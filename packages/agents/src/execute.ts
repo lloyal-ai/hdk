@@ -1,6 +1,6 @@
 import { call, ensure, spawn, scoped } from 'effection';
 import type { Operation, Task, Signal, Queue } from 'effection';
-import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits, MultimodalPrefillResult, MultimodalMediaSpan } from '@lloyal-labs/sdk';
+import type { Branch, BranchStore, SessionContext, ParsedToolCall, MultimodalDelta, MultimodalInput, AudioLimits, MultimodalPrefillResult, MultimodalMediaSpan, GrammarOrder } from '@lloyal-labs/sdk';
 import {
   CHAT_FORMAT_CONTENT_ONLY, CHAT_FORMAT_GENERIC, GrammarTriggerType,
   buildToolResultDelta, buildToolResultDeltaMultimodal, decodeErrorOf, deltaCells, evictableMediaSpans, mediaLiveness,
@@ -22,16 +22,16 @@ import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
-import { EvictionRefused, FastForwardRefused } from './refusals';
+import { FastForwardRefused, SpineCommitRefused } from './refusals';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';
 import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
-  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnPlan, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail } from './state';
-import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
+  type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type AssistantAppendRequest, type CarrierMutation, type SpineCommitPrecondition, type ClosedTurnRequest, type ClosedTurnPlan, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail, mutationCarrier } from './state';
+import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds, EagerGrammarBinding } from './types';
 
 /**
  * The one module that issues decodes.
@@ -189,7 +189,8 @@ export function forkSpawn(req: SpawnRequest, clock: () => number): Agent {
   }
   const agent = new Agent({
     id: branch.handle, parentId: parent.handle, branch, parent: req.caller,
-    task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null, clock,
+    task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null,
+    ...(task.eagerGrammar !== undefined ? { eagerGrammar: task.eagerGrammar } : {}), clock,
     forkRevision: parent.revision,
   });
   agent.fork = fork;
@@ -252,7 +253,7 @@ export interface ExecDeps {
   terminalGrammar: string | null;
   /** The tool whose call ends an agent's work; an extracting agent is given its grammar alone. */
   terminalToolName: string | null;
-  eagerGrammar?: string;
+  eagerGrammar?: EagerGrammarBinding;
   enableThinking: boolean;
   spine: Branch;
   runNow: () => number;
@@ -386,19 +387,8 @@ export class Executor {
         i++;
         continue;
       }
-      const rail = mutationRail(req);
-      if (rail === 'media' && req.kind === 'closedTurn') {
-        yield* this.appendSpineMedia(req);
-        i++;
-        continue;
-      }
-      if (req.kind === 'closedTurn' && !req.plan) {
-        req.reject(new Error('closedTurn: request was scheduled without a plan'));
-        i++;
-        continue;
-      }
-      if (req.kind === 'closedTurn' && req.plan?.rail === 'token') {
-        yield* this.appendSpineTokenTurn(req);
+      if (mutationCarrier(req)) {
+        yield* this.appendCarrier(req);
         i++;
         continue;
       }
@@ -435,10 +425,24 @@ export class Executor {
     }
   }
 
-  /** Commit a closed turn through one isolated carrier: fork, prefill, settle cancellation, fast-forward, or report failure. */
+  /** One carrier branch for every carrier mutation kind: assistant turns and closed turns, note or media. */
+  private *appendCarrier(req: CarrierMutation): Operation<void> {
+    if (req.kind === 'assistant') return yield* this.appendSpineAssistant(req);
+    const plan = req.plan;
+    if (!plan) {
+      req.reject(new Error('closedTurn: request was scheduled without a plan'));
+      return;
+    }
+    if (plan.rail === 'media') yield* this.appendSpineMedia(req);
+    else yield* this.appendSpineTokenTurn(req);
+  }
+
+  /** Commit a carrier mutation through one lifecycle: fork, prefill, cancellation, precondition, fast-forward, outcome. */
   private *carrierCommit<T>(
-    req: ClosedTurnRequest,
+    req: ClosedTurnRequest | AssistantAppendRequest,
     spec: {
+      mutation: 'assistant' | 'closedTurn';
+      cells: number;
       prefill(carrier: Branch): Operation<T>;
       settle(result: T, moved: number): void;
     },
@@ -453,6 +457,12 @@ export class Executor {
         });
         const result = yield* spec.prefill(carrier);
         if (req.discarded) return;
+        if (req.expected && parentChanged(d.spine, req.expected.position, req.expected.revision)) {
+          const refusal = new SpineCommitRefused('spine_moved');
+          req.reject(refusal);
+          d.emit.trace({ kind: 'commitRefused', mutation: spec.mutation, cells: spec.cells, reason: refusal.reason });
+          return;
+        }
         const before = d.spine.position;
         d.spine.fastForwardSync(carrier);
         const moved = d.spine.position - before;
@@ -460,8 +470,23 @@ export class Executor {
       } catch (err) {
         const e = toError(err);
         req.reject(e);
-        d.emit.trace({ kind: 'closedTurnFailed', cells: req.plan?.cells ?? 0, reason: e.message });
+        d.emit.trace({ kind: 'commitFailed', mutation: spec.mutation, cells: spec.cells, reason: e.message });
       }
+    });
+  }
+
+  /** Clean assistant continuation: commit one assistant turn through the carrier with an optional revision guard. */
+  private *appendSpineAssistant(req: AssistantAppendRequest): Operation<void> {
+    const d = this.d;
+    yield* this.carrierCommit(req, {
+      mutation: 'assistant', cells: req.tokens.length,
+      prefill: function* (carrier) {
+        yield* prefill(d.store, [[carrier, req.tokens]]);
+      },
+      settle: (_result, moved) => {
+        d.emit.trace({ kind: 'assistantTurn', content: req.content, deltaTokens: moved, positionAfter: d.spine.position });
+        req.resolve(moved);
+      },
     });
   }
 
@@ -474,6 +499,7 @@ export class Executor {
       return;
     }
     yield* this.carrierCommit(req, {
+      mutation: 'closedTurn', cells: plan.cells,
       prefill: function* (carrier) {
         yield* prefill(d.store, [[carrier, plan.tokens]]);
       },
@@ -493,6 +519,7 @@ export class Executor {
       return;
     }
     yield* this.carrierCommit(req, {
+      mutation: 'closedTurn', cells: plan.cells,
       prefill: function* (carrier) {
         const prefillStarted = performance.now();
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
@@ -538,7 +565,7 @@ export class Executor {
       d.spine.evictSync(p0, p1);
     } catch (err) {
       const reason = toError(err).message;
-      d.emit.trace({ kind: 'spineEvictRefused', p0, p1, reason });
+      d.emit.trace({ kind: 'commitRefused', mutation: 'evict', cells: 0, reason: 'native', p0, p1, error: reason });
       return { ok: false, reason };
     }
     const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
@@ -553,7 +580,7 @@ export class Executor {
     if (result.ok) {
       this.d.mediaPlacements.prune(mediaLiveness(this.d.spine.ledger, this.d.spine.floor));
       req.resolve(result.cells);
-    } else req.reject(new EvictionRefused(result.reason, result.reason));
+    } else req.reject(new SpineCommitRefused('native', result.reason));
   }
 
   /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
@@ -704,9 +731,8 @@ export class Executor {
         a.transition('active');
         a.resetTurn();
         if (a.extracting && d.terminalGrammar) {
-          this.bindGrammar(a, { bound: 'eager', grammar: d.terminalGrammar });
           const terminal = d.terminalToolName === null ? undefined : d.tools.get(d.terminalToolName);
-          if (terminal?.grammarOrder === 'sampleFirst') a.working.setGrammarOrder('sampleFirst');
+          this.bindGrammar(a, { bound: 'eager', grammar: d.terminalGrammar, ...(terminal?.grammarOrder !== undefined ? { order: terminal.grammarOrder } : {}) });
         } else this.applyLazyGrammar(a);
       }
     }
@@ -865,7 +891,7 @@ export class Executor {
     const known = a.currentTool !== null;
     a.observe(this.d.ctx);
     if (known || a.currentTool === null) return;
-    if (this.d.tools.get(a.currentTool)?.grammarOrder === 'sampleFirst') a.working.setGrammarOrder('sampleFirst');
+    if (this.d.tools.get(a.currentTool)?.grammarOrder === 'sampleFirst') this.bindGrammar(a, { bound: 'order', order: 'sampleFirst' });
   }
 
   /** Eager grammar (schema agents) beats the lazy tool-call grammar; with no
@@ -874,8 +900,9 @@ export class Executor {
    *  was forked with. */
   applyLazyGrammar(a: Agent): void {
     const d = this.d;
-    if (d.eagerGrammar) {
-      this.bindGrammar(a, { bound: 'eager', grammar: d.eagerGrammar });
+    const eager = a.eagerGrammar ?? d.eagerGrammar;
+    if (eager) {
+      this.bindGrammar(a, { bound: 'eager', ...eager });
     } else if (d.tools.size > 0 && a.fmt.grammar && a.fmt.grammarLazy && a.fmt.grammarTriggers.length > 0) {
       const triggers = a.fmt.grammarTriggers.map(t => {
         if (t.type === GrammarTriggerType.WORD) {
@@ -891,15 +918,24 @@ export class Executor {
   /** Bind an agent's grammar and record the binding, when the pool traces: one operation, so no binding path
    *  can omit the trace. */
   private bindGrammar(a: Agent, binding:
-    | { bound: 'eager'; grammar: string }
+    | { bound: 'eager'; grammar: string; order?: GrammarOrder }
     | { bound: 'lazy'; grammar: string; triggers: Parameters<Branch['setGrammarLazy']>[1] }
+    | { bound: 'order'; order: GrammarOrder }
     | { bound: 'inherited' }): void {
-    if (binding.bound === 'eager') a.working.setGrammar(binding.grammar);
+    if (binding.bound === 'eager') {
+      a.working.setGrammar(binding.grammar);
+      if (binding.order !== undefined) a.working.setGrammarOrder(binding.order);
+    }
     else if (binding.bound === 'lazy') a.working.setGrammarLazy(binding.grammar, binding.triggers);
+    else if (binding.bound === 'order') a.working.setGrammarOrder(binding.order);
     if (!this.d.trace) return;
-    const payload: GrammarSet = binding.bound === 'lazy'
-      ? { bound: 'lazy', triggers: binding.triggers.length }
-      : { bound: binding.bound };
+    let payload: GrammarSet;
+    switch (binding.bound) {
+      case 'lazy': payload = { bound: 'lazy', triggers: binding.triggers.length }; break;
+      case 'eager': payload = { bound: 'eager', ...(binding.order !== undefined ? { order: binding.order } : {}) }; break;
+      case 'order': payload = { bound: 'order', order: binding.order }; break;
+      case 'inherited': payload = { bound: 'inherited' }; break;
+    }
     this.d.emit.trace({ kind: 'grammarSet', agent: a, ...payload });
   }
 

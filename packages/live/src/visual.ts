@@ -9,7 +9,7 @@
  * @category Live
  */
 import type { Operation } from 'effection';
-import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
+import { Attachments, SpineCommitRefused, type SpineCommitRefusal } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext, ClosedTurnMedia } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
@@ -88,7 +88,7 @@ export type VisualAdmission =
   | {
       kind: 'refused';
       snapshot: PerceptionSnapshot;
-      reason: 'closedTurn';
+      reason: SpineCommitRefusal;
     };
 
 export interface LiveVisualAttentionOptions {
@@ -125,7 +125,7 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           mediaKey: entry.key,
         })), opts?.alreadyLiveNote !== undefined ? { alreadyLiveContent: opts.alreadyLiveNote } : undefined);
       } catch (error) {
-        if (error instanceof ClosedTurnRefused) return { kind: 'refused', snapshot, reason: 'closedTurn' };
+        if (error instanceof SpineCommitRefused) return { kind: 'refused', snapshot, reason: error.reason };
         throw error;
       }
       const admitted = new Set(admission.admittedKeys);

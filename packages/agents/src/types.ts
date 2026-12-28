@@ -1,6 +1,6 @@
 import type { Operation } from 'effection';
 import type { Branch } from '@lloyal-labs/sdk';
-import type { SessionContext } from '@lloyal-labs/sdk';
+import type { SessionContext, GrammarOrder } from '@lloyal-labs/sdk';
 import type { AgentPolicy, Budget, GuardOverrides } from './AgentPolicy';
 import type { EntailmentScorer } from './scorer';
 import type { TraceEvent } from './trace-types';
@@ -114,6 +114,12 @@ export interface TraceToken {
 
 // ── Agent pool types ───────────────────────────────────────────
 
+/** Eager grammar and its sampling order for one spawn. */
+export interface EagerGrammarBinding {
+  readonly grammar: string;
+  readonly order?: GrammarOrder;
+}
+
 /**
  * Task specification for a single agent in {@link useAgentPool}
  *
@@ -157,6 +163,8 @@ export interface AgentTaskSpec {
   ending?: string;
   /** Whether it reasons before it answers, unset for the pool's setting: see {@link SpawnSpec.enableThinking}. */
   enableThinking?: boolean;
+  /** Eager grammar and order for this spawn alone; beats the pool's eager grammar and the lazy tool grammar. See {@link SpawnSpec.eagerGrammar}. */
+  eagerGrammar?: EagerGrammarBinding;
 }
 
 /**
@@ -346,7 +354,7 @@ export interface AgentPoolOptions {
    * (gated on tool triggers), this is unconditional; agents with tool grammars
    * use the lazy path instead. @default undefined (unconstrained)
    */
-  eagerGrammar?: string;
+  eagerGrammar?: EagerGrammarBinding;
 }
 
 /**

@@ -8,10 +8,31 @@ import type { Tool } from './Tool';
 import { decideBeforeAdmit, type Frame } from './hooks';
 import { type ContextPressure } from './pressure';
 import {
-  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
+
+  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation, type SpineCommitRefusal,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
   leases, keepsStretches, mutationCarrier, mutationCells, mutationRail, spineHeld,
 } from './state';
+
+/** Why a spine mutation cannot enter the lane right now; null means admitted. One rule for every request. */
+function spineAdmissionRefusal(
+  req: SpineMutation,
+  state: { topologyMoved: boolean; spineIsHeld: boolean; headroom: number; sequences: number },
+): SpineCommitRefusal | null {
+  const cost = mutationCells(req);
+  const rail = mutationRail(req);
+  if (rail === 'evict') return state.topologyMoved || state.spineIsHeld ? 'spine_held' : null;
+  if (mutationCarrier(req)) {
+    if (state.topologyMoved || state.spineIsHeld) return 'spine_held';
+    if (!Number.isFinite(cost) || cost > state.headroom) return 'pressure';
+    if (state.sequences < 1) return 'spine_held';
+    return null;
+  }
+  if (rail === 'token') return !Number.isFinite(cost) || cost > state.headroom ? 'pressure' : null;
+  return 'pressure';
+}
+
+
 
 /**
  * The cohort decisions, as one pure function.
@@ -219,7 +240,7 @@ export class DefaultScheduler implements Scheduler {
     // is admitted per tick so a carrier fork/eviction never sees another one's landing. A deferred mutation
     // stops the lane so request order is preserved.
     const spineHandle = this.opts.spineHandle;
-    const deferredSpine: SpineMutation[] = [];
+    const deferredSpine: { request: SpineMutation; reason: SpineCommitRefusal }[] = [];
     const spineIsHeld = spineHandle !== undefined
       && spineHeld(state.agents, [...pending.spawns, ...S.spawns], spineHandle);
     let topologyMoved = false;
@@ -229,18 +250,13 @@ export class DefaultScheduler implements Scheduler {
       const cost = mutationCells(req);
       const rail = mutationRail(req);
       const carrier = mutationCarrier(req);
-      let admit = true;
-      if (rail === 'evict') {
-        if (topologyMoved || spineIsHeld) admit = false;
-      } else if (carrier) {
-        if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
-      } else if (rail === 'token') {
-        if (!Number.isFinite(cost) || cost > headroom) admit = false;
-      } else {
-        admit = false;
-      }
-      if (!admit) {
-        for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
+      const lane = { topologyMoved, spineIsHeld, headroom, sequences };
+      const refusal = spineAdmissionRefusal(req, lane);
+      if (refusal !== null) {
+        for (const rest of pending.spine.slice(i)) {
+          if (rest.discarded) continue;
+          deferredSpine.push({ request: rest, reason: spineAdmissionRefusal(rest, lane) ?? 'lane_blocked' });
+        }
         break;
       }
       S.spine.push(req);
@@ -389,7 +405,7 @@ export class DefaultScheduler implements Scheduler {
     // rejected once nothing can make progress, so the orchestrator hears why
     // instead of hanging.
     if (deferredSpine.length > 0) {
-      if (progress || S.stall.length > 0) remaining.spine.push(...deferredSpine);
+      if (progress || S.stall.length > 0) remaining.spine.push(...deferredSpine.map((d) => d.request));
       else S.rejectedSpine.push(...deferredSpine);
     }
     // A waiting spawn follows the same rule, in request order: carried while the

@@ -112,6 +112,68 @@ describe('spine closed multimodal intake and media eviction', () => {
     }
   });
 
+  it('appends a clean assistant turn only when the spine is still at the expected revision', async () => {
+    let moved = 0;
+    let before = 0;
+    let after = 0;
+    let stale: unknown;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      before = ctx.spine.position;
+      moved = yield* ctx.appendAssistantTurnToSpine('The light is on.', { expected: { position: ctx.spine.position, revision: ctx.spine.revision } });
+      after = ctx.spine.position;
+      const expected = { position: ctx.spine.position, revision: ctx.spine.revision };
+      yield* ctx.extendSpine('question', 'answer');
+      const position = ctx.spine.position;
+      try { yield* ctx.appendAssistantTurnToSpine('too late', { expected }); }
+      catch (error) { stale = error; }
+      expect(ctx.spine.position).toBe(position);
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(moved).toBeGreaterThan(0);
+    expect(after - before).toBe(moved);
+    expect(stale).toBeInstanceOf(Error);
+    expect((stale as Error).name).toBe('SpineCommitRefused');
+    expect(run.traceEvents.some((e) => e.type === 'spine:assistantTurn' && e.content === 'The light is on.')).toBe(true);
+    expect(run.traceEvents.some((e) => e.type === 'spine:commitRefused' && e.reason === 'spine_moved')).toBe(true);
+  });
+
+  it('does not commit an assistant turn when the caller is cancelled during prefill', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let started!: () => void;
+    const prefillStarted = new Promise<void>((resolve) => { started = resolve; });
+    let before = 0;
+    let after = 0;
+    let armed = false;
+    const run = await runPool({
+      scripts: [], policy, taskCount: 0,
+      instrument: (ctx) => {
+        const original = ctx._storePrefill.bind(ctx);
+        let held = false;
+        ctx._storePrefill = async (handles, tokens) => {
+          if (armed && !held) { held = true; started(); await gate; }
+          return original(handles, tokens);
+        };
+      },
+      orchestrate: function* (ctx: PoolContext): Operation<void> {
+        before = ctx.spine.position;
+        armed = true;
+        const append = yield* spawn(function* () {
+          try { yield* ctx.appendAssistantTurnToSpine('cancelled response'); } catch { /* canceled */ }
+        });
+        yield* call(() => prefillStarted);
+        yield* append.halt();
+        release();
+        yield* sleep(5);
+        after = ctx.spine.position;
+      },
+    });
+    expect(run.error).toBeUndefined();
+    expect(after).toBe(before);
+    expect(run.traceEvents.some((e) => e.type === 'spine:assistantTurn')).toBe(false);
+    expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
+  });
+
   it('prunes the carrier and leaves the spine untouched when intake prefill fails', async () => {
     let message = '';
     let beforePosition = 0;
@@ -128,7 +190,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     });
     expect(message).toMatch(/carrier failed/);
     expect(afterPosition).toBe(beforePosition);
-    expect(run.traceEvents.some((e) => e.type === 'spine:closedTurnFailed')).toBe(true);
+    expect(run.traceEvents.some((e) => e.type === 'spine:commitFailed')).toBe(true);
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
@@ -163,7 +225,7 @@ describe('spine closed multimodal intake and media eviction', () => {
     });
     expect(message).toMatch(/landed media spans/);
     expect(after).toBe(before);
-    expect(run.traceEvents.some((e) => e.type === 'spine:closedTurnFailed')).toBe(true);
+    expect(run.traceEvents.some((e) => e.type === 'spine:commitFailed')).toBe(true);
     expect(run.traceEvents.some((e) => e.type === 'spine:closedTurn')).toBe(false);
   });
 
