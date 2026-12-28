@@ -177,6 +177,15 @@ export interface ClosedTurnRequest {
   resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
+/** Append one accepted assistant response without a user prompt or tool scaffolding. */
+export interface AssistantAppendRequest {
+  kind: 'assistant';
+  content: string;
+  tokens: number[];
+  cells: number;
+  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+}
+
 export interface SpineEvictRequest {
   kind: 'evict';
   p0: number; p1: number;
@@ -190,7 +199,7 @@ export interface SpineEvictOldRequest {
   reject: (err: Error) => void; discarded: boolean;
 }
 
-export type SpineMutation = SpineAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
+export type SpineMutation = SpineAppendRequest | AssistantAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;
 
 /** Outcome of one ordered closed-turn append. */
 export interface ClosedTurnOutcome {
@@ -218,7 +227,7 @@ export type SpineRail = 'evict' | 'token' | 'media';
 
 export function mutationRail(m: SpineMutation): SpineRail | undefined {
   if (isEvictionMutation(m)) return 'evict';
-  if (m.kind === 'append') return 'token';
+  if (m.kind === 'append' || m.kind === 'assistant') return 'token';
   return m.plan?.rail;
 }
 
@@ -227,7 +236,7 @@ export function mutationCells(m: SpineMutation): number {
   const rail = mutationRail(m);
   if (rail === 'evict') return 0;
   if (m.kind === 'closedTurn') return m.plan?.cells ?? Infinity;
-  return m.kind === 'append' ? m.tokens.length : Infinity;
+  return m.kind === 'append' || m.kind === 'assistant' ? m.tokens.length : Infinity;
 }
 
 /** Why the spine did not take an agent's branch: the wire union is the vocabulary. */

@@ -1,6 +1,6 @@
 import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
-import type { AudioLimits, Branch } from '@lloyal-labs/sdk';
+import type { AudioLimits, Branch, GrammarOrder } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
 import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
 import type { Agent } from './Agent';
@@ -64,6 +64,10 @@ export interface SpawnSpec {
    * a spawn with the other cannot be priced, and fails as the caller's error, as any spawn that cannot be priced does.
    */
   enableThinking?: boolean;
+  /** Eager GBNF grammar for this spawn alone; beats the pool's eager grammar and the lazy tool grammar. */
+  eagerGrammar?: string;
+  /** Grammar consultation order for this spawn's eager grammar. Defaults to mask-first. */
+  eagerGrammarOrder?: GrammarOrder;
 }
 
 
@@ -97,6 +101,12 @@ export interface PoolContext {
    * {@link ExtensionRefused} once nothing can — the spine is never handed a delta that does not fit.
    */
   extendSpine(userContent: string, assistantContent: string): Operation<number>;
+
+  /**
+   * Append one accepted assistant response to the spine as a clean assistant turn, without the prompt or
+   * tool scaffolding that produced it.
+   */
+  appendAssistantTurnToSpine(content: string): Operation<number>;
 
   /**
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's

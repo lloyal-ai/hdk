@@ -189,7 +189,9 @@ export function forkSpawn(req: SpawnRequest, clock: () => number): Agent {
   }
   const agent = new Agent({
     id: branch.handle, parentId: parent.handle, branch, parent: req.caller,
-    task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null, clock,
+    task: task.content, prompt: req.formattedPrompt, fmt: req.fmt, assignedAbility: task.assignedAbility ?? null,
+    ...(task.eagerGrammar !== undefined ? { eagerGrammar: task.eagerGrammar } : {}),
+    ...(task.eagerGrammarOrder !== undefined ? { eagerGrammarOrder: task.eagerGrammarOrder } : {}), clock,
     forkRevision: parent.revision,
   });
   agent.fork = fork;
@@ -399,6 +401,7 @@ export class Executor {
       }
       type TokenBatchItem =
         | { kind: 'append'; req: Extract<SpineAppendRequest, { rail: 'token' }>; tokens: number[] }
+        | { kind: 'assistant'; req: Extract<SpineMutation, { kind: 'assistant' }>; tokens: number[] }
         | { kind: 'closedTurn'; req: ClosedTurnRequest; plan: Extract<ClosedTurnPlan, { rail: 'token' }>; tokens: number[] };
       // Consecutive token appends ride one prefill on the spine; their resolutions carry their own delta.
       const batch: TokenBatchItem[] = [];
@@ -406,6 +409,11 @@ export class Executor {
         const next = reqs[i]!;
         if (next.kind === 'append') {
           if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
+          i++;
+          continue;
+        }
+        if (next.kind === 'assistant') {
+          if (!next.discarded) batch.push({ kind: 'assistant', req: next, tokens: next.tokens });
           i++;
           continue;
         }
@@ -433,6 +441,9 @@ export class Executor {
         if (m.kind === 'append') {
           d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
             deltaTokens: m.tokens.length, positionAfter });
+          m.req.resolve(m.tokens.length);
+        } else if (m.kind === 'assistant') {
+          d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter });
           m.req.resolve(m.tokens.length);
         } else {
           d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });
@@ -842,8 +853,12 @@ export class Executor {
    *  was forked with. */
   applyLazyGrammar(a: Agent): void {
     const d = this.d;
-    if (d.eagerGrammar) {
-      this.bindGrammar(a, { bound: 'eager', grammar: d.eagerGrammar });
+    const eager = a.eagerGrammar ?? d.eagerGrammar;
+    if (eager) {
+      this.bindGrammar(a, {
+        bound: 'eager', grammar: eager,
+        ...(a.eagerGrammarOrder !== undefined ? { order: a.eagerGrammarOrder } : {}),
+      });
     } else if (d.tools.size > 0 && a.fmt.grammar && a.fmt.grammarLazy && a.fmt.grammarTriggers.length > 0) {
       const triggers = a.fmt.grammarTriggers.map(t => {
         if (t.type === GrammarTriggerType.WORD) {
@@ -859,15 +874,20 @@ export class Executor {
   /** Bind an agent's grammar and record the binding, when the pool traces: one operation, so no binding path
    *  can omit the trace. */
   private bindGrammar(a: Agent, binding:
-    | { bound: 'eager'; grammar: string }
+    | { bound: 'eager'; grammar: string; order?: 'maskFirst' | 'sampleFirst' }
     | { bound: 'lazy'; grammar: string; triggers: Parameters<Branch['setGrammarLazy']>[1] }
     | { bound: 'inherited' }): void {
-    if (binding.bound === 'eager') a.working.setGrammar(binding.grammar);
+    if (binding.bound === 'eager') {
+      a.working.setGrammar(binding.grammar);
+      if (binding.order !== undefined) a.working.setGrammarOrder(binding.order);
+    }
     else if (binding.bound === 'lazy') a.working.setGrammarLazy(binding.grammar, binding.triggers);
     if (!this.d.trace) return;
     const payload: GrammarSet = binding.bound === 'lazy'
       ? { bound: 'lazy', triggers: binding.triggers.length }
-      : { bound: binding.bound };
+      : binding.bound === 'eager'
+        ? { bound: 'eager', ...(binding.order !== undefined ? { order: binding.order } : {}) }
+        : { bound: binding.bound };
     this.d.emit.trace({ kind: 'grammarSet', agent: a, ...payload });
   }
 

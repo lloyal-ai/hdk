@@ -92,6 +92,9 @@ export class Applier {
       } else if (rail === 'token' && m.kind === 'append') {
         this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
         m.reject(new ExtensionRefused(m.tokens.length));
+      } else if (rail === 'token' && m.kind === 'assistant') {
+        this.d.emit.trace({ kind: 'assistantTurnRefused', reason: 'pressure' });
+        m.reject(new Error('useAgentPool: assistant spine turn refused: pressure'));
       } else {
         const cells = m.kind === 'closedTurn' ? (m.plan?.cells ?? 0) : m.kind === 'append' ? m.tokens.length : 0;
         this.d.emit.trace({ kind: 'closedTurnRefused', cells });
