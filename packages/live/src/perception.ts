@@ -46,7 +46,7 @@ export interface LivePerceptionOptions extends HotWindowOptions {
   onObservation?(observation: FrameObservation): void;
   /** Every complete heard span, for scribe/index consumers. */
   onTranscript?(transcript: TranscriptObservation): void;
-  /** Stream/session trigger policy; defaults to change-triggered speculation with a 2s cooldown. */
+  /** Stream/session trigger policy; defaults to change triggers with a 2s cooldown. */
   triggerPolicy?: ChangeTriggerPolicy;
   /** Every emitted or suppressed change trigger. */
   onTrigger?(event: ChangeTriggerEvent): void | Promise<void>;
