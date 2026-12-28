@@ -16,6 +16,7 @@ const frame = (times: number[], detail = 'd'): { roots: Attachment[]; times: num
   detail: root(detail),
 });
 
+
 describe('HotWindow bounds and retention', () => {
   it.each([-1, 1.5, NaN, Infinity])('rejects invalid observation capacity %s', (n) => {
     expect(() => new HotWindow({ maxObservations: n })).toThrow(RangeError);

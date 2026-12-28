@@ -51,6 +51,31 @@ describe('LivePerception', () => {
     });
   });
 
+  it('owns change evidence on the perception evidence lifecycle, separate from the read-only view', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      const view = perceptionView(p);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('one')], times: [1_000], detail: root('one-detail') } as LiveFact);
+      h.emit({ type: 'frames', track: 'camera', roots: [root('two')], times: [2_000], detail: root('two-detail') } as LiveFact);
+      yield* flush(); yield* flush();
+      const first = p.snapshotForUtterance({ source: 'camera', track: 'camera', startMs: 1_000, endMs: 1_000, lookbackMs: 0 });
+      if (!first) throw new Error('expected first observation');
+      p.evidence.commit(first);
+      const trigger = { kind: 'change' as const, atMs: 2_000, observationId: 'obs-2', source: 'camera', track: 'camera', reason: 'changed' as const };
+      const resolved = p.evidence.resolveChange({ source: 'camera', track: 'camera', triggers: [trigger], slots: 2 });
+      expect(resolved.kind).toBe('resolved');
+      if (resolved.kind !== 'resolved') throw new Error('expected resolved evidence');
+      expect(resolved.snapshot.observations.map((o) => o.id)).toEqual(['obs-2']);
+      expect(resolved.selection.included).toEqual(['obs-2']);
+      expect(resolved.triggers).toEqual([trigger]);
+      expect(resolved.through).toEqual({ source: 'camera', track: 'camera', timeMs: 2_000, endMs: 2_000, sequence: 2 });
+      expect('resolveChange' in view).toBe(false);
+      expect('commit' in view).toBe(false);
+    });
+  });
+
   it('validates snapshot options before returning undefined on an empty stream', async () => {
     const h = streamOf({ camera: { source: 'camera', startedAt: 0, sampleRate: 16_000 } }, {});
     await run(function* () {

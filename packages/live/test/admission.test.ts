@@ -98,14 +98,14 @@ describe('admission policy', () => {
     expect(empty.perception.requestUtterance({ startMs: 0, endMs: 1_000 })).toBeUndefined();
     expect(empty.suppressed()).toContainEqual({ kind: 'utterance', atMs: 1_000, reason: 'noSnapshot' });
 
-    const change = harness({ kind: 'change', explicit: { slots: 2 }, slots: 1 });
+    const change = harness({ kind: 'change', explicit: { slots: 2 } });
     change.addTrack('camera', { source: 'camera', startedAt: 0, sampleRate: 16_000 });
     change.frames('camera', [1_000], 100);
     change.frames('camera', [2_000], 100);
     const utterance = change.perception.requestUtterance({ startMs: 1_000, endMs: 2_000 });
     expect(utterance?.snapshot.observations.map((o) => o.endMs)).toEqual([1_000, 2_000]);
     const changed = change.requests().filter((r) => r.trigger.kind === 'change');
-    expect(changed.every((r) => r.snapshot.observations.length === 1)).toBe(true);
+    expect(changed.every((r) => !('snapshot' in r))).toBe(true);
     const watch = change.perception.requestWatch({ name: 'check', atMs: 2_000 });
     expect(watch?.snapshot.observations.length).toBe(2);
   });
@@ -118,8 +118,7 @@ describe('admission policy', () => {
     expect(h.requests()[0]!.trigger).toMatchObject({
       kind: 'change', atMs: 1_000, source: 'screen', track: 'screen', reason: 'trackStart',
     });
-    expect(h.requests()[0]!.snapshot.observations).toHaveLength(1);
-    expect(h.requests()[0]!.snapshot.observations[0]!.endMs).toBe(1_000);
+    expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', observationId: 'obs-1' });
 
     h.frames('screen', [500], 20);
     expect(h.requests()).toHaveLength(1);
@@ -152,8 +151,7 @@ describe('admission policy', () => {
     h.addTrack('screen-2', { source: 'screen', startedAt: 20_000, sampleRate: 1_000 });
     h.frames('screen-2', [0], 100);
     expect(h.requests()).toHaveLength(2);
-    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', source: 'screen', track: 'screen-2', reason: 'sourceSwitch' });
-    expect(h.requests()[1]!.snapshot.observations.map((o) => o.track)).toEqual(['screen-2']);
+    expect(h.requests()[1]!.trigger).toMatchObject({ kind: 'change', source: 'screen', track: 'screen-2', reason: 'sourceSwitch', observationId: 'obs-3' });
   });
 
   it('debounces to the latest qualifying observation and keeps the pending snapshot causal', async () => {
@@ -169,8 +167,7 @@ describe('admission policy', () => {
       h.frames('screen', [200], 10);
       yield* sleep(30);
       expect(h.requests()).toHaveLength(1);
-      expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', atMs: 1_100, reason: 'changed' });
-      expect(h.requests()[0]!.snapshot.observations.map((o) => o.endMs)).toEqual([1_100]);
+      expect(h.requests()[0]!.trigger).toMatchObject({ kind: 'change', atMs: 1_100, reason: 'changed', observationId: 'obs-2' });
     });
   });
 
@@ -219,13 +216,13 @@ describe('admission policy', () => {
     h.frames('screen', [1_000, 1_300], 100);
     const request = h.requests().at(-1)!;
     expect(request.trigger).toMatchObject({ observationId: 'obs-2' });
-    expect(request.snapshot.observations.map((o) => o.id)).toEqual(['obs-2']);
+    expect('snapshot' in request).toBe(false);
     // Equal end times are ordered by arrival sequence, not start time.
     const equal = harness({ kind: 'change', cooldownMs: 0 });
     equal.addTrack('screen', { source: 'screen', startedAt: 0, sampleRate: 1_000 });
     equal.frames('screen', [1_100, 1_200], 100);
     equal.frames('screen', [1_000, 1_200], 100);
-    expect(equal.requests().at(-1)!.snapshot.observations.map((o) => o.id)).toEqual(['obs-2']);
+    expect(equal.requests().at(-1)!.trigger).toMatchObject({ observationId: 'obs-2' });
   });
 
   it('rejects an older observation while a newer debounce trigger is pending', async () => {
@@ -400,7 +397,6 @@ describe('admission policy', () => {
 
   it('validates policy options and trigger times at the boundary', () => {
     expect(() => harness({ kind: 'utterance', lookbackMs: -1 })).toThrow(RangeError);
-    expect(() => harness({ kind: 'change', slots: 0 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', debounceMs: -1 })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', explicit: { slots: 0 } })).toThrow(RangeError);
     expect(() => harness({ kind: 'change', explicitBySource: { screen: { slots: 0 } } })).toThrow(RangeError);

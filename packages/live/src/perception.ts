@@ -15,13 +15,17 @@ import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
 import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
 import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
+import { VisualEvidence } from './evidence';
+import type { ResolvedEvaluation } from './evidence';
 import { copyAdmission, copySuppressed, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
 import type {
   AdmissionDecision,
   AdmissionEvent,
   AdmissionPolicy,
   AdmissionPolicyState,
+  DeferredAdmission,
   PerceptionAdmission,
+  SnapshotAdmission,
   UtteranceAdmissionInput,
   WatchAdmissionInput,
 } from './admission';
@@ -62,6 +66,8 @@ export interface LivePerceptionOptions extends HotWindowOptions {
   admissionPolicy?: AdmissionPolicy;
   /** Every selected or suppressed admission, including automatic change requests. */
   onAdmission?(event: AdmissionEvent): void | Promise<void>;
+  /** Every resolved change evaluation, with its selection provenance. */
+  onEvaluation?(evaluation: ResolvedEvaluation): void | Promise<void>;
 }
 
 interface DeferredTimer {
@@ -74,6 +80,8 @@ export class LivePerception extends HotWindow {
   private readonly stream: LivePerceptionStream;
   private readonly admission: AdmissionPolicyState;
   private readonly onAdmission?: (event: AdmissionEvent) => void;
+  private readonly onEvaluation?: (evaluation: ResolvedEvaluation) => void;
+  readonly evidence: VisualEvidence;
   private readonly timerWake = createQueue<void, void>();
   private readonly timers = new Map<string, DeferredTimer>();
   private started = false;
@@ -82,6 +90,10 @@ export class LivePerception extends HotWindow {
     super(opts);
     this.stream = stream;
     this.onAdmission = opts.onAdmission;
+    this.onEvaluation = opts.onEvaluation;
+    this.evidence = new VisualEvidence(this, {
+      onEvaluation: (evaluation) => { this.handoff(this.onEvaluation, evaluation); },
+    });
     this.admission = createAdmissionPolicy(opts.admissionPolicy ?? DEFAULT_ADMISSION_POLICY, (options) => this.snapshotForUtterance(options));
   }
 
@@ -158,6 +170,11 @@ export class LivePerception extends HotWindow {
     }
   }
 
+  override forgetTrack(track: string): void {
+    this.evidence.forgetTrack(track);
+    super.forgetTrack(track);
+  }
+
   private activeVideoFrame(endMs: number, source?: string): FrameObservation | undefined {
     const active = this.stream.videoTracks().filter((track) => source === undefined || track.source === source);
     const activeTracks = new Set(active.map((track) => track.track));
@@ -177,17 +194,17 @@ export class LivePerception extends HotWindow {
   }
 
   /** Harness-formed utterance boundary: select a causal snapshot through the admission policy. */
-  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined {
+  requestUtterance(input: UtteranceAdmissionInput): SnapshotAdmission | undefined {
     const decision = this.admission.requestUtterance({ ...input, ...this.explicitTarget(input.endMs, input) });
     this.emitDecision(decision);
-    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
+    return decision.kind === 'request' && decision.request.kind === 'snapshot' ? copyAdmission(decision.request) : undefined;
   }
 
   /** Explicit named/manual trigger at a caller-supplied causal stream timestamp. */
-  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined {
+  requestWatch(input: WatchAdmissionInput): SnapshotAdmission | undefined {
     const decision = this.admission.requestWatch({ ...input, ...this.explicitTarget(input.atMs, input) });
     this.emitDecision(decision);
-    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
+    return decision.kind === 'request' && decision.request.kind === 'snapshot' ? copyAdmission(decision.request) : undefined;
   }
 
   private emitDecision(decision: AdmissionDecision): void {

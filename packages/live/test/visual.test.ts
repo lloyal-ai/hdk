@@ -10,6 +10,7 @@ import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
 import { liveVisualAttention, prepareSnapshot } from '../src/visual';
 import type { PerceptionSnapshot } from '../src/hot-window';
+import type { VisualEvidence } from '../src/evidence';
 
 const folders: string[] = [];
 afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
@@ -85,6 +86,8 @@ describe('prepareSnapshot', () => {
   });
 });
 
+const reportingEvidence = { commit: () => {} } as unknown as VisualEvidence;
+
 describe('liveVisualAttention', () => {
   it('rejects video manifests used as frame or detail roots', async () => {
     const { store, roots, detail } = storeAndRoots();
@@ -106,7 +109,7 @@ describe('liveVisualAttention', () => {
     const snap = snapshotOf(roots, detail);
     const repeated = { ...snap, observations: [snap.observations[0]!, snap.observations[0]!] };
     await run(function* () {
-      const visual = yield* liveVisualAttention({ pool, store });
+      const visual = yield* liveVisualAttention({ pool, store, evidence: reportingEvidence });
       const admitted = yield* visual.admitSnapshot(repeated, 'a frame');
       expect(admitted.kind).toBe('admitted');
       if (admitted.kind === 'admitted') {
@@ -129,7 +132,7 @@ describe('liveVisualAttention', () => {
     } as unknown as PoolContext;
 
     await run(function* () {
-      const visual = yield* liveVisualAttention({ pool, store });
+      const visual = yield* liveVisualAttention({ pool, store, evidence: reportingEvidence });
       const admitted = yield* visual.admitSnapshot(snapshotOf(roots, detail), 'a frame');
       expect(admitted.kind).toBe('admitted');
       if (admitted.kind === 'admitted') {
@@ -147,6 +150,23 @@ describe('liveVisualAttention', () => {
     });
   });
 
+  it('reports admitted snapshots to the evidence lifecycle for cursor advancement', async () => {
+    const { store, roots, detail } = storeAndRoots();
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((e) => e.mediaKey ? [e.mediaKey] : []), media: [] };
+      },
+    } as unknown as PoolContext;
+    let committed: PerceptionSnapshot | undefined;
+    const evidence = { commit: (snapshot: PerceptionSnapshot) => { committed = snapshot; } } as unknown as VisualEvidence;
+    await run(function* () {
+      const visual = yield* liveVisualAttention({ pool, store, evidence });
+      const snap = snapshotOf(roots, detail);
+      yield* visual.admitSnapshot(snap, 'a frame');
+      expect(committed).toBe(snap);
+    });
+  });
+
   it('skips an already-live snapshot and re-admits after liveness clears', async () => {
     const { store, roots, detail } = storeAndRoots();
     const live = new Set<string>();
@@ -161,7 +181,7 @@ describe('liveVisualAttention', () => {
       },
     } as unknown as PoolContext;
     await run(function* () {
-      const visual = yield* liveVisualAttention({ pool, store });
+      const visual = yield* liveVisualAttention({ pool, store, evidence: reportingEvidence });
       const snap = snapshotOf(roots, detail);
       const first = yield* visual.admitSnapshot(snap, 'frame');
       const second = yield* visual.admitSnapshot(snap, 'frame');
@@ -207,7 +227,7 @@ describe('liveVisualAttention', () => {
     const both = { ...first, observations: [first.observations[0]!, second.observations[0]!] } satisfies PerceptionSnapshot;
 
     await run(function* () {
-      const visual = yield* liveVisualAttention({ pool, store });
+      const visual = yield* liveVisualAttention({ pool, store, evidence: reportingEvidence });
       expect((yield* visual.admitSnapshot(both, 'both')).kind).toBe('admitted');
       expect(appends).toBe(1);
       const overlapping = yield* visual.admitSnapshot(second, 'reused');
@@ -232,7 +252,7 @@ describe('liveVisualAttention', () => {
       },
     } as unknown as PoolContext;
     await run(function* () {
-      const visual = yield* liveVisualAttention({ pool, store });
+      const visual = yield* liveVisualAttention({ pool, store, evidence: reportingEvidence });
       yield* visual.admitSnapshot(snapshotOf(roots, detail), 'full note', { alreadyLiveNote: 'short note' });
     });
     expect(seen).toEqual({ content: 'full note', reused: 'short note' });

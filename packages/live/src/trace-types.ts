@@ -4,7 +4,8 @@
  * @category Live
  */
 import type { LiveRetainedTrack } from '@lloyal-labs/binding';
-import type { AdmissionRecorded, AdmissionSuppressed } from './admission';
+import type { AdmissionRecorded, AdmissionSuppressed, AdmissionTrigger } from './admission';
+import type { ObservationCursor, SelectionProvenance } from './evidence';
 
 export {};
 
@@ -46,6 +47,8 @@ declare module '@lloyal-labs/lloyal-agents' {
     'perception:admission': AdmissionRecorded;
     /** A perception admission trigger was suppressed before snapshot selection or emission. */
     'perception:admissionSuppressed': { decision: AdmissionSuppressed };
+    /** A perception evaluation resolved its visual evidence and provenance. */
+    'perception:evaluation': { source: string; track: string; triggers: readonly AdmissionTrigger[]; selection: SelectionProvenance; through?: ObservationCursor };
     /** The channel is closed and `live:closed` is about to be said. */
     'stream:closed': { reason?: string; retained: readonly LiveRetainedTrack[]; retentionFailed?: readonly { track: string; error: string }[] };
   }
