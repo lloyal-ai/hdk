@@ -167,7 +167,7 @@ export interface ClosedTurnEntry {
 
 /** How the pool resolved one closed turn before scheduling it. */
 export type ClosedTurnPlan =
-  | { rail: 'token'; tokens: number[]; cells: number; content: string }
+  | { rail: 'token'; tokens: number[]; cells: number; content: string; alreadyLive: boolean }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
 export interface ClosedTurnRequest {
