@@ -14,14 +14,14 @@
 import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Agent } from './Agent';
-import type { FastForwardRefusal, SpawnRefusal } from './state';
+import type { FastForwardRefusal, RefusalReason } from './state';
 import type { SpawnOutcome } from './types';
 
 /** A spawn the pool could not seat, and why. Thrown from `PoolContext.spawn`;
  *  the shapes catch it and read `outcome`, so one refused inquiry does not end
  *  its siblings. A `dag` node lets it propagate: its dependents need it. */
 export class SpawnRefused extends Error {
-  constructor(readonly reason: SpawnRefusal, readonly outcome: SpawnOutcome, detail?: string) {
+  constructor(readonly reason: RefusalReason, readonly outcome: SpawnOutcome, detail?: string) {
     super(`useAgentPool: spawn${outcome.key !== undefined ? ` "${outcome.key}"` : ''} refused: ${reason}${detail ? ` — ${detail}` : ''}`);
     this.name = 'SpawnRefused';
   }
@@ -38,19 +38,24 @@ export class ExtensionRefused extends Error {
   }
 }
 
-/** A closed multimodal turn the spine had no room for (or the spine topology was held) once nothing could
- *  free it. Nothing was prefilled. Thrown from `PoolContext.appendClosedTurnToSpine`. */
+const CLOSED_TURN_REFUSAL: Record<RefusalReason, string> = {
+  pressure_init: 'nothing left to free KV',
+  no_sequence: 'no sequence is available',
+};
+
+/** A closed multimodal turn the spine could not admit once nothing could make progress. Nothing was prefilled.
+ *  Thrown from `PoolContext.appendClosedTurnToSpine`. */
 export class ClosedTurnRefused extends Error {
-  constructor(readonly cells: number) {
-    super(`useAgentPool: cannot fit closed multimodal spine turn (${cells} cells) — nothing left to free KV`);
+  constructor(readonly cells: number, readonly reason: RefusalReason) {
+    super(`useAgentPool: cannot admit closed multimodal spine turn (${cells} cells) — ${CLOSED_TURN_REFUSAL[reason]}`);
     this.name = 'ClosedTurnRefused';
   }
 }
 
-/** An eviction the spine topology never released, or that the native contract refused. Thrown from
- *  `PoolContext.evictMedia`; a refused admission has prefilled nothing and removed nothing. */
+/** A native eviction the contract refused. Thrown from `PoolContext.evictMedia`; a refused admission has
+ *  removed nothing. */
 export class EvictionRefused extends Error {
-  constructor(readonly reason: 'spine_held' | string, message = `useAgentPool: spine eviction refused: ${reason}`) {
+  constructor(readonly reason: string, message = `useAgentPool: spine eviction refused: ${reason}`) {
     super(message);
     this.name = 'EvictionRefused';
   }
@@ -69,7 +74,7 @@ export class FastForwardRefused extends Error {
  *  on its way to a seat that is not a refusal (`spawn_error`: the run fails with that error), or
  *  the pool closed before it was seated (`withdrawn`: the orchestrator was halted, or a sibling's
  *  throw ended the batch it was in). */
-export type SpawnFailure = SpawnRefusal | 'spawn_error' | 'withdrawn';
+export type SpawnFailure = RefusalReason | 'spawn_error' | 'withdrawn';
 
 export interface SpawnEntry {
   readonly index: number;
@@ -124,7 +129,7 @@ export class SpawnLedger {
 
   /** A spawn the pool could not seat. Before any agent, the entry settles as the refusal;
    *  for a heal, the original's failure stands. Returns the outcome either way. */
-  refuse(entry: SpawnEntry, reason: SpawnRefusal): SpawnOutcome {
+  refuse(entry: SpawnEntry, reason: RefusalReason): SpawnOutcome {
     return this.unseated(entry, reason);
   }
 

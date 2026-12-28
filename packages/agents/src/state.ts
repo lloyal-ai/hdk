@@ -112,10 +112,18 @@ export interface SpawnReplay {
   forkRevision: number;
 }
 
-/** Why a spawn was not seated. */
-export type SpawnRefusal = 'pressure_init' | 'no_sequence';
+/** Why queued work was refused. */
+export type RefusalReason = 'pressure_init' | 'no_sequence';
+/** Why queued work was deferred: a refusal reason, a capacity wait, or a topology wait.
+ *  Topology is a declared wait, not a refusal: the orchestrator's keep/prune releases a live fork. */
+export type DeferralReason = RefusalReason | 'capacity' | 'spine_held';
+/** One deferred request with the reason it was not admitted. */
+export interface DeferredRequest<T> { req: T; on: DeferralReason }
+/** Whether a deferred request can be refused once no progress is possible. Both lanes use this split:
+ *  capacity and held topology wait; pressure and missing sequences are refused. */
+export const isRefusable = (on: DeferralReason): on is RefusalReason => on === 'pressure_init' || on === 'no_sequence';
 /** A spawn the scheduler refused, or one whose fork failed at admission. */
-export interface RefusedSpawn { req: SpawnRequest; reason: SpawnRefusal; detail?: string }
+export interface RefusedSpawn { req: SpawnRequest; reason: RefusalReason; detail?: string }
 
 /** What a heal hands to the pool to forge its replacement from. */
 export interface Lineage {
@@ -351,6 +359,15 @@ export interface StallOutcome {
   drop: Drop | null;
 }
 
+/** A spine mutation that can be refused; evictions wait for topology instead of being refused by the scheduler. */
+export type RefusableSpineMutation = Exclude<SpineMutation, SpineEvictRequest | SpineEvictOldRequest>;
+
+/** A spine mutation rejected by the scheduler, with the reason it could not be admitted. */
+export interface RejectedSpineMutation {
+  req: RefusableSpineMutation;
+  reason: RefusalReason;
+}
+
 /**
  * What runs this tick — the scheduler's output. The phases are FIELDS;
  * `execute` runs them in one fixed order.
@@ -370,8 +387,8 @@ export interface Schedule {
   refusedSpawns: RefusedSpawn[];
   /** Spine appends and evictions admitted this tick, in request order. */
   spine: SpineMutation[];
-  /** Spine mutations that can never be admitted: no capacity, no sequence, or topology held. */
-  rejectedSpine: SpineMutation[];
+  /** Spine mutations that can never be admitted, with the reason they were deferred. */
+  rejectedSpine: RejectedSpineMutation[];
   /** Admitted items, in admission order. */
   prefills: PrefillItem[];
   /** Stall-break outcomes for items that could not be admitted, in item order. */

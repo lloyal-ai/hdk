@@ -1,3 +1,4 @@
+import type { RefusalReason } from './state';
 import type { ToolHistoryEntry } from './Agent';
 import type { AgentTurnRecord } from './replay';
 import type { Attachment } from '@lloyal-labs/media';
@@ -392,7 +393,7 @@ export interface TraceVocabulary {
   /** A note-only closed user turn appended on the token rail; replayable as text. */
   'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number }
   /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
-  'spine:closedTurnRefused': { cells: number }
+  'spine:closedTurnRefused': { cells: number; reason: RefusalReason }
   /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the
    *  spine left untouched. */
   'spine:closedTurnFailed': { cells: number; reason: string }

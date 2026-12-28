@@ -16,7 +16,7 @@ import {
   type PrefillOutcome, type Ladder, type DropReason, type SettleFailure,
   alive, classifyRc, isFatalRc, spawnCells, mutationRail, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
 } from './state';
-import { ClosedTurnRefused, EvictionRefused, ExtensionRefused, SpawnRefused } from './spawns';
+import { ClosedTurnRefused, ExtensionRefused, SpawnRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
 import type { PressureThresholds } from './types';
 
@@ -83,13 +83,10 @@ export class Applier {
       this.d.pending.items.push({ kind: 'toolResult', rail: 'token', agent: r.agent, tokens, toolName: r.tc.name, callId: r.callId, args: r.tc.arguments, result });
     }
     this.refuseSpawns(S.refusedSpawns);
-    for (const m of S.rejectedSpine) {
+    for (const { req: m, reason } of S.rejectedSpine) {
       if (m.discarded) continue;
       const rail = mutationRail(m);
-      if (rail === 'evict') {
-        this.d.emit.trace({ kind: 'spineEvictRefused', ...(m.kind === 'evict' ? { p0: m.p0, p1: m.p1 } : {}), reason: 'spine_held' });
-        m.reject(new EvictionRefused('spine_held'));
-      } else if (rail === 'token' && m.kind === 'append') {
+      if (rail === 'token' && m.kind === 'append') {
         this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
         m.reject(new ExtensionRefused(m.tokens.length));
       } else if (rail === 'token' && m.kind === 'assistant') {
@@ -97,8 +94,8 @@ export class Applier {
         m.reject(new Error('useAgentPool: assistant spine turn refused: pressure'));
       } else {
         const cells = m.kind === 'closedTurn' ? (m.plan?.cells ?? 0) : m.kind === 'append' ? m.tokens.length : 0;
-        this.d.emit.trace({ kind: 'closedTurnRefused', cells });
-        m.reject(new ClosedTurnRefused(cells));
+        this.d.emit.trace({ kind: 'closedTurnRefused', cells, reason });
+        m.reject(new ClosedTurnRefused(cells, reason));
       }
     }
   }

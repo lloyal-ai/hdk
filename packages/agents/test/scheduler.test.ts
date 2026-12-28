@@ -308,7 +308,28 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([ext]);
     expect(S.rejectedSpine).toEqual([]);
     S = scheduler().schedule(state([], 1000, {}, { spine: [ext] }), quiet);
-    expect(S.rejectedSpine).toEqual([ext]);
+    expect(S.rejectedSpine).toEqual([{ req: ext, reason: 'pressure_init' }]);
+  });
+
+  it('a closed turn deferred by a live fork stays queued until topology frees', () => {
+    const held = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    const tokens = Array(4).fill(1);
+    const request = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'token' as const, tokens, cells: tokens.length, content: 'frame' },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const waiting = scheduler({ spineHandle: 1 }).schedule(state([held], 8000, {}, { spine: [request] }), quiet);
+    expect(waiting.remaining.spine).toEqual([request]);
+    expect(waiting.rejectedSpine).toEqual([]);
+  });
+
+  it('a held-topology eviction waits for the spine instead of being refused', () => {
+    const held = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    const evict = { kind: 'evict' as const, p0: 1, p1: 2, resolve: () => {}, reject: () => {}, discarded: false };
+    const S = scheduler({ spineHandle: 1 }).schedule(state([held], 8000, {}, { spine: [evict] }), quiet);
+    expect(S.remaining.spine).toEqual([evict]);
+    expect(S.rejectedSpine).toEqual([]);
   });
 
   it('an extracting agent is finished when the room above the floor is gone, not only when its budget is spent', () => {
@@ -452,7 +473,7 @@ describe('DefaultScheduler.schedule', () => {
     const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([]);
-    expect(S.rejectedSpine).toEqual([req]);
+    expect(S.rejectedSpine).toEqual([{ req, reason: 'pressure_init' }]);
   });
 
   it('queued work belongs to an agent still awaiting it: a cancelled owner from an earlier tick gets no dispatch, no retry, no item', () => {

@@ -113,8 +113,9 @@ export interface PoolContext {
    * media inputs; keyed entries whose media is already live are skipped. When every keyed entry is already live,
    * nothing is appended and the outcome reports `alreadyLive: true`, `moved: 0`. The pool prices the resolved
    * turn (token vs media), stages only fresh attachments, takes a sequence only for media, and defers while spine
-   * topology is held. `audioLimits` is required when inputs include audio. Refused with `ClosedTurnRefused` when
-   * nothing can free it; a failed carrier prefill leaves the spine untouched.
+   * topology is held; it waits for the orchestrator to release the live fork, so a caller must not await it while
+   * its own work holds the spine. `audioLimits` is required when inputs include audio. Refused with
+   * `ClosedTurnRefused` when nothing can free it; a failed carrier prefill leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,
@@ -123,17 +124,17 @@ export interface PoolContext {
   ): Operation<ClosedTurnOutcome>;
 
   /**
-   * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Deferred while spine
-   * topology is held; refused with `EvictionRefused` when it can never be admitted, or with the native branch
-   * error when the native contract refuses the span. Nothing is removed on refusal.
+   * Evict one exact media span from the spine, on the same ordered spine-mutation lane. Waits while spine topology
+   * is held, so a caller must not await it while its own work holds the spine. Refused with `EvictionRefused` when
+   * the native contract refuses the span; nothing is removed on refusal.
    */
   evictMedia(p0: number, p1: number): Operation<number>;
 
   /**
    * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
    * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
-   * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,
-   * and pool-closed errors propagate.
+   * eviction lane. It waits while spine topology is held, so a caller must not await it while its own work holds
+   * the spine. Per-span native refusals are returned as outcomes; pool-closed errors propagate.
    */
   evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
 

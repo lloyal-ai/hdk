@@ -9,8 +9,9 @@ import { decideBeforeAdmit, type Frame } from './hooks';
 import { type ContextPressure } from './pressure';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
-  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches, mutationCells, mutationRail, spineHeld,
+  type StallOutcome, type Drop, type SpawnRequest, type RefusalReason, type RefusableSpineMutation, type RejectedSpineMutation,
+  type DeferredRequest, type DeferralReason, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
+  leases, keepsStretches, mutationCells, mutationRail, spineHeld, isRefusable, isEvictionMutation,
 } from './state';
 
 /**
@@ -176,7 +177,7 @@ export class DefaultScheduler implements Scheduler {
     let spent = 0;
     let sequences = state.sequences;
     let seated = state.agents.filter(alive).length;
-    const waitingSpawns: { req: SpawnRequest; on: SpawnRefusal | 'capacity' }[] = [];
+    const waitingSpawns: DeferredRequest<SpawnRequest>[] = [];
     for (const req of pending.spawns) {
       if (req.discarded) continue;   // nobody awaits it, and no fork was made: nothing to give back
       const cost = spawnCells(req);
@@ -217,31 +218,44 @@ export class DefaultScheduler implements Scheduler {
     // Token appends write a direct suffix and are priced against headroom. Media appends take one sequence
     // and, like evictions, need the spine topology free (`spineHeld`); at most one topology-changing mutation
     // is admitted per tick so a carrier fork/eviction never sees another one's landing. A deferred mutation
-    // stops the lane so request order is preserved.
+    // stops the lane so request order is preserved. A topology-deferred mutation waits for the orchestrator's
+    // keep/prune to release the live fork; pressure and sequence deferrals follow the shared liveness rule.
     const spineHandle = this.opts.spineHandle;
-    const deferredSpine: SpineMutation[] = [];
     const spineIsHeld = spineHandle !== undefined
       && spineHeld(state.agents, [...pending.spawns, ...S.spawns], spineHandle);
     let topologyMoved = false;
+    type SpineDeferral =
+      | { req: SpineMutation; on: 'spine_held' }
+      | { req: RefusableSpineMutation; on: RefusalReason };
+    let deferredSpine: SpineDeferral | undefined;
+    const deferralOf = (
+      req: SpineMutation,
+      rail: ReturnType<typeof mutationRail>,
+      cost: number,
+    ): SpineDeferral | undefined => {
+      if (isEvictionMutation(req)) return topologyMoved || spineIsHeld ? { req, on: 'spine_held' } : undefined;
+      if (rail === 'token') {
+        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld)) return { req, on: 'spine_held' };
+        if (!Number.isFinite(cost) || cost > headroom) return { req, on: 'pressure_init' };
+        return undefined;
+      }
+      if (rail === 'media') {
+        if (topologyMoved || spineIsHeld) return { req, on: 'spine_held' };
+        if (!Number.isFinite(cost) || cost > headroom) return { req, on: 'pressure_init' };
+        if (sequences < 1) return { req, on: 'no_sequence' };
+        return undefined;
+      }
+      throw new Error(`scheduler: unknown spine rail for ${req.kind}`);
+    };
     for (let i = 0; i < pending.spine.length; i++) {
       const req = pending.spine[i]!;
       if (req.discarded) continue;
       const cost = mutationCells(req);
       const rail = mutationRail(req);
-      let admit = true;
-      if (rail === 'evict') {
-        if (topologyMoved || spineIsHeld) admit = false;
-      } else if (rail === 'token') {
-        // A closed turn's token plan depends on liveness and the spine topology; defer it behind either.
-        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld)) admit = false;
-        if (!Number.isFinite(cost) || cost > headroom) admit = false;
-      } else if (rail === 'media') {
-        if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
-      } else {
-        admit = false;
-      }
-      if (!admit) {
-        for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
+      const deferral = deferralOf(req, rail, cost);
+      if (deferral) {
+        deferredSpine = deferral;
+        remaining.spine.push(...pending.spine.slice(i + 1).filter((rest) => !rest.discarded));
         break;
       }
       S.spine.push(req);
@@ -389,9 +403,14 @@ export class DefaultScheduler implements Scheduler {
     // decisions, which become prunes or replacement items next tick — and is
     // rejected once nothing can make progress, so the orchestrator hears why
     // instead of hanging.
-    if (deferredSpine.length > 0) {
-      if (progress || S.stall.length > 0) remaining.spine.push(...deferredSpine);
-      else S.rejectedSpine.push(...deferredSpine);
+    const refusableNow = (on: DeferralReason): on is RefusalReason =>
+      isRefusable(on) && !progress && S.stall.length === 0;
+    if (deferredSpine) {
+      if (deferredSpine.on !== 'spine_held' && refusableNow(deferredSpine.on)) {
+        S.rejectedSpine.push({ req: deferredSpine.req, reason: deferredSpine.on });
+      } else {
+        remaining.spine.unshift(deferredSpine.req);
+      }
     }
     // A waiting spawn follows the same rule, in request order: carried while the
     // pool can still free what it lacks — an agent finishing gives back its
@@ -399,8 +418,8 @@ export class DefaultScheduler implements Scheduler {
     // and refused, naming what it lacked, once nothing can. Retained ancestors
     // holding every sequence end here instead of waiting forever.
     for (const { req, on } of waitingSpawns) {
-      if (on === 'capacity' || progress || S.stall.length > 0) remaining.spawns.push(req);
-      else S.refusedSpawns.push({ req, reason: on });
+      if (refusableNow(on)) S.refusedSpawns.push({ req, reason: on });
+      else remaining.spawns.push(req);
     }
 
     // 5. Close: the orchestrator is done, every agent is final and nothing
