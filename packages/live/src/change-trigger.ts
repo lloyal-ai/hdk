@@ -22,7 +22,7 @@ export interface ChangeTriggerPolicy {
   readonly cooldownMs?: number;
 }
 
-/** The session default: change-triggered speculation with a 2s cooldown. */
+/** The session default: change triggers with a 2s cooldown. */
 export const DEFAULT_CHANGE_TRIGGER_POLICY: ChangeTriggerPolicy = { cooldownMs: 2_000 };
 
 export interface ChangeTrigger {
@@ -150,7 +150,7 @@ export function createChangeTriggerPolicy(policy: ChangeTriggerPolicy): ChangeTr
         ...(observation.changedAtMs !== undefined ? { changedAtMs: observation.changedAtMs } : {}),
         reason,
       };
-      const request: ChangeTriggerRequest = { id: `adm-${nextRequest++}`, trigger };
+      const request: ChangeTriggerRequest = { id: `trg-${nextRequest++}`, trigger };
       if (options.debounceMs > 0) {
         const token = nextPendingToken++;
         pending.set(track, { request, token, source, track, atMs });

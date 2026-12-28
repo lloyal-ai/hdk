@@ -110,7 +110,7 @@ describe('stream perception wiring', () => {
     });
   });
 
-  it('closes the admission subscription and cancels pending debounce when the stream closes', async () => {
+  it('closes the trigger subscription and cancels pending debounce when the stream closes', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'live-perception-stream-'));
     folders.push(folder);
     const store = new FileAttachmentStore(folder);

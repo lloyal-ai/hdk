@@ -60,7 +60,7 @@ const live = yield* useLiveCommands({
 
 What is heard is transcribed under the harness's own policy, passed beside `wire`: `bias` reads the words that matter when a track starts, and `transcript` corrects what was heard before it is recorded or said.
 
-## Live perception and admission policy
+## Live perception and change triggers
 
 `useLiveCommands` can carry a stream's observation window through `perception`. Its `triggerPolicy` decides when gated video observations emit a change trigger, using `source`, `minChangedPixels`, `triggerOnTrackStart`, `debounceMs`, and `cooldownMs` controls (the default session policy uses a 2s cooldown). A join handler reads `context.perception` for recent observations, transcripts, the current frame and the observed-through watermark, and `context.triggers.requests` for latest-per-track change triggers. `liveVisualAttention.admitObservation` admits one observation with its model-facing note to the pool spine, and the harness owns the rolling eviction policy. Trigger events are traced as `perception:trigger` and `perception:triggerSuppressed`.
 

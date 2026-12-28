@@ -37,7 +37,7 @@ function harness(policy: ChangeTriggerPolicy = { cooldownMs: 0 }) {
   return { policyState, events, observe, emit, requests };
 }
 
-describe('change trigger admission policy', () => {
+describe('change trigger policy', () => {
   it('emits a change trigger for the first observation of a track', () => {
     const h = harness();
     const decision = h.observe(observation({ changedPixels: 100 }));
