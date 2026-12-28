@@ -22,7 +22,8 @@ import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
-import { FastForwardRefused, SpineCommitRefused } from './refusals';
+import { FastForwardRefused } from './refusals';
+import { refuseCommit, failCommit, traceCommitRefused } from './spine-commit';
 import type { SpawnLedger } from './spawns';
 import type { EntailmentScorer } from './scorer';
 import type { TraceWriter } from './trace-writer';
@@ -430,7 +431,7 @@ export class Executor {
     if (req.kind === 'assistant') return yield* this.appendSpineAssistant(req);
     const plan = req.plan;
     if (!plan) {
-      req.reject(new Error('closedTurn: request was scheduled without a plan'));
+      failCommit(this.d.emit, req, new Error('closedTurn: request was scheduled without a plan'));
       return;
     }
     if (plan.rail === 'media') yield* this.appendSpineMedia(req);
@@ -441,8 +442,6 @@ export class Executor {
   private *carrierCommit<T>(
     req: ClosedTurnRequest | AssistantAppendRequest,
     spec: {
-      mutation: 'assistant' | 'closedTurn';
-      cells: number;
       prefill(carrier: Branch): Operation<T>;
       settle(result: T, moved: number): void;
     },
@@ -458,9 +457,7 @@ export class Executor {
         const result = yield* spec.prefill(carrier);
         if (req.discarded) return;
         if (req.expected && parentChanged(d.spine, req.expected.position, req.expected.revision)) {
-          const refusal = new SpineCommitRefused('spine_moved');
-          req.reject(refusal);
-          d.emit.trace({ kind: 'commitRefused', mutation: spec.mutation, cells: spec.cells, reason: refusal.reason });
+          refuseCommit(d.emit, req, 'spine_moved');
           return;
         }
         const before = d.spine.position;
@@ -468,9 +465,7 @@ export class Executor {
         const moved = d.spine.position - before;
         spec.settle(result, moved);
       } catch (err) {
-        const e = toError(err);
-        req.reject(e);
-        d.emit.trace({ kind: 'commitFailed', mutation: spec.mutation, cells: spec.cells, reason: e.message });
+        failCommit(d.emit, req, toError(err));
       }
     });
   }
@@ -479,7 +474,6 @@ export class Executor {
   private *appendSpineAssistant(req: AssistantAppendRequest): Operation<void> {
     const d = this.d;
     yield* this.carrierCommit(req, {
-      mutation: 'assistant', cells: req.tokens.length,
       prefill: function* (carrier) {
         yield* prefill(d.store, [[carrier, req.tokens]]);
       },
@@ -495,11 +489,10 @@ export class Executor {
     const d = this.d;
     const plan = req.plan;
     if (!plan || plan.rail !== 'token') {
-      req.reject(new Error('closedTurn: request was scheduled without a token plan'));
+      failCommit(d.emit, req, new Error('closedTurn: request was scheduled without a token plan'));
       return;
     }
     yield* this.carrierCommit(req, {
-      mutation: 'closedTurn', cells: plan.cells,
       prefill: function* (carrier) {
         yield* prefill(d.store, [[carrier, plan.tokens]]);
       },
@@ -515,11 +508,10 @@ export class Executor {
     const d = this.d;
     const plan = req.plan;
     if (!plan || plan.rail !== 'media') {
-      req.reject(new Error('closedTurn: request was scheduled without a media plan'));
+      failCommit(d.emit, req, new Error('closedTurn: request was scheduled without a media plan'));
       return;
     }
     yield* this.carrierCommit(req, {
-      mutation: 'closedTurn', cells: plan.cells,
       prefill: function* (carrier) {
         const prefillStarted = performance.now();
         const [result] = yield* prefillMultimodal(d.store, [[carrier, plan.delta]]);
@@ -564,9 +556,7 @@ export class Executor {
     try {
       d.spine.evictSync(p0, p1);
     } catch (err) {
-      const reason = toError(err).message;
-      d.emit.trace({ kind: 'commitRefused', mutation: 'evict', cells: 0, reason: 'native', p0, p1, error: reason });
-      return { ok: false, reason };
+      return { ok: false, reason: toError(err).message };
     }
     const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     const cells = Math.max(0, before - after);
@@ -580,7 +570,7 @@ export class Executor {
     if (result.ok) {
       this.d.mediaPlacements.prune(mediaLiveness(this.d.spine.ledger, this.d.spine.floor));
       req.resolve(result.cells);
-    } else req.reject(new SpineCommitRefused('native', result.reason));
+    } else refuseCommit(this.d.emit, req, 'native', result.reason);
   }
 
   /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
@@ -595,7 +585,10 @@ export class Executor {
     for (const span of spans) {
       const result = yield* this.evictSpan(span.p0, span.p1);
       if (result.ok) evicted.push({ ...span, cells: result.cells });
-      else refused.push({ ...span, reason: result.reason });
+      else {
+        refused.push({ ...span, reason: result.reason });
+        traceCommitRefused(d.emit, { mutation: 'evict', cells: 0, reason: 'native', p0: span.p0, p1: span.p1, error: result.reason });
+      }
     }
     if (evicted.length > 0) d.mediaPlacements.prune(mediaLiveness(d.spine.ledger, d.spine.floor));
     req.resolve({ evicted, refused });

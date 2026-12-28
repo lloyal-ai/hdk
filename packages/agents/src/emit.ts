@@ -396,3 +396,4 @@ export function writeTrace(writer: TraceWriter, parentTraceId: TraceId | null, b
     ...rest,
   } as TraceEvent);
 }
+

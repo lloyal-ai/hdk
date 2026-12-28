@@ -7,6 +7,7 @@ import type { AgentPolicy, PolicyConfig } from './AgentPolicy';
 import type { Tool } from './Tool';
 import { TOOL_IMAGE_ERROR_KEY } from './Tool';
 import type { Emitter, Transition } from './emit';
+import { refuseCommit } from './spine-commit';
 import { decideBeforeDispatch, decideOnReturn, AUTH_REJECT_GUARD, type Frame, type Resolved } from './hooks';
 import { captured, salvageTerminalResult } from './capture';
 import { ContextPressure } from './pressure';
@@ -14,9 +15,9 @@ import { recoveryFor, nudgeItem } from './scheduler';
 import {
   type Schedule, type Outputs, type Pending, type Drop, type Recovery, type PrefillItem, type RefusedSpawn,
   type PrefillOutcome, type Ladder, type DropReason, type SettleFailure,
-  alive, classifyRc, isFatalRc, spawnCells, mutationCells, mutationRail, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
+  alive, classifyRc, isFatalRc, spawnCells, mutationRail, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
 } from './state';
-import { SpawnRefused, SpineCommitRefused } from './refusals';
+import { SpawnRefused } from './refusals';
 import type { SpawnLedger } from './spawns';
 import type { PressureThresholds } from './types';
 
@@ -84,14 +85,7 @@ export class Applier {
     }
     this.refuseSpawns(S.refusedSpawns);
     for (const { request: m, reason } of S.rejectedSpine) {
-      if (m.discarded) continue;
-      const cells = mutationCells(m);
-      this.d.emit.trace({
-        kind: 'commitRefused', mutation: m.kind, cells: Number.isFinite(cells) ? cells : 0, reason,
-        ...(m.kind === 'append' ? { userContent: m.userContent } : {}),
-        ...(m.kind === 'evict' ? { p0: m.p0, p1: m.p1 } : {}),
-      });
-      m.reject(new SpineCommitRefused(reason));
+      if (!m.discarded) refuseCommit(this.d.emit, m, reason);
     }
   }
 
