@@ -178,28 +178,27 @@ export class DefaultScheduler implements Scheduler {
     const budgetForSpine = (admission: SpineAdmission): number => spineBudget(P0, admission) - reserved;
     const fitsSerial = (cells: number): boolean => cells <= budgetForItem('report');
     const spineHandle = this.opts.spineHandle;
-    let topologyMoved = false;
+    let spineClaim: 'forked' | 'moved' | undefined;
     type SpineDeferral =
       | { req: SpineMutation; on: 'spine_held' }
       | { req: RefusableSpineMutation; on: RefusalReason };
     let deferredSpine: SpineDeferral | undefined;
     const deferredTail: SpineMutation[] = [];
-    const spineIsHeld = (admittedSpawns: readonly SpawnRequest[]): boolean => spineHandle !== undefined
-      && spineHeld(state.agents, [...pending.spawns, ...admittedSpawns], spineHandle);
     const deferralOf = (
       req: SpineMutation,
       rail: ReturnType<typeof mutationRail>,
       cost: number,
       budget: number,
+      held: boolean,
     ): SpineDeferral | undefined => {
-      if (isEvictionMutation(req)) return topologyMoved || spineIsHeld(S.spawns) ? { req, on: 'spine_held' } : undefined;
+      if (isEvictionMutation(req)) return held ? { req, on: 'spine_held' } : undefined;
       if (rail === 'token') {
-        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld(S.spawns))) return { req, on: 'spine_held' };
+        if (req.kind === 'closedTurn' && held) return { req, on: 'spine_held' };
         if (!Number.isFinite(cost) || cost > budget) return { req, on: 'pressure_init' };
         return undefined;
       }
       if (rail === 'media') {
-        if (topologyMoved || spineIsHeld(S.spawns)) return { req, on: 'spine_held' };
+        if (held) return { req, on: 'spine_held' };
         if (!Number.isFinite(cost) || cost > budget) return { req, on: 'pressure_init' };
         if (sequences < 1) return { req, on: 'no_sequence' };
         return undefined;
@@ -213,6 +212,13 @@ export class DefaultScheduler implements Scheduler {
     let serialInFlight = state.agents.some(a => a.extracting && a.recoverySerial && a.status === 'active');
     const admitSpawn = (req: SpawnRequest): void => {
       if (req.discarded) return;   // nobody awaits it, and no fork was made: nothing to give back
+      if (spineHandle !== undefined && req.parent.handle === spineHandle) {
+        if (spineClaim === 'moved') {
+          waitingSpawns.push({ req, on: 'spine_held' });
+          return;
+        }
+        if (spineClaim === undefined) spineClaim = 'forked';
+      }
       const cost = spawnCells(req);
       if (cost > budgetForItem('background')) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
       if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); return; }
@@ -236,15 +242,16 @@ export class DefaultScheduler implements Scheduler {
       if (deferredSpine) { deferredTail.push(req); return; }
       const cost = mutationCells(req);
       const rail = mutationRail(req);
-      const deferral = deferralOf(req, rail, cost, budgetForSpine(admission));
+      const held = spineClaim !== undefined || spineHeld(state.agents, spineHandle);
+      const deferral = deferralOf(req, rail, cost, budgetForSpine(admission), held);
       if (deferral) { deferredSpine = deferral; return; }
       S.spine.push(req);
       if (rail === 'evict') {
-        topologyMoved = true;
+        spineClaim = 'moved';
       } else if (rail === 'token') {
         reserved += cost; spentCells += cost;
       } else {
-        reserved += cost; spentCells += cost; sequences -= 1; topologyMoved = true;
+        reserved += cost; spentCells += cost; sequences -= 1; spineClaim = 'moved';
       }
     };
     const runAdmission = (entry: AdmissionEntry): void => {
