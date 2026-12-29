@@ -7,7 +7,7 @@ import { RECOVERY_PROMPT_OVERHEAD } from './AgentPolicy';
 import type { Tool } from './Tool';
 import { decideBeforeAdmit, type Frame } from './hooks';
 import type { ContextPressure } from './pressure';
-import { admitSpineMutation, claimSpawn, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission, type SpineClaim } from './admission';
+import { admitSpineMutation, claimSpawn, fits, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission, type SpineClaim } from './admission';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation, type SpineAdmission,
   type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, type SpawnDeferral, emptyPending, isRetryableSpawnDeferral, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
@@ -174,7 +174,7 @@ export class DefaultScheduler implements Scheduler {
     let sequences = state.sequences;
     let seated = state.agents.filter(alive).length;
     const budgetForItem = (admission: ItemAdmission): number => itemBudget(P0, admission) - reserved;
-    const fitsSerial = (cells: number): boolean => cells <= budgetForItem('report');
+    const fitsSerial = (cells: number): boolean => fits(cells, budgetForItem('report'));
     const spineHandle = this.opts.spineHandle;
     let spineClaim: SpineClaim;
     let deferredSpine: SpineMutation | undefined;
@@ -193,7 +193,7 @@ export class DefaultScheduler implements Scheduler {
       }
       spineClaim = claim.claim;
       const cost = spawnCells(req);
-      if (cost > budgetForItem('working')) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
+      if (!fits(cost, budgetForItem('working'))) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
       if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); return; }
       if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); return; }
       S.spawns.push(req); reserved += cost; spentCells += cost; sequences -= leases(req); seated++;
@@ -207,7 +207,7 @@ export class DefaultScheduler implements Scheduler {
         remaining.items.push(it); return;
       }
       const cost = itemCost(admission, cells, a.recoveryBudget);
-      if (cost > budgetForItem(admission)) { deferred.push(it); return; }
+      if (!fits(cost, budgetForItem(admission))) { deferred.push(it); return; }
       S.prefills.push(it); reserved += cost; spentCells += cells;
       if (admission === 'serialReport') serialInFlight = true;
     };

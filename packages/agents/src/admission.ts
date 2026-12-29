@@ -1,6 +1,11 @@
 import type { ContextPressure } from './pressure';
 import { mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation } from './state';
 
+/** Whether an admission cost fits its budget: finite and within budget, with zero always free. */
+export function fits(cost: number, budget: number): boolean {
+  return cost === 0 || (Number.isFinite(cost) && cost <= budget);
+}
+
 /** Spine-lane preemption rule: only a foreground closed turn preempts. */
 export const spineAdmissionRules = {
   foreground: { preempts: true, budget: 'foregroundHeadroom' },
@@ -67,12 +72,12 @@ const spineRailRules = {
   token: {
     defer: (req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
       (req.kind === 'closedTurn' && ctx.claimed)
-      || !Number.isFinite(cost) || cost > budget,
+      || !fits(cost, budget),
     spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: 0, movesTopology: false }),
   },
   media: {
     defer: (_req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
-      ctx.claimed || !Number.isFinite(cost) || cost > budget || ctx.sequences < 1,
+      ctx.claimed || !fits(cost, budget) || ctx.sequences < 1,
     spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: -1, movesTopology: true }),
   },
   evict: {

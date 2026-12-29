@@ -611,4 +611,15 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spawns).toEqual([spawn]);
   });
 
+  it('admits an already-live closed turn with zero cells even when headroom is negative', () => {
+    const request = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'token' as const, tokens: [], cells: 0, content: 'frame', alreadyLive: true },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const S = scheduler().schedule(state([agent(1)], 1000, {}, { spine: [request] }), quiet);
+    expect(S.spine).toEqual([request]);
+    expect(S.rejectedSpine).toEqual([]);
+  });
+
 });
