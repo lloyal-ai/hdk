@@ -528,6 +528,30 @@ describe('spine closed multimodal intake and media eviction', () => {
     expect(formatResult('I42', I42_noLeakedBranches(run))).toBe('I42: ok');
   });
 
+  it('re-admits a duplicate keyed observation after an earlier queued eviction', async () => {
+    let duplicate: { moved: number; alreadyLive: boolean; admittedKeys: readonly string[] } | undefined;
+    let evicted = false;
+    const orchestrate = function* (ctx: PoolContext): Operation<void> {
+      yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'obs-1' }]);
+      const media = ctx.spine.ledger.find((record) => record.kind === 'media')!;
+      const evict = yield* spawn(function* () {
+        yield* ctx.evictMedia(media.p0, media.p1);
+        evicted = true;
+      });
+      const duplicateTurn = yield* spawn(function* () {
+        duplicate = yield* ctx.appendClosedTurnToSpine('keyed frame', [{ input: image, mediaKey: 'obs-1' }]);
+      });
+      yield* evict;
+      yield* duplicateTurn;
+    };
+    const run = await runPool({ scripts: [], policy, orchestrate, taskCount: 0 });
+    expect(evicted).toBe(true);
+    expect(duplicate?.alreadyLive).toBe(false);
+    expect(duplicate?.admittedKeys).toEqual(['obs-1']);
+    expect(run.ctx.multimodalPrefills).toHaveLength(2);
+    expect(run.traceEvents.filter((e) => e.type === 'spine:closedTurn')).toHaveLength(2);
+  });
+
   it('tracks each key against its own landed span across partial eviction', async () => {
     const orchestrate = function* (ctx: PoolContext): Operation<void> {
       const first = yield* ctx.appendClosedTurnToSpine('keyed pair', [

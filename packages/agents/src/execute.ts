@@ -427,13 +427,15 @@ export class Executor {
       if (batch.length === 0) continue;
       const tokens = batch.flatMap((m) => m.tokens);
       const before = d.spine.position;
-      try {
-        yield* prefill(d.store, [[d.spine, tokens]]);
-      } catch (err) {
-        const e = toError(err);
-        for (const m of batch) m.req.reject(e);
-        out.fatal = { err };
-        return;
+      if (tokens.length > 0) {
+        try {
+          yield* prefill(d.store, [[d.spine, tokens]]);
+        } catch (err) {
+          const e = toError(err);
+          for (const m of batch) m.req.reject(e);
+          out.fatal = { err };
+          return;
+        }
       }
       let positionAfter = before;
       for (const m of batch) {
@@ -445,6 +447,8 @@ export class Executor {
         } else if (m.kind === 'assistant') {
           d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter });
           m.req.resolve(m.tokens.length);
+        } else if (m.plan.alreadyLive) {
+          m.req.resolve({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] });
         } else {
           d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });
           m.req.resolve({ moved: m.tokens.length, alreadyLive: false, admittedKeys: [], media: [] });

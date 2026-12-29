@@ -537,11 +537,9 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
               && req.planEntryIndexes.every((index, position) => index === freshIndexes[position])) return;
           if (req.entries.length === 0) {
             const tokens = buildUserDelta(ctx, req.content, { closed: true }).tokens;
-            req.plan = { rail: 'token', tokens, cells: tokens.length, content: req.content };
+            req.plan = { rail: 'token', tokens, cells: tokens.length, content: req.content, alreadyLive: false };
           } else if (fresh.length === 0) {
-            req.resolve({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] });
-            req.discarded = true;
-            return;
+            req.plan = { rail: 'token', tokens: [], cells: 0, content: req.content, alreadyLive: true };
           } else {
             const delta = buildUserDeltaMultimodal(ctx, req.content, fresh.map(({ entry }) => entry.input), {
               closed: true,
