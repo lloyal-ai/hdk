@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createQueue, run, sleep } from 'effection';
 import type { Attachment } from '@lloyal-labs/media';
 import { openLivePerception, perceptionView } from '../src/perception';
-import { createTrackLifecycle } from '../src/track-lifecycle';
 import type { LiveFact, LiveStream } from '../src/stream';
 
 const root = (name: string): Attachment => ({
@@ -38,7 +37,7 @@ describe('LivePerception', () => {
       },
     );
     await run(function* () {
-      const p = yield* openLivePerception(h.stream, h.facts, {}, createTrackLifecycle());
+      const p = yield* openLivePerception(h.stream, h.facts, {});
       h.emit({ type: 'frames', track: 'screen', roots: [root('old')], times: [0], detail: root('old-detail') } as LiveFact);
       h.videoTracks.delete('screen');
       h.emit({ type: 'frames', track: 'screen-2', roots: [root('new')], times: [100], detail: root('new-detail') } as LiveFact);
@@ -55,7 +54,7 @@ describe('LivePerception', () => {
     const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
     const h = streamOf({ camera }, { camera });
     await run(function* () {
-      const p = yield* openLivePerception(h.stream, h.facts, {}, createTrackLifecycle());
+      const p = yield* openLivePerception(h.stream, h.facts, {});
       const view = perceptionView(p);
       expect(Object.keys(view).sort()).toEqual([
         'current', 'latestThrough', 'observedThrough', 'recentObservations', 'recentTranscripts',
@@ -71,7 +70,7 @@ describe('LivePerception', () => {
     const user = { source: 'audio', startedAt: 1_000, sampleRate: 16_000 };
     const h = streamOf({ camera, user }, { camera });
     await run(function* () {
-      const p = yield* openLivePerception(h.stream, h.facts, {}, createTrackLifecycle());
+      const p = yield* openLivePerception(h.stream, h.facts, {});
       h.emit({ type: 'frames', track: 'camera', roots: [root('newer')], times: [2_000], detail: root('newer-detail') } as LiveFact);
       h.emit({ type: 'frames', track: 'camera', roots: [root('older')], times: [1_000], detail: root('older-detail') } as LiveFact);
       h.emit({ type: 'heard', id: 'heard-1', track: 'user', text: 'hello', startSample: 16_000, endSample: 32_000 } as LiveFact);
@@ -89,13 +88,11 @@ describe('LivePerception', () => {
     const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
     const h = streamOf({ camera }, { camera });
     await run(function* () {
-      const trackLifecycle = createTrackLifecycle();
-      const p = yield* openLivePerception(h.stream, h.facts, {}, trackLifecycle);
+      const p = yield* openLivePerception(h.stream, h.facts, {});
       h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [1_000], detail: root('detail') } as LiveFact);
       yield* flush();
       expect(p.current('camera')).toBeDefined();
       h.videoTracks.delete('camera');
-      trackLifecycle.end('camera');
       h.emit({ type: 'end', track: 'camera' } as LiveFact);
       yield* flush();
       expect(p.observedThrough('camera', 'camera')).toBe(-Infinity);
@@ -109,7 +106,7 @@ describe('LivePerception', () => {
     const screen = { source: 'screen', startedAt: 10_000, sampleRate: 16_000 };
     const h = streamOf({ camera, screen }, { camera, screen });
     await run(function* () {
-      const p = yield* openLivePerception(h.stream, h.facts, { maxObservations: 1 }, createTrackLifecycle());
+      const p = yield* openLivePerception(h.stream, h.facts, { maxObservations: 1 });
       h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [0], detail: root('cam-detail') } as LiveFact);
       h.emit({ type: 'frames', track: 'screen', roots: [root('scr')], times: [0], detail: root('scr-detail') } as LiveFact);
       yield* flush();
@@ -118,4 +115,20 @@ describe('LivePerception', () => {
       expect(p.current('camera', 'camera')?.track).toBe('camera');
     });
   });
+  it('clears a track when its end fact is replayed after buffered frames', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [1_000], detail: root('detail') } as LiveFact);
+    h.emit({ type: 'end', track: 'camera' } as LiveFact);
+    h.videoTracks.delete('camera');
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts, {});
+      yield* flush();
+      yield* flush();
+      expect(p.current('camera')).toBeUndefined();
+      expect(p.recentObservations()).toEqual([]);
+      expect(p.observedThrough('camera', 'camera')).toBe(-Infinity);
+    });
+  });
+
 });

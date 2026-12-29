@@ -610,7 +610,7 @@ export function* serveStream(
         }
         return observeTrigger?.(event);
       },
-    }, trackLifecycle);
+    });
     yield* perception.start();
   }
   // Place join last in the race so LIFO teardown halts join (its speaks and hushes) before voices releases
