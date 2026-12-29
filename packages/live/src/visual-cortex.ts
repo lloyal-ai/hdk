@@ -2,8 +2,8 @@
  * A rolling visual cortex over a live perception observation stream and a pool spine.
  *
  * The cortex owns the generic perception-to-attention lifecycle: admitting each coalesced observation with its
- * model-facing note at a safe point, rolling old media out, and tracking the admitted watermark for turns and
- * triggers. The harness supplies the note and reacts to the resulting events.
+ * model-facing note at a commit-safe point, rolling old media out, and tracking the admitted watermark per track
+ * for turns and triggers. The harness supplies the note and reacts to the resulting events.
  *
  * @category Live
  */
@@ -15,6 +15,8 @@ import type { AttachmentStore } from '@lloyal-labs/media';
 import type { FrameObservation } from './hot-window';
 import { liveVisualAttention } from './visual';
 import type { VisualAdmission } from './visual';
+import { createWatermark } from './watermark';
+import type { TrackEnds } from './track-lifecycle';
 
 /** One observation's admission outcome, for harness trace and metrics. */
 export interface VisualCortexEvent {
@@ -28,6 +30,8 @@ export interface VisualCortexOptions {
   readonly pool: PoolContext;
   /** Latest unread observation per track, composed by the stream for the join. */
   readonly observations: Subscription<FrameObservation, void>;
+  /** Stream-owned track-end lifecycle, so watermarks and pending work are forgotten with the track. */
+  readonly trackEnds: TrackEnds;
   readonly store?: AttachmentStore;
   /** Newest live media records kept in the rolling visual region. Defaults to 6. */
   readonly keep?: number;
@@ -38,10 +42,10 @@ export interface VisualCortexOptions {
 }
 
 export interface VisualCortex {
-  /** Latest observation end time admitted into the spine. */
-  admittedThrough(): number;
-  /** Wait until the cortex admits through `atMs`; false when the cortex ends first. */
-  waitFor(atMs: number): Operation<boolean>;
+  /** Latest admitted observation end time, globally or for one track. */
+  admittedThrough(track?: string): number;
+  /** Wait until the cortex admits through `atMs` for the track; false when the track ends or the cortex closes first. */
+  waitFor(atMs: number, track?: string): Operation<boolean>;
 }
 
 export function liveVisualCortex(options: VisualCortexOptions): Operation<VisualCortex> {
@@ -51,24 +55,31 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
       pool: options.pool,
       ...(options.store ? { store: options.store } : {}),
     });
-    let admittedMs = -Infinity;
     let closed = false;
-    const waiters: { atMs: number; resolve: (admitted: boolean) => void }[] = [];
-    const mark = (endMs: number): void => {
-      if (endMs > admittedMs) admittedMs = endMs;
+    const admitted = createWatermark();
+    const ended = (track: string): boolean => options.trackEnds.ended(track);
+    const waiters: { atMs: number; track?: string; resolve: (admitted: boolean) => void }[] = [];
+    const decide = (waiter: { atMs: number; track?: string }): boolean | undefined => {
+      if (waiter.track !== undefined && ended(waiter.track)) return false;
+      if (admitted.get(waiter.track) >= waiter.atMs) return true;
+      if (closed) return false;
+      return undefined;
+    };
+    const wakeWaiters = (): void => {
       for (let i = waiters.length - 1; i >= 0; i--) {
         const waiter = waiters[i]!;
-        if (admittedMs >= waiter.atMs) {
+        const outcome = decide(waiter);
+        if (outcome !== undefined) {
           waiters.splice(i, 1);
-          waiter.resolve(true);
+          waiter.resolve(outcome);
         }
       }
     };
-    function* waitFor(atMs: number): Operation<boolean> {
-      if (admittedMs >= atMs) return true;
-      if (closed) return false;
+    function* waitFor(atMs: number, track?: string): Operation<boolean> {
+      const immediate = decide({ atMs, ...(track !== undefined ? { track } : {}) });
+      if (immediate !== undefined) return immediate;
       const waiter = withResolvers<boolean>();
-      const entry = { atMs, resolve: waiter.resolve };
+      const entry = { atMs, ...(track !== undefined ? { track } : {}), resolve: waiter.resolve };
       waiters.push(entry);
       try {
         return yield* waiter.operation;
@@ -83,6 +94,7 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
     let woken = false;
     let readerDone = false;
     const requeue = (observation: FrameObservation): void => {
+      if (ended(observation.track)) return;
       const current = pending.get(observation.track);
       if (!current || observation.endMs > current.endMs) pending.set(observation.track, observation);
       if (!woken) {
@@ -103,32 +115,43 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
             wake.add();
           }
         });
-        for (;;) {
-          const first = pending.entries().next();
-          if (first.done) {
-            if (readerDone) return;
-            yield* wake.next();
-            woken = false;
-            continue;
-          }
-          const [track, observation] = first.value;
+        const offTrackEnds = options.trackEnds.onEnd((track) => {
+          admitted.forget(track);
           pending.delete(track);
-          const began = Date.now();
-          const note = yield* options.note(observation);
-          const newer = pending.get(track);
-          if (newer && newer.endMs > observation.endMs) continue;
-          const admission = yield* attention.admitObservation(observation, note);
-          const ms = Date.now() - began;
-          if (admission.kind === 'refused') {
-            requeue(observation);
+          wakeWaiters();
+        });
+        try {
+          for (;;) {
+            const first = pending.entries().next();
+            if (first.done) {
+              if (readerDone) return;
+              yield* wake.next();
+              woken = false;
+              continue;
+            }
+            const [track, observation] = first.value;
+            pending.delete(track);
+            if (ended(track)) continue;
+            const began = Date.now();
+            const note = yield* options.note(observation);
+            if (ended(track)) continue;
+            const newer = pending.get(track);
+            if (newer && newer.endMs > observation.endMs) continue;
+            const admission = yield* attention.admitObservation(observation, note);
+            const ms = Date.now() - began;
+            if (admission.kind === 'refused') {
+              requeue(observation);
+              options.onEvent?.({ observation, admission, note, ms });
+              // A held spine refuses instead of queueing stale visual work. Wait for the pool's next commit-safe
+              // point and retry only the newest observation; frames coalesce in `pending` while we wait.
+              yield* options.pool.whenSpineCommitSafe();
+              continue;
+            }
+            if (!ended(track)) {
+              admitted.advance(track, observation.endMs);
+              wakeWaiters();
+            }
             options.onEvent?.({ observation, admission, note, ms });
-            // A held spine refuses instead of queueing stale visual work. Wait for the pool's next commit-safe
-            // point and retry only the newest observation; frames coalesce in `pending` while we wait.
-            yield* options.pool.whenSpineCommitSafe();
-            continue;
-          }
-          options.onEvent?.({ observation, admission, note, ms });
-          if (admission.kind === 'admitted') {
             if (!admission.alreadyLive) {
               try {
                 yield* options.pool.evictOldMedia(keep);
@@ -136,8 +159,9 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
                 if (!(error instanceof EvictionRefused)) throw error;
               }
             }
-            mark(observation.endMs);
           }
+        } finally {
+          offTrackEnds();
         }
       } finally {
         closed = true;
@@ -146,7 +170,7 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
     });
 
     return {
-      admittedThrough: () => admittedMs,
+      admittedThrough: (track?: string) => admitted.get(track),
       waitFor,
     };
   })();

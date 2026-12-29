@@ -5,6 +5,7 @@
 import type { LiveFrames, LiveHeard } from '@lloyal-labs/binding';
 import { copyDescriptor, frameGroupRefusal, isMs } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
+import { createWatermark } from './watermark';
 
 /** A track-local offset in milliseconds converted to the stream clock. */
 export function trackStreamTime(startedAt: number, offsetMs: number): number {
@@ -96,8 +97,7 @@ export class HotWindow {
   private readonly transcripts: TranscriptObservation[] = [];
   private readonly lastBySource = new Map<string, FrameObservation>();
   private readonly lastByTrack = new Map<string, FrameObservation>();
-  private readonly observedThroughBySource = new Map<string, number>();
-  private readonly observedThroughByTrack = new Map<string, number>();
+  private readonly observedByTrack = createWatermark();
   private nextObservation = 1;
   private nextTranscript = 1;
   readonly maxObservations: number;
@@ -174,8 +174,7 @@ export class HotWindow {
     const prevTrack = this.lastByTrack.get(track);
     const current = !prevTrack || compareFrameObservations(observation, prevTrack) >= 0;
     if (current) this.lastByTrack.set(track, observation);
-    this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
-    this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
+    this.observedByTrack.advance(track, observation.endMs);
     this.handoff(this.onObservation, copyObservation(observation));
     if (current) this.handoff(this.onCurrentObservation, copyObservation(observation));
     return copyObservation(observation);
@@ -219,7 +218,7 @@ export class HotWindow {
     const ended = this.lastByTrack.get(track);
     this.observations = this.observations.filter((o) => o.track !== track);
     this.lastByTrack.delete(track);
-    this.observedThroughByTrack.delete(track);
+    this.observedByTrack.forget(track);
     const sources = new Set<string>();
     if (ended) sources.add(ended.source);
     for (const last of this.lastBySource.values()) if (last.track === track) sources.add(last.source);
@@ -228,11 +227,6 @@ export class HotWindow {
       const newest = newestFrame(remaining);
       if (newest) this.lastBySource.set(source, newest);
       else this.lastBySource.delete(source);
-      const watermark = remaining.length > 0
-        ? Math.max(...remaining.map((o) => this.observedThroughByTrack.get(o.track) ?? o.endMs))
-        : -Infinity;
-      if (Number.isFinite(watermark)) this.observedThroughBySource.set(source, watermark);
-      else this.observedThroughBySource.delete(source);
     }
   }
 
@@ -243,6 +237,12 @@ export class HotWindow {
   }
 
   observedThrough(source: string, track?: string): number {
-    return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
+    if (track !== undefined) return this.observedByTrack.get(track);
+    let latest = -Infinity;
+    for (const observation of this.lastByTrack.values()) {
+      if (observation.source !== source) continue;
+      latest = Math.max(latest, this.observedByTrack.get(observation.track));
+    }
+    return latest;
   }
 }

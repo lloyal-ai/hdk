@@ -38,6 +38,8 @@ import type { LivePerceptionOptions, LivePerceptionView } from './perception';
 import type { FrameObservation } from './hot-window';
 import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
 import { createLatestTable } from './latest';
+import { createTrackLifecycle } from './track-lifecycle';
+import type { TrackEnds, TrackLifecycle } from './track-lifecycle';
 import type { LatestTable } from './latest';
 import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
@@ -101,6 +103,8 @@ export interface LiveStream {
   hush(participant?: string): Operation<void>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
+  /** Stream-owned track-end lifecycle; read-only subscription for consumers with per-track state. */
+  readonly trackEnds: TrackEnds;
 }
 
 /** The latest-value channels the join reads, each coalesced per track. */
@@ -328,10 +332,11 @@ export function* serveStream(
 
   let perception: LivePerception | undefined;
   let joinChannels: LatestTable<JoinChannelValues> | undefined;
+  const trackLifecycle: TrackLifecycle = createTrackLifecycle();
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
+      if (fact.type === 'end') trackLifecycle.end(fact.track);
       perception?.observeFact(fact);
-      if (fact.type === 'end') joinChannels?.remove(fact.track);
     } finally { yield* record.send(fact); }
   };
 
@@ -542,6 +547,10 @@ export function* serveStream(
   const stream: LiveStream = {
     ...about,
     facts: facts!,
+    trackEnds: {
+      onEnd: (listener) => trackLifecycle.onEnd(listener),
+      ended: (track) => trackLifecycle.ended(track),
+    },
     tracks: streamTrackRefs,
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];
@@ -583,6 +592,7 @@ export function* serveStream(
       triggers: (request) => request.trigger.track,
       observations: (observation) => observation.track,
     });
+    trackLifecycle.onEnd((track) => joinChannels?.remove(track));
   }
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;

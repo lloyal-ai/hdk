@@ -113,4 +113,20 @@ describe('LivePerception', () => {
       expect(p.current('camera', 'camera')?.track).toBe('camera');
     });
   });
+
+  it('clears a track when its end fact is replayed after buffered frames', async () => {
+    const camera = { source: 'camera', startedAt: 0, sampleRate: 16_000 };
+    const h = streamOf({ camera }, { camera });
+    h.emit({ type: 'frames', track: 'camera', roots: [root('cam')], times: [1_000], detail: root('detail') } as LiveFact);
+    h.emit({ type: 'end', track: 'camera' } as LiveFact);
+    h.videoTracks.delete('camera');
+    await run(function* () {
+      const p = yield* openLivePerception(h.stream, h.facts);
+      yield* flush();
+      yield* flush();
+      expect(p.current('camera')).toBeUndefined();
+      expect(p.recentObservations()).toEqual([]);
+      expect(p.observedThrough('camera', 'camera')).toBe(-Infinity);
+    });
+  });
 });
