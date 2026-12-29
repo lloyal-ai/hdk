@@ -41,7 +41,7 @@ describe('HotWindow bounds and retention', () => {
   it('reports every observation and transcript once to handoff callbacks, including shifted ones', () => {
     const observations: FrameObservation[] = [];
     const transcripts: TranscriptObservation[] = [];
-    const w = new HotWindow({ maxObservations: 1, maxTranscripts: 1, onObservation: (o) => observations.push(o), onTranscript: (t) => transcripts.push(t) });
+    const w = new HotWindow({ maxObservations: 1, maxTranscripts: 1, onObservation: (o) => { observations.push(o); }, onTranscript: (t) => { transcripts.push(t); } });
     w.observeFrames('camera', frame([0]), 0, 'camera');
     w.observeFrames('screen', frame([100]), 10_000, 'screen');
     w.observeHeard({ id: 'h1', text: 'one', startSample: 0, endSample: 100, sampleRate: 1_000, startedAt: 0 });
@@ -94,7 +94,7 @@ describe('HotWindow bounds and retention', () => {
       (max, steps) => {
         const observed: FrameObservation[] = [];
         const heard: TranscriptObservation[] = [];
-        const w = new HotWindow({ maxObservations: max, maxTranscripts: 3, onObservation: (o) => observed.push(o), onTranscript: (t) => heard.push(t) });
+        const w = new HotWindow({ maxObservations: max, maxTranscripts: 3, onObservation: (o) => { observed.push(o); }, onTranscript: (t) => { heard.push(t); } });
         let frames = 0;
         let transcripts = 0;
         for (const step of steps) {

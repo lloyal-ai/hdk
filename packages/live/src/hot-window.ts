@@ -245,5 +245,4 @@ export class HotWindow {
   observedThrough(source: string, track?: string): number {
     return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
-
 }

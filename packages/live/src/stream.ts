@@ -586,12 +586,11 @@ export function* serveStream(
   }
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;
-    const observeObservation = perceptionOptions.onObservation;
     perception = LivePerception.create(stream, {
       ...perceptionOptions,
-      onObservation: (observation) => observeObservation?.(observation),
       onCurrentObservation: (observation) => {
         joinChannels?.channels.observations.add(observation);
+        return perceptionOptions.onCurrentObservation?.(observation);
       },
       onTrigger: (event) => {
         if (event.type === 'request') {
