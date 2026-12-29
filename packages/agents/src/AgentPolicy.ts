@@ -1,6 +1,6 @@
 import type { Agent } from './Agent';
 import type { ToolLifecycleHooks } from './Tool';
-import { ContextPressure } from './pressure';
+import { ContextPressure, resolvePressureThresholds } from './pressure';
 import type { ParsedToolCall } from '@lloyal-labs/sdk';
 import type { AgentTaskSpec, PressureThresholds } from './types';
 import { retryUpTo } from './hooks';
@@ -567,12 +567,7 @@ export class DefaultAgentPolicy implements AgentPolicy {
 
   /** Pressure thresholds for `ContextPressure`. The pool reads this once at setup. */
   get pressureThresholds(): PressureThresholds {
-    return {
-      softLimit: this._budget?.context?.softLimit
-        ?? ContextPressure.DEFAULT_SOFT_LIMIT,
-      hardLimit: this._budget?.context?.hardLimit
-        ?? ContextPressure.DEFAULT_HARD_LIMIT,
-    };
+    return resolvePressureThresholds(this._budget?.context);
   }
 
   /** Recovery reap shape. The pool reads this to pick in-loop bin-packed recovery

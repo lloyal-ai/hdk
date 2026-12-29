@@ -4,6 +4,14 @@ import type { PressureThresholds } from './types';
 /** What the store reports: `{ nCtx, cellsUsed, remaining }`, `remaining = nCtx - cellsUsed`. */
 type KvReading = { nCtx: number; cellsUsed: number; remaining: number; nBatch?: number };
 
+/** Resolve policy thresholds once: the defaults and the optional fields live here. */
+export function resolvePressureThresholds(opts?: PressureThresholds): Required<PressureThresholds> {
+  return {
+    softLimit: opts?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT,
+    hardLimit: opts?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT,
+  };
+}
+
 /**
  * Immutable KV budget snapshot — a VALUE the scheduler decides against.
  *
@@ -88,9 +96,10 @@ export class ContextPressure {
    */
   readonly remaining: number;
   /** Remaining KV floor — tokens reserved for downstream work */
-  readonly softLimit: number;
+  get softLimit(): number { return this.thresholds.softLimit; }
   /** Crash-prevention floor — agents killed when remaining drops below */
-  readonly hardLimit: number;
+  get hardLimit(): number { return this.thresholds.hardLimit; }
+  private readonly thresholds: Required<PressureThresholds>;
 
   /** Sample the store now (`ctx`), or freeze a reading that was already taken. */
   constructor(source: SessionContext | KvReading, opts?: PressureThresholds) {
@@ -101,8 +110,7 @@ export class ContextPressure {
     this.nBatch = (source as SessionContext).nBatch ?? p.nBatch ?? ContextPressure.ASSUMED_N_BATCH;
     this.cellsUsed = p.cellsUsed;
     this.remaining = p.nCtx <= 0 ? Infinity : p.remaining;
-    this.softLimit = opts?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT;
-    this.hardLimit = opts?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT;
+    this.thresholds = resolvePressureThresholds(opts);
   }
 
   /**
@@ -118,7 +126,7 @@ export class ContextPressure {
     const cellsUsed = this.cellsUsed + cells;
     return new ContextPressure(
       { nCtx: this.nCtx, cellsUsed, remaining: Math.max(0, this.nCtx - cellsUsed), nBatch: this.nBatch },
-      { softLimit: this.softLimit, hardLimit: this.hardLimit },
+      this.thresholds,
     );
   }
 
