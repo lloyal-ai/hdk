@@ -8,8 +8,11 @@ export const spineAdmissionRules = {
 } as const;
 
 export type SpineAdmission = keyof typeof spineAdmissionRules;
+export type RequestedSpineAdmission = Exclude<SpineAdmission, 'background'>;
 
-/** Item admission rule: derived from the agent's live state at admission time. */
+/** Item admission rule: derived from the agent's live state at admission time.
+ *  A report reserves its prompt plus recovery budget against room above the
+ *  decode floor; a serial report owns only its prompt cells, one at a time. */
 export const itemAdmissionRules = {
   background: { budget: 'headroom', cost: (cells: number) => cells },
   report: { budget: 'room', cost: (cells: number, recoveryBudget: number) => cells + recoveryBudget },
@@ -32,7 +35,7 @@ export function itemCost(admission: ItemAdmission, cells: number, recoveryBudget
 }
 
 export function spineAdmissionOf(request: SpineMutation): SpineAdmission {
-  return 'admission' in request && request.admission === 'foreground' ? 'foreground' : 'background';
+  return request.admission === 'foreground' ? 'foreground' : 'background';
 }
 
 export function spineBudget(pressure: ContextPressure, admission: SpineAdmission): number {

@@ -225,14 +225,8 @@ export class DefaultScheduler implements Scheduler {
       const admission = itemAdmissionOf(it);
       const cells = itemCells(it);
       if (admission === 'serialReport' && serialInFlight) {
-        // One at a time (the next waits for this one's prune); the report owns
-        // the freed headroom, so it spends from the same ledger as everything
-        // after it.
         remaining.items.push(it); return;
       }
-      // A recovery item reserves the REPORT room too (prompt + b), against the
-      // room above the floor. A plain result reserves only its own cells and
-      // stays above the soft line.
       const cost = itemCost(admission, cells, a.recoveryBudget);
       if (cost > budgetForItem(admission)) { deferred.push(it); return; }
       S.prefills.push(it); reserved += cost; spentCells += cells;

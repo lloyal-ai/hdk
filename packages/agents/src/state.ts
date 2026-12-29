@@ -5,6 +5,7 @@ import type { Attachment } from '@lloyal-labs/media';
 import type { Branch } from '@lloyal-labs/sdk';
 import type { Agent, ToolHistoryEntry, FormatConfig } from './Agent';
 import type { ContextPressure } from './pressure';
+import type { RequestedSpineAdmission } from './admission';
 import type { RecoveryAction } from './AgentPolicy';
 import type { Outcome, Completion } from './Tool';
 import type { AgentTaskSpec, AgentExitReason } from './types';
@@ -152,6 +153,7 @@ export function spawnCells(req: SpawnRequest): number {
  */
 export type SpineAppendRequest = {
   kind: 'append'; rail: 'token';
+  admission?: RequestedSpineAdmission;
   tokens: number[]; userContent: string; assistantContent: string;
   /** Cells this delta costs (the token count); filled at request creation. */
   cells: number;
@@ -172,12 +174,12 @@ export type ClosedTurnPlan =
 
 export interface ClosedTurnOptions {
   audioLimits?: AudioLimits;
-  admission?: 'foreground';
+  admission?: RequestedSpineAdmission;
 }
 
 export interface ClosedTurnRequest {
   kind: 'closedTurn';
-  admission?: 'foreground';
+  admission?: RequestedSpineAdmission;
   content: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
@@ -192,6 +194,7 @@ export interface ClosedTurnRequest {
 /** Append one accepted assistant response without a user prompt or tool scaffolding. */
 export interface AssistantAppendRequest {
   kind: 'assistant';
+  admission?: RequestedSpineAdmission;
   content: string;
   tokens: number[];
   cells: number;
@@ -200,12 +203,14 @@ export interface AssistantAppendRequest {
 
 export interface SpineEvictRequest {
   kind: 'evict';
+  admission?: RequestedSpineAdmission;
   p0: number; p1: number;
   resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
 export interface SpineEvictOldRequest {
   kind: 'evictOld';
+  admission?: RequestedSpineAdmission;
   keep: number;
   resolve: (outcome: MediaEvictionOutcome) => void;
   reject: (err: Error) => void; discarded: boolean;
