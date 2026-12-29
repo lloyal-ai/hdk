@@ -104,7 +104,12 @@ export interface LiveStream {
 }
 
 /** The latest-value channels the join reads, each coalesced per track. */
-type JoinChannelValues = { triggers: ChangeTriggerRequest; observations: FrameObservation };
+type JoinChannelValues = {
+  /** Stream change triggers, coalesced per track. */
+  triggers: ChangeTriggerRequest;
+  /** Latest unread observation per track, coalesced for the join's visual consumer. */
+  observations: FrameObservation;
+};
 
 /** What the join handler gets: the stream's observation window when the harness requested one, and the
  *  coalesced latest-value channels for change triggers and gated observations. */
