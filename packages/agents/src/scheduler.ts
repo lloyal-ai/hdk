@@ -97,6 +97,11 @@ export function recoveryFor(
   return { type: 'extract', action, budget, serial: mode === 'serial' };
 }
 
+/** Whether an admission cost fits its budget: finite and within budget, with zero always free. */
+function fits(cost: number, budget: number): boolean {
+  return cost === 0 || (Number.isFinite(cost) && cost <= budget);
+}
+
 /**
  * A nudge as a pending item: the compact `{ error }` the model reads in the
  * call's place — the ONE construction, shared by the produce path (a gate or
@@ -176,7 +181,7 @@ export class DefaultScheduler implements Scheduler {
     let seated = state.agents.filter(alive).length;
     const budgetForItem = (admission: ItemAdmission): number => itemBudget(P0, admission) - reserved;
     const budgetForSpine = (admission: SpineAdmission): number => spineBudget(P0, admission) - reserved;
-    const fitsSerial = (cells: number): boolean => cells <= budgetForItem('report');
+    const fitsSerial = (cells: number): boolean => fits(cells, budgetForItem('report'));
     const spineHandle = this.opts.spineHandle;
     let spineClaim: 'forked' | 'moved' | undefined;
     type SpineDeferral =
@@ -194,12 +199,12 @@ export class DefaultScheduler implements Scheduler {
       if (isEvictionMutation(req)) return held ? { req, on: 'spine_held' } : undefined;
       if (rail === 'token') {
         if (req.kind === 'closedTurn' && held) return { req, on: 'spine_held' };
-        if (!Number.isFinite(cost) || cost > budget) return { req, on: 'pressure_init' };
+        if (!fits(cost, budget)) return { req, on: 'pressure_init' };
         return undefined;
       }
       if (rail === 'media') {
         if (held) return { req, on: 'spine_held' };
-        if (!Number.isFinite(cost) || cost > budget) return { req, on: 'pressure_init' };
+        if (!fits(cost, budget)) return { req, on: 'pressure_init' };
         if (sequences < 1) return { req, on: 'no_sequence' };
         return undefined;
       }
@@ -220,7 +225,7 @@ export class DefaultScheduler implements Scheduler {
         if (spineClaim === undefined) spineClaim = 'forked';
       }
       const cost = spawnCells(req);
-      if (cost > budgetForItem('background')) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
+      if (!fits(cost, budgetForItem('background'))) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
       if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); return; }
       if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); return; }
       S.spawns.push(req); reserved += cost; spentCells += cost; sequences -= leases(req); seated++;
@@ -234,7 +239,7 @@ export class DefaultScheduler implements Scheduler {
         remaining.items.push(it); return;
       }
       const cost = itemCost(admission, cells, a.recoveryBudget);
-      if (cost > budgetForItem(admission)) { deferred.push(it); return; }
+      if (!fits(cost, budgetForItem(admission))) { deferred.push(it); return; }
       S.prefills.push(it); reserved += cost; spentCells += cells;
       if (admission === 'serialReport') serialInFlight = true;
     };
