@@ -2,7 +2,7 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch, GrammarOrder } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
+import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry, ClosedTurnOptions } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -119,7 +119,7 @@ export interface PoolContext {
   appendClosedTurnToSpine(
     content: string,
     entries: readonly ClosedTurnEntry[],
-    opts?: { audioLimits?: AudioLimits },
+    opts?: ClosedTurnOptions,
   ): Operation<ClosedTurnOutcome>;
 
   /**

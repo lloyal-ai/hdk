@@ -1,0 +1,127 @@
+import type { ContextPressure } from './pressure';
+import { mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation } from './state';
+
+/** Spine-lane preemption rule: only a foreground closed turn preempts. */
+export const spineAdmissionRules = {
+  foreground: { preempts: true, budget: 'foregroundHeadroom' },
+  background: { preempts: false, budget: 'headroom' },
+} as const;
+
+/** Item admission rule: derived from the agent's live state at admission time.
+ *  A report reserves its prompt plus recovery budget against room above the
+ *  decode floor; a serial report owns only its prompt cells, one at a time. */
+export const itemAdmissionRules = {
+  working: { budget: 'headroom', reservesRecoveryBudget: false },
+  report: { budget: 'room', reservesRecoveryBudget: true },
+  serialReport: { budget: 'room', reservesRecoveryBudget: false },
+} as const;
+
+export type ItemAdmission = keyof typeof itemAdmissionRules;
+
+export function itemAdmissionOf(item: Pick<PrefillItem, 'kind' | 'agent'>): ItemAdmission {
+  if (item.kind === 'recovery' && item.agent.recoverySerial) return 'serialReport';
+  return item.agent.extracting ? 'report' : 'working';
+}
+
+export function itemBudget(pressure: ContextPressure, admission: ItemAdmission): number {
+  return pressure[itemAdmissionRules[admission].budget];
+}
+
+export function itemCost(admission: ItemAdmission, cells: number, recoveryBudget = 0): number {
+  return cells + (itemAdmissionRules[admission].reservesRecoveryBudget ? recoveryBudget : 0);
+}
+
+export function spineAdmissionOf(request: SpineMutation): SpineAdmission {
+  return request.admission === 'foreground' ? 'foreground' : 'background';
+}
+
+export function spineBudget(pressure: ContextPressure, admission: SpineAdmission): number {
+  return pressure[spineAdmissionRules[admission].budget];
+}
+
+export interface SpineAdmissionContext {
+  reserved: number;
+  topologyMoved: boolean;
+  spineHeld: boolean;
+  sequences: number;
+}
+
+export interface SpineAdmissionSpend {
+  reserved: number;
+  spentCells: number;
+  sequences: number;
+  topologyMoved: boolean;
+}
+
+const spineRailRules = {
+  token: {
+    defer: (req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
+      (req.kind === 'closedTurn' && (ctx.topologyMoved || ctx.spineHeld))
+      || !Number.isFinite(cost) || cost > budget,
+    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: 0, topologyMoved: false }),
+  },
+  media: {
+    defer: (_req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
+      ctx.topologyMoved || ctx.spineHeld || !Number.isFinite(cost) || cost > budget || ctx.sequences < 1,
+    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: -1, topologyMoved: true }),
+  },
+  evict: {
+    defer: (_req: SpineMutation, _cost: number, _budget: number, ctx: SpineAdmissionContext): boolean =>
+      ctx.topologyMoved || ctx.spineHeld,
+    spend: (): SpineAdmissionSpend => ({ reserved: 0, spentCells: 0, sequences: 0, topologyMoved: true }),
+  },
+} as const;
+
+/** Decide one spine mutation against its rail/class rule and return what admitting it consumes. */
+export function admitSpineMutation(
+  req: SpineMutation,
+  admission: SpineAdmission,
+  pressure: ContextPressure,
+  ctx: SpineAdmissionContext,
+): 'defer' | SpineAdmissionSpend {
+  const rail = mutationRail(req);
+  if (!rail) return 'defer';
+  const cost = mutationCells(req);
+  const budget = spineBudget(pressure, admission) - ctx.reserved;
+  const rule = spineRailRules[rail];
+  if (rule.defer(req, cost, budget, ctx)) return 'defer';
+  return rule.spend(cost);
+}
+
+export type AdmissionEntry =
+  | { lane: 'spawn'; req: SpawnRequest }
+  | { lane: 'item'; req: PrefillItem }
+  | { lane: 'spine'; req: SpineMutation; admission: SpineAdmission };
+
+/**
+ * Turn the raw lanes into one admission order. Spine mutations keep their
+ * request order: only a leading run of foreground spine mutations preempts
+ * spawns and items; once a background mutation reaches the spine head, the
+ * rest of the spine follows items in request order.
+ */
+export function orderAdmissions(raw: {
+  spawns: readonly SpawnRequest[];
+  items: readonly PrefillItem[];
+  spine: readonly SpineMutation[];
+}): AdmissionEntry[] {
+  const spine = raw.spine.filter((req) => !req.discarded);
+  const head: AdmissionEntry[] = [];
+  let cut = 0;
+  while (cut < spine.length) {
+    const admission = spineAdmissionOf(spine[cut]!);
+    if (!spineAdmissionRules[admission].preempts) break;
+    head.push({ lane: 'spine', req: spine[cut]!, admission });
+    cut++;
+  }
+  const tail = spine.slice(cut).map((req) => ({
+    lane: 'spine' as const,
+    req,
+    admission: spineAdmissionOf(req),
+  }));
+  return [
+    ...head,
+    ...raw.spawns.map((req) => ({ lane: 'spawn' as const, req })),
+    ...raw.items.map((req) => ({ lane: 'item' as const, req })),
+    ...tail,
+  ];
+}

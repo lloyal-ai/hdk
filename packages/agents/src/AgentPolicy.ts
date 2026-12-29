@@ -333,8 +333,8 @@ export interface Budget {
   /** Tool-use turns before the hard cut. @default 100 */
   maxTurns?: number;
   /** Context reserve, in tokens remaining: `softLimit` nudges, `hardLimit` kills.
-   *  See {@link DefaultAgentPolicyOpts.budget} for the coupling with recovery. */
-  context?: { softLimit?: number; hardLimit?: number };
+   *  See {@link PressureThresholds} and {@link DefaultAgentPolicyOpts.budget} for the reserve and recovery coupling. */
+  context?: PressureThresholds;
   /** Wall time since the agent started, in ms: `softLimit` nudges, `hardLimit` kills. */
   time?: { softLimit?: number; hardLimit?: number };
   /** What an agent is told when it must wind up — see {@link DefaultAgentPolicyOpts.nudge}. Absent: it is not told. */
@@ -450,7 +450,7 @@ export interface DefaultAgentPolicyOpts {
      *  nudge and tool-result deferral, never a kill) and is reserved for downstream work on the
      *  same spine; `hardLimit` is where a working turn stops sampling. Raising either nudges or
      *  kills EARLIER and does not shorten a report. */
-    context?: { softLimit?: number; hardLimit?: number };
+    context?: PressureThresholds;
     /** Wall-time budget (ms since policy creation). */
     time?: { softLimit?: number; hardLimit?: number };
   };

@@ -95,7 +95,7 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           input: prepared.input,
           attachments: prepared.attachments,
           mediaKey: prepared.key,
-        }]);
+        }], { admission: 'foreground' });
       } catch (error) {
         if (error instanceof ClosedTurnRefused) return { kind: 'refused', reason: 'closedTurn' };
         throw error;

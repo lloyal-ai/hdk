@@ -142,7 +142,17 @@ export function spawnCells(req: SpawnRequest): number {
  * exact media span. One queue, one Schedule lane, one executor pass — who may
  * move the spine and how it is priced/refused is not split by mutation kind.
  */
-export type SpineAppendRequest = {
+/** How a spine mutation is admitted: foreground turns may preempt and spend the foreground reserve. */
+export type SpineAdmission = 'foreground' | 'background';
+/** The admission class a spine request may ask for; absence means background. */
+export type RequestedSpineAdmission = Exclude<SpineAdmission, 'background'>;
+
+interface SpineRequestBase {
+  /** Uniform across spine requests; absence means background. Only closed turns request foreground today. */
+  admission?: RequestedSpineAdmission;
+}
+
+export type SpineAppendRequest = SpineRequestBase & {
   kind: 'append'; rail: 'token';
   tokens: number[]; userContent: string; assistantContent: string;
   /** Cells this delta costs (the token count); filled at request creation. */
@@ -162,7 +172,12 @@ export type ClosedTurnPlan =
   | { rail: 'token'; tokens: number[]; cells: number; content: string; alreadyLive: boolean }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
-export interface ClosedTurnRequest {
+export interface ClosedTurnOptions {
+  audioLimits?: AudioLimits;
+  admission?: RequestedSpineAdmission;
+}
+
+export interface ClosedTurnRequest extends SpineRequestBase {
   kind: 'closedTurn';
   content: string;
   entries: readonly ClosedTurnEntry[];
@@ -176,7 +191,7 @@ export interface ClosedTurnRequest {
 }
 
 /** Append one accepted assistant response without a user prompt or tool scaffolding. */
-export interface AssistantAppendRequest {
+export interface AssistantAppendRequest extends SpineRequestBase {
   kind: 'assistant';
   content: string;
   tokens: number[];
@@ -184,13 +199,13 @@ export interface AssistantAppendRequest {
   resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictRequest {
+export interface SpineEvictRequest extends SpineRequestBase {
   kind: 'evict';
   p0: number; p1: number;
   resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictOldRequest {
+export interface SpineEvictOldRequest extends SpineRequestBase {
   kind: 'evictOld';
   keep: number;
   resolve: (outcome: MediaEvictionOutcome) => void;

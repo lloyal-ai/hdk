@@ -298,7 +298,7 @@ describe('DefaultAgentPolicy', () => {
     it('no budget → pressureThresholds returns defaults', () => {
       // hardLimit default is 512 (matches llama.cpp's default nBatch —
       // enforced at pool startup via the hardLimit >= nBatch invariant).
-      expect(policy.pressureThresholds).toEqual({ softLimit: 1024, hardLimit: 512 });
+      expect(policy.pressureThresholds).toEqual({ softLimit: 1024, hardLimit: 512, foregroundReserve: 0 });
     });
 
     it('budget.context.softLimit overrides default', () => {
@@ -315,7 +315,7 @@ describe('DefaultAgentPolicy', () => {
 
     it('partial budget → other uses default', () => {
       const p = policyWith({ budget: { context: { softLimit: 2048 } } });
-      expect(p.pressureThresholds).toEqual({ softLimit: 2048, hardLimit: 512 });
+      expect(p.pressureThresholds).toEqual({ softLimit: 2048, hardLimit: 512, foregroundReserve: 0 });
     });
 
     it('pressureThresholds getter returns correct shape', () => {

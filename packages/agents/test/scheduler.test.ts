@@ -542,4 +542,51 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([second]);
     expect(S.rejectedSpine).toEqual([]);
   });
+  it('admits a foreground spine mutation from the reserve ahead of background spawns', () => {
+    const foreground = {
+      kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 150, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const spawn = spawnReq(50);
+    const pressure = new ContextPressure(
+      { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
+      { softLimit: 1024, hardLimit: 512, foregroundReserve: 100 },
+    );
+    const S = scheduler().schedule(state([], 1100, { pressure }, { spine: [foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([foreground]);
+    expect(S.spawns).toEqual([]);
+    expect(S.remaining.spawns).toEqual([spawn]);
+  });
+
+  it('does not let a background spine mutation spend the foreground reserve', () => {
+    const background = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 100, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const pressure = new ContextPressure(
+      { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
+      { softLimit: 1024, hardLimit: 512, foregroundReserve: 100 },
+    );
+    const S = scheduler().schedule(state([agent(1)], 1100, { pressure }, { spine: [background] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.remaining.spine).toEqual([background]);
+  });
+
+  it('keeps spine FIFO when a foreground mutation follows a background mutation', () => {
+    const eviction = {
+      kind: 'evict' as const, p0: 1, p1: 2,
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const foreground = {
+      kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 10, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const S = scheduler().schedule(state([], 8000, {}, { spine: [eviction, foreground] }), quiet);
+    expect(S.spine).toEqual([eviction]);
+    expect(S.remaining.spine).toEqual([foreground]);
+  });
+
 });
