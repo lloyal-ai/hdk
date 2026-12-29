@@ -35,9 +35,10 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
+import type { FrameObservation } from './hot-window';
 import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
-import { createLatest } from './latest';
-import type { Latest } from './latest';
+import { createLatestTable } from './latest';
+import type { LatestTable } from './latest';
 import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
@@ -102,16 +103,12 @@ export interface LiveStream {
   close(reason?: string): void;
 }
 
-/** What the join handler also gets: the stream's observation window when the harness requested one. */
-export interface LiveTriggers {
-  /** Change triggers from the stream's observation window. */
-  readonly requests: Subscription<ChangeTriggerRequest, void>;
-}
-
 export interface LiveJoinContext {
   readonly perception?: LivePerceptionView;
-  /** Stream change triggers. */
-  readonly triggers?: LiveTriggers;
+  /** Stream change triggers, coalesced per track. */
+  readonly triggers?: Subscription<ChangeTriggerRequest, void>;
+  /** Latest unread observation per track, coalesced for the join's visual consumer. */
+  readonly observations?: Subscription<FrameObservation, void>;
 }
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
@@ -324,11 +321,11 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
-  let triggerLatest: Latest<ChangeTriggerRequest> | undefined;
+  let joinChannels: LatestTable<{ triggers: ChangeTriggerRequest; observations: FrameObservation }> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
       perception?.observeFact(fact);
-      if (fact.type === 'end') triggerLatest?.remove(fact.track);
+      if (fact.type === 'end') joinChannels?.remove(fact.track);
     } finally { yield* record.send(fact); }
   };
 
@@ -575,13 +572,22 @@ export function* serveStream(
     },
   };
 
-  triggerLatest = perceptionOptions && join
-    ? createLatest<ChangeTriggerRequest>((request) => request.trigger.track)
-    : undefined;
+  if (perceptionOptions && join) {
+    joinChannels = createLatestTable<{ triggers: ChangeTriggerRequest; observations: FrameObservation }>({
+      triggers: (request) => request.trigger.track,
+      observations: (observation) => observation.track,
+    });
+  }
+  const closeJoinChannels = (): void => joinChannels?.close();
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;
+    const observeObservation = perceptionOptions.onObservation;
     perception = LivePerception.create(stream, {
       ...perceptionOptions,
+      onObservation: (observation) => {
+        joinChannels?.channels.observations.add(observation);
+        observeObservation?.(observation);
+      },
       onTrigger: (event) => {
         if (event.type === 'request') {
           trace.write({
@@ -589,7 +595,7 @@ export function* serveStream(
             requestId: event.request.id,
             trigger: copyChangeTrigger(event.request.trigger),
           });
-          triggerLatest?.add(copyTriggerRequest(event.request));
+          joinChannels?.channels.triggers.add(copyTriggerRequest(event.request));
         } else {
           trace.write({ type: 'perception:triggerSuppressed', decision: copyTriggerSuppressed(event.decision) });
         }
@@ -605,21 +611,21 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const triggers = perception && triggerLatest
-          ? { requests: triggerLatest.requests } satisfies LiveTriggers
-          : undefined;
+        const triggers = joinChannels?.channels.triggers.requests;
+        const observations = joinChannels?.channels.observations.requests;
         try {
           yield* scoped(() => join(stream, perception ? {
             perception: perceptionView(perception),
             ...(triggers ? { triggers } : {}),
+            ...(observations ? { observations } : {}),
           } : {}));
         } finally {
-          triggerLatest?.close();
+          closeJoinChannels();
         }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    triggerLatest?.close();
+    closeJoinChannels();
   }
 }
