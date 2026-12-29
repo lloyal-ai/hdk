@@ -130,6 +130,14 @@ export interface PoolContext {
   evictMedia(p0: number, p1: number): Operation<number>;
 
   /**
+   * Wait for the pool's next commit-safe point, where no keepable child, heal or pending spine spawn holds the
+   * spine. A caller that keeps a rolling visual observation outside the spine mutation lane waits here before
+   * retrying it, so a visual turn cannot sit ahead of a foreground assistant-turn commit. Resolves when the pool
+   * closes.
+   */
+  whenSpineCommitSafe(): Operation<void>;
+
+  /**
    * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger
    * rule selects still-live residual spans within the branch-owned range; each goes through the same ordered
    * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,

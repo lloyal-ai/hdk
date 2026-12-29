@@ -1,4 +1,4 @@
-import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
+import { resource, ensure, scoped, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
 import { buildTurnDelta, buildAssistantDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending, spineHeld,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -84,6 +84,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const ctx: SessionContext = yield* Ctx.expect();
     const store: BranchStore = yield* Store.expect();
     const poolChannel = createChannel<AgentEvent, AgentPoolResult>();
+    const spineCommitSafe = createChannel<void, void>();
 
     // Bridge for onProgress callbacks — an external, non-Effection callback.
     const progress = createSignal<AgentEvent, void>();
@@ -296,8 +297,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     }
 
     // ── PoolContext — the orchestrator's API ─────────────────────
+    const whenSpineCommitSafe = (): Operation<void> => scoped(function* () {
+      if (closed) return;
+      const subscription = yield* spineCommitSafe;
+      for (;;) {
+        const next = yield* subscription.next();
+        if (next.done || closed) return;
+        if (!spineHeld(agents, pending.spawns, spine.handle)) return;
+      }
+    });
     const poolContext: PoolContext = {
       spine,
+      whenSpineCommitSafe,
 
       *spawn(spec) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
@@ -646,6 +657,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           yield* applier.applyOutputs(out, S);
           // Entries whose agent is final with no heal decided or pending settle now.
           spawns.settlePass();
+          if (!spineHeld(agents, pending.spawns, spine.handle)) yield* spineCommitSafe.send();
 
           // Quiet = nothing ran. Whatever is still pending is either carried
           // (deferred for capacity, waiting on a sibling's progress) or arrived
@@ -662,6 +674,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         closed = true;
         releaseUnadmitted();
         emit.trace({ kind: 'closed', agents, steps: totals.steps, durationMs: performance.now() - poolT0 });
+        yield* spineCommitSafe.close();
         yield* poolChannel.close(result(null));
       } catch (err) {
         // A decode failed beyond the ladder, or the orchestrator threw: close
@@ -672,6 +685,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         closed = true;
         yield* haltOrchestrator();
         releaseUnadmitted();
+        yield* spineCommitSafe.close();
         yield* poolChannel.close(result(err instanceof Error ? err : new Error(String(err))));
       }
     });
