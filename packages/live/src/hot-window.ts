@@ -73,6 +73,12 @@ export interface HotWindowOptions {
   /** Hot recent-observation ring capacity. */
   maxObservations?: number;
   maxTranscripts?: number;
+  /** Every admitted frame group, including ones shifted out of the hot ring: recall/index handoff. */
+  onObservation?(observation: FrameObservation): void | Promise<void>;
+  /** Each admitted frame group that advanced its track's current observation. */
+  onCurrentObservation?(observation: FrameObservation): void | Promise<void>;
+  /** Every complete heard span, for scribe/index consumers. */
+  onTranscript?(transcript: TranscriptObservation): void | Promise<void>;
   /** Called when an observation/transcript handoff callback throws or rejects; the window stays isolated either way. */
   onHandoffError?(error: unknown): void;
 }
@@ -96,11 +102,12 @@ export class HotWindow {
   private nextTranscript = 1;
   readonly maxObservations: number;
   readonly maxTranscripts: number;
-  protected readonly onObservation?: (observation: FrameObservation) => void;
-  protected readonly onTranscript?: (transcript: TranscriptObservation) => void;
+  protected readonly onObservation?: (observation: FrameObservation) => void | Promise<void>;
+  protected readonly onCurrentObservation?: (observation: FrameObservation) => void | Promise<void>;
+  protected readonly onTranscript?: (transcript: TranscriptObservation) => void | Promise<void>;
   private readonly onHandoffError?: (error: unknown) => void;
 
-  constructor(opts: HotWindowOptions & { onObservation?: (observation: FrameObservation) => void; onTranscript?: (transcript: TranscriptObservation) => void } = {}) {
+  constructor(opts: HotWindowOptions = {}) {
     const maxObservations = opts.maxObservations ?? 24;
     const maxTranscripts = opts.maxTranscripts ?? 64;
     if (!Number.isSafeInteger(maxObservations) || maxObservations < 0) throw new RangeError('HotWindow: maxObservations must be a nonnegative safe integer');
@@ -108,6 +115,7 @@ export class HotWindow {
     this.maxObservations = maxObservations;
     this.maxTranscripts = maxTranscripts;
     this.onObservation = opts.onObservation;
+    this.onCurrentObservation = opts.onCurrentObservation;
     this.onTranscript = opts.onTranscript;
     this.onHandoffError = opts.onHandoffError;
   }
@@ -164,10 +172,12 @@ export class HotWindow {
     const prevSource = this.lastBySource.get(source);
     if (!prevSource || compareFrameObservations(observation, prevSource) >= 0) this.lastBySource.set(source, observation);
     const prevTrack = this.lastByTrack.get(track);
-    if (!prevTrack || compareFrameObservations(observation, prevTrack) >= 0) this.lastByTrack.set(track, observation);
+    const current = !prevTrack || compareFrameObservations(observation, prevTrack) >= 0;
+    if (current) this.lastByTrack.set(track, observation);
     this.observedThroughBySource.set(source, Math.max(this.observedThroughBySource.get(source) ?? -Infinity, observation.endMs));
     this.observedThroughByTrack.set(track, Math.max(this.observedThroughByTrack.get(track) ?? -Infinity, observation.endMs));
     this.handoff(this.onObservation, copyObservation(observation));
+    if (current) this.handoff(this.onCurrentObservation, copyObservation(observation));
     return copyObservation(observation);
   }
 
@@ -235,4 +245,5 @@ export class HotWindow {
   observedThrough(source: string, track?: string): number {
     return (track === undefined ? this.observedThroughBySource.get(source) : this.observedThroughByTrack.get(track)) ?? -Infinity;
   }
+
 }

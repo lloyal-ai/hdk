@@ -42,10 +42,6 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
 }
 
 export interface LivePerceptionOptions extends HotWindowOptions {
-  /** Every admitted frame group, including ones shifted out of the hot ring: recall/index handoff. */
-  onObservation?(observation: FrameObservation): void;
-  /** Every complete heard span, for scribe/index consumers. */
-  onTranscript?(transcript: TranscriptObservation): void;
   /** Stream/session trigger policy; defaults to change triggers with a 2s cooldown. */
   triggerPolicy?: ChangeTriggerPolicy;
   /** Every emitted or suppressed change trigger. */
