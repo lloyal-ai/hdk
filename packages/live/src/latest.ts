@@ -66,6 +66,8 @@ export function createLatest<T>(keyOf: (value: T) => string): Latest<T> {
 /** A named set of latest-value channels owned together: one removal and one close cover all of them. */
 export interface LatestTable<T extends Record<string, unknown>> {
   readonly channels: { readonly [K in keyof T]: Latest<T[K]> };
+  /** The consumer subscriptions of every channel, typed by the same keys. */
+  readonly requests: { readonly [K in keyof T]: Subscription<T[K], void> };
   remove(key: string): void;
   close(): void;
 }
@@ -75,9 +77,14 @@ export function createLatestTable<T extends Record<string, unknown>>(
 ): LatestTable<T> {
   const names = Object.keys(keyOf) as (keyof T)[];
   const channels = {} as { [K in keyof T]: Latest<T[K]> };
-  for (const name of names) channels[name] = createLatest(keyOf[name]);
+  const requests = {} as { [K in keyof T]: Subscription<T[K], void> };
+  for (const name of names) {
+    channels[name] = createLatest(keyOf[name]);
+    requests[name] = channels[name].requests;
+  }
   return {
     channels,
+    requests,
     remove(key) {
       for (const name of names) channels[name].remove(key);
     },

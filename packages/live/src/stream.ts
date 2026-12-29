@@ -103,13 +103,14 @@ export interface LiveStream {
   close(reason?: string): void;
 }
 
-export interface LiveJoinContext {
+/** The latest-value channels the join reads, each coalesced per track. */
+type JoinChannelValues = { triggers: ChangeTriggerRequest; observations: FrameObservation };
+
+/** What the join handler gets: the stream's observation window when the harness requested one, and the
+ *  coalesced latest-value channels for change triggers and gated observations. */
+export type LiveJoinContext = {
   readonly perception?: LivePerceptionView;
-  /** Stream change triggers, coalesced per track. */
-  readonly triggers?: Subscription<ChangeTriggerRequest, void>;
-  /** Latest unread observation per track, coalesced for the join's visual consumer. */
-  readonly observations?: Subscription<FrameObservation, void>;
-}
+} & { readonly [K in keyof JoinChannelValues]?: Subscription<JoinChannelValues[K], void> };
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
  *  the harness does on a stream it holds. */
@@ -321,7 +322,7 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
-  let joinChannels: LatestTable<{ triggers: ChangeTriggerRequest; observations: FrameObservation }> | undefined;
+  let joinChannels: LatestTable<JoinChannelValues> | undefined;
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
       perception?.observeFact(fact);
@@ -573,12 +574,11 @@ export function* serveStream(
   };
 
   if (perceptionOptions && join) {
-    joinChannels = createLatestTable<{ triggers: ChangeTriggerRequest; observations: FrameObservation }>({
+    joinChannels = createLatestTable<JoinChannelValues>({
       triggers: (request) => request.trigger.track,
       observations: (observation) => observation.track,
     });
   }
-  const closeJoinChannels = (): void => joinChannels?.close();
   if (perceptionOptions) {
     const observeTrigger = perceptionOptions.onTrigger;
     const observeObservation = perceptionOptions.onObservation;
@@ -611,21 +611,18 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const triggers = joinChannels?.channels.triggers.requests;
-        const observations = joinChannels?.channels.observations.requests;
         try {
           yield* scoped(() => join(stream, perception ? {
             perception: perceptionView(perception),
-            ...(triggers ? { triggers } : {}),
-            ...(observations ? { observations } : {}),
+            ...(joinChannels?.requests ?? {}),
           } : {}));
         } finally {
-          closeJoinChannels();
+          joinChannels?.close();
         }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    closeJoinChannels();
+    joinChannels?.close();
   }
 }
