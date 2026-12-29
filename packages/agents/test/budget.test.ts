@@ -49,7 +49,7 @@ describe('policyFromBudget', () => {
     );
     policy.bindClock(() => t);
     expect(policy).toBeInstanceOf(DefaultAgentPolicy);
-    expect(policy.pressureThresholds).toEqual({ softLimit: 3000, hardLimit: 1500 });
+    expect(policy.pressureThresholds).toEqual({ softLimit: 3000, hardLimit: 1500, foregroundReserve: 0 });
     expect(policy.recoveryShape).toBe('parallel');
     expect(policy.recoveryBudget).toBe(300);
     expect(policy.guardOverrides).toEqual({ fetch_limit: false });

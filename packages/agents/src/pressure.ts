@@ -9,6 +9,7 @@ export function resolvePressureThresholds(opts?: PressureThresholds): Required<P
   return {
     softLimit: opts?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT,
     hardLimit: opts?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT,
+    foregroundReserve: opts?.foregroundReserve ?? 0,
   };
 }
 
@@ -39,6 +40,8 @@ export function resolvePressureThresholds(opts?: PressureThresholds): Required<P
  * │              ◄── remaining ──►  │                    │
  * │                                 │                    │
  * │  headroom = remaining - softLimit   (working: nudge)│
+ * │  foregroundHeadroom = min(remaining - hardLimit,      │
+ * │                 headroom + foregroundReserve)       │
  * │  critical = remaining < hardLimit   (working: kill) │
  * │  room     = remaining - floor       (a report's room)│
  * └──────────────────────────────────────────────────────┘
@@ -99,6 +102,8 @@ export class ContextPressure {
   get softLimit(): number { return this.thresholds.softLimit; }
   /** Crash-prevention floor — agents killed when remaining drops below */
   get hardLimit(): number { return this.thresholds.hardLimit; }
+  /** See {@link PressureThresholds.foregroundReserve}. */
+  get foregroundReserve(): number { return this.thresholds.foregroundReserve; }
   private readonly thresholds: Required<PressureThresholds>;
 
   /** Sample the store now (`ctx`), or freeze a reading that was already taken. */
@@ -136,6 +141,12 @@ export class ContextPressure {
    * Negative means over budget — admission defers, the policy hard-cuts.
    */
   get headroom(): number { return this.remaining - this.softLimit; }
+
+  /** Cells a foreground spine mutation may spend: ordinary headroom plus the foreground reserve,
+   *  capped by the hard floor. */
+  get foregroundHeadroom(): number {
+    return Math.min(this.remaining - this.hardLimit, this.headroom + this.foregroundReserve);
+  }
 
   /** `remaining < hardLimit` — a working turn must not sample again. */
   get critical(): boolean { return this.remaining < this.hardLimit; }

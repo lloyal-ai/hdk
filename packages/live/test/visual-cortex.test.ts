@@ -64,11 +64,13 @@ describe('liveVisualCortex', () => {
     const { store, observation } = storeAndObservation();
     const events: VisualCortexEvent[] = [];
     let appends = 0;
+    let seenOpts: { admission?: 'foreground' } | undefined;
     const evictions: number[] = [];
     const evicted = withResolvers<void>();
     const pool = {
-      *appendClosedTurnToSpine() {
+      *appendClosedTurnToSpine(_content: string, _entries: unknown, opts?: { admission?: 'foreground' }) {
         appends++;
+        seenOpts = opts;
         return { moved: 4, alreadyLive: false, admittedKeys: [keyOf(store, observation)], media: [] };
       },
       *evictOldMedia(keep: number) {
@@ -95,6 +97,7 @@ describe('liveVisualCortex', () => {
       yield* evicted.operation;
     });
     expect(appends).toBe(1);
+    expect(seenOpts).toEqual({ admission: 'foreground' });
     expect(evictions).toEqual([3]);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ admission: { kind: 'admitted', alreadyLive: false, moved: 4 }, note: 'note obs-1' });

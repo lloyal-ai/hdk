@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, emptyPending,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -162,6 +162,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       softLimit: requireInteger('softLimit', thresholds.softLimit, 0),
       hardLimit: requireInteger('hardLimit', thresholds.hardLimit,
         ctx.nBatch ?? ContextPressure.ASSUMED_N_BATCH, ' (nBatch: the kill line for working turns never sits below the decode workspace the next batch needs)'),
+      foregroundReserve: requireInteger('foregroundReserve', thresholds.foregroundReserve, 0),
     };
 
     // The authorization gate's inputs, resolved once: protected names and the session's grants.
@@ -373,12 +374,12 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits }) {
+      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: ClosedTurnOptions) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         assertAudioAdmission(entries.map((entry) => entry.input), opts?.audioLimits);
         return yield* action<ClosedTurnOutcome>((resolve, reject) => {
           const req: ClosedTurnRequest = {
-            kind: 'closedTurn', content,
+            kind: 'closedTurn', ...(opts?.admission !== undefined ? { admission: opts.admission } : {}), content,
             entries: entries.map((entry) => ({
               ...entry,
               input: snapshotMultimodalInput(entry.input),

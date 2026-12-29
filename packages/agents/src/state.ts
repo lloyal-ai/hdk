@@ -170,8 +170,14 @@ export type ClosedTurnPlan =
   | { rail: 'token'; tokens: number[]; cells: number; content: string; alreadyLive: boolean }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
+export interface ClosedTurnOptions {
+  audioLimits?: AudioLimits;
+  admission?: 'foreground';
+}
+
 export interface ClosedTurnRequest {
   kind: 'closedTurn';
+  admission?: 'foreground';
   content: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
