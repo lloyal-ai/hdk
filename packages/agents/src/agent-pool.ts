@@ -10,7 +10,7 @@ import { availableAssets } from './available';
 import type { Agent } from './Agent';
 import { policyFromBudget } from './AgentPolicy';
 import type { PolicyConfig } from './AgentPolicy';
-import { ContextPressure } from './pressure';
+import { ContextPressure, resolvePressureThresholds } from './pressure';
 import { Emitter } from './emit';
 import { DefaultScheduler } from './scheduler';
 import { Applier } from './apply';
@@ -157,9 +157,10 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       }
       return value;
     };
+    const thresholds = resolvePressureThresholds(policy.pressureThresholds);
     const pressureOpts: PressureThresholds = {
-      softLimit: requireInteger('softLimit', policy.pressureThresholds?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT, 0),
-      hardLimit: requireInteger('hardLimit', policy.pressureThresholds?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT,
+      softLimit: requireInteger('softLimit', thresholds.softLimit, 0),
+      hardLimit: requireInteger('hardLimit', thresholds.hardLimit,
         ctx.nBatch ?? ContextPressure.ASSUMED_N_BATCH, ' (nBatch: the kill line for working turns never sits below the decode workspace the next batch needs)'),
     };
 
