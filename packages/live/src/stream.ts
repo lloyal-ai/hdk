@@ -542,7 +542,10 @@ export function* serveStream(
   const stream: LiveStream = {
     ...about,
     facts: facts!,
-    trackEnds: { onEnd: (listener) => trackLifecycle.onEnd(listener) },
+    trackEnds: {
+      onEnd: (listener) => trackLifecycle.onEnd(listener),
+      ended: (track) => trackLifecycle.ended(track),
+    },
     tracks: streamTrackRefs,
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];

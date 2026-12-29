@@ -7,7 +7,7 @@
  *
  * @category Live
  */
-import { createChannel, ensure, scoped, spawn } from 'effection';
+import { createSignal, ensure, scoped, spawn } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
 import type { AttachmentStore } from '@lloyal-labs/media';
@@ -57,15 +57,24 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
     let closed = false;
     const admitted = createWatermark();
     const refused = createWatermark();
-    const advanced = createChannel<void, void>();
+    const advanced = createSignal<void, void>();
+
+    const ended = (track: string): boolean => options.trackEnds.ended(track);
+
+    const decide = (atMs: number, track?: string): boolean | undefined => {
+      if (track !== undefined && ended(track)) return false;
+      if (admitted.get(track) >= atMs) return true;
+      if (refused.get(track) >= atMs) return false;
+      if (closed) return false;
+      return undefined;
+    };
 
     function* waitFor(atMs: number, track?: string): Operation<boolean> {
       return yield* scoped(function* () {
         const subscription = yield* advanced;
         for (;;) {
-          if (admitted.get(track) >= atMs) return true;
-          if (refused.get(track) >= atMs) return false;
-          if (closed) return false;
+          const outcome = decide(atMs, track);
+          if (outcome !== undefined) return outcome;
           const next = yield* subscription.next();
           if (next.done) return false;
         }
@@ -73,27 +82,33 @@ export function liveVisualCortex(options: VisualCortexOptions): Operation<Visual
     }
 
     const settle = function* (observation: FrameObservation, admission: VisualAdmission, note: string, began: number): Operation<void> {
-      if (admission.kind === 'admitted') admitted.advance(observation.track, observation.endMs);
-      else refused.advance(observation.track, observation.endMs);
-      yield* advanced.send();
+      if (!ended(observation.track)) {
+        if (admission.kind === 'admitted') admitted.advance(observation.track, observation.endMs);
+        else refused.advance(observation.track, observation.endMs);
+        advanced.send();
+      }
       options.onEvent?.({ observation, admission, note, ms: Date.now() - began });
     };
 
     const admitObservation = function* (observation: FrameObservation, note: string, began: number): Operation<void> {
+      if (ended(observation.track)) return;
       const admission = yield* attention.admitObservation(observation, note);
       yield* settle(observation, admission, note, began);
-      if (admission.kind === 'admitted' && !admission.alreadyLive) yield* options.pool.evictOldMedia(keep);
+      if (admission.kind === 'admitted' && !admission.alreadyLive) {
+        yield* options.pool.evictOldMedia(keep);
+      }
     };
 
     yield* spawn(function* () {
       yield* scoped(function* () {
         yield* ensure(function* () {
           closed = true;
-          yield* advanced.close();
+          advanced.close();
         });
         const offTrackEnds = options.trackEnds.onEnd((track) => {
           admitted.forget(track);
           refused.forget(track);
+          advanced.send();
         });
         yield* ensure(() => offTrackEnds());
         for (let next = yield* options.observations.next(); !next.done; next = yield* options.observations.next()) {

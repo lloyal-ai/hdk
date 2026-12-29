@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createQueue, race, run, scoped, sleep, withResolvers } from 'effection';
+import { createQueue, race, run, scoped, sleep, spawn, withResolvers } from 'effection';
 import type { Subscription } from 'effection';
 import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
@@ -261,4 +261,86 @@ describe('liveVisualCortex', () => {
     expect(attempts).toBe(1);
     expect(events[0]).toMatchObject({ admission: { kind: 'refused', reason: 'pressure_init' } });
   });
+  it('does not admit or restore watermarks when the track ends during note generation', async () => {
+    const { store, observation } = storeAndObservation();
+    let appends = 0;
+    const pool = {
+      *appendClosedTurnToSpine() {
+        appends++;
+        return { moved: 4, alreadyLive: false, admittedKeys: [], media: [] };
+      },
+      *evictOldMedia() { return { evicted: [], refused: [] }; },
+    } as unknown as PoolContext;
+    const noteStarted = withResolvers<void>();
+    const releaseNote = withResolvers<void>();
+    const stream = observationStream();
+    await run(function* () {
+      const cortex = yield* liveVisualCortex({
+        pool,
+        store,
+        observations: stream.observations,
+        trackEnds: stream.trackEnds,
+        note: function* () {
+          noteStarted.resolve();
+          yield* releaseNote.operation;
+          return 'note';
+        },
+      });
+      stream.emit(observation);
+      yield* noteStarted.operation;
+      let outcome: boolean | 'timeout' = 'timeout';
+      yield* spawn(function* () { outcome = yield* cortex.waitFor(observation.endMs, observation.track); });
+      stream.trackEnds.end(observation.track);
+      yield* sleep(20);
+      expect(outcome).toBe(false);
+      releaseNote.resolve();
+      yield* sleep(20);
+      expect(appends).toBe(0);
+      expect(cortex.admittedThrough(observation.track)).toBe(-Infinity);
+    });
+  });
+
+  it('lets an in-flight admission settle without restoring an ended track watermark', async () => {
+    const { store, observation } = storeAndObservation();
+    let appends = 0;
+    let evictions = 0;
+    const admissionStarted = withResolvers<void>();
+    const releaseAdmission = withResolvers<void>();
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        appends++;
+        admissionStarted.resolve();
+        yield* releaseAdmission.operation;
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
+      },
+      *evictOldMedia() {
+        evictions++;
+        return { evicted: [], refused: [] };
+      },
+    } as unknown as PoolContext;
+    const stream = observationStream();
+    await run(function* () {
+      const cortex = yield* liveVisualCortex({
+        pool,
+        store,
+        observations: stream.observations,
+        trackEnds: stream.trackEnds,
+        note: function* () { return 'note'; },
+      });
+      stream.emit(observation);
+      yield* admissionStarted.operation;
+      let outcome: boolean | 'timeout' = 'timeout';
+      yield* spawn(function* () { outcome = yield* cortex.waitFor(observation.endMs, observation.track); });
+      stream.trackEnds.end(observation.track);
+      yield* sleep(20);
+      expect(outcome).toBe(false);
+      releaseAdmission.resolve();
+      yield* sleep(20);
+      expect(appends).toBe(1);
+      expect(evictions).toBe(1);
+      expect(cortex.admittedThrough(observation.track)).toBe(-Infinity);
+      expect(yield* cortex.waitFor(observation.endMs, observation.track)).toBe(false);
+    });
+  });
+
 });
