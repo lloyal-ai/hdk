@@ -151,9 +151,13 @@ export function spawnCells(req: SpawnRequest): number {
  * exact media span. One queue, one Schedule lane, one executor pass — who may
  * move the spine and how it is priced/refused is not split by mutation kind.
  */
-export type SpineAppendRequest = {
-  kind: 'append'; rail: 'token';
+interface SpineRequestBase {
+  /** Uniform across spine requests; absence means background. Only closed turns request foreground today. */
   admission?: RequestedSpineAdmission;
+}
+
+export type SpineAppendRequest = SpineRequestBase & {
+  kind: 'append'; rail: 'token';
   tokens: number[]; userContent: string; assistantContent: string;
   /** Cells this delta costs (the token count); filled at request creation. */
   cells: number;
@@ -177,9 +181,8 @@ export interface ClosedTurnOptions {
   admission?: RequestedSpineAdmission;
 }
 
-export interface ClosedTurnRequest {
+export interface ClosedTurnRequest extends SpineRequestBase {
   kind: 'closedTurn';
-  admission?: RequestedSpineAdmission;
   content: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
@@ -192,25 +195,22 @@ export interface ClosedTurnRequest {
 }
 
 /** Append one accepted assistant response without a user prompt or tool scaffolding. */
-export interface AssistantAppendRequest {
+export interface AssistantAppendRequest extends SpineRequestBase {
   kind: 'assistant';
-  admission?: RequestedSpineAdmission;
   content: string;
   tokens: number[];
   cells: number;
   resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictRequest {
+export interface SpineEvictRequest extends SpineRequestBase {
   kind: 'evict';
-  admission?: RequestedSpineAdmission;
   p0: number; p1: number;
   resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictOldRequest {
+export interface SpineEvictOldRequest extends SpineRequestBase {
   kind: 'evictOld';
-  admission?: RequestedSpineAdmission;
   keep: number;
   resolve: (outcome: MediaEvictionOutcome) => void;
   reject: (err: Error) => void; discarded: boolean;

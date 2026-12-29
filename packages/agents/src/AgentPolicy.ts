@@ -332,9 +332,8 @@ export interface PolicyConfig {
 export interface Budget {
   /** Tool-use turns before the hard cut. @default 100 */
   maxTurns?: number;
-  /** Context reserve, in tokens remaining: `softLimit` nudges, `hardLimit` kills;
-   *  `foregroundReserve` reserves cells for foreground spine admission.
-   *  See {@link DefaultAgentPolicyOpts.budget} for the coupling with recovery. */
+  /** Context reserve, in tokens remaining: `softLimit` nudges, `hardLimit` kills.
+   *  See {@link PressureThresholds} and {@link DefaultAgentPolicyOpts.budget} for the reserve and recovery coupling. */
   context?: PressureThresholds;
   /** Wall time since the agent started, in ms: `softLimit` nudges, `hardLimit` kills. */
   time?: { softLimit?: number; hardLimit?: number };
