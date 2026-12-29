@@ -355,9 +355,9 @@ export class DefaultScheduler implements Scheduler {
         let nudge: StallOutcome['nudge'] = null;
         if (decision.type === 'nudge') {
           const replacement = nudgeItem(this.ctx, a, decision.message, { tool: it.toolName, callId: it.callId, args: it.args });
-          const fits = itemCells(replacement) <= stallHeadroom;
-          nudge = { message: decision.message, tool: it.toolName, args: it.args, replacement: fits ? replacement : null };
-          if (fits) { remaining.items.push(replacement); stallHeadroom -= itemCells(replacement); }
+          const replacementFits = fits(itemCells(replacement), stallHeadroom);
+          nudge = { message: decision.message, tool: it.toolName, args: it.args, replacement: replacementFits ? replacement : null };
+          if (replacementFits) { remaining.items.push(replacement); stallHeadroom -= itemCells(replacement); }
         }
         // The nudge was infeasible, or the decision was to drop: drop.
         const drop: Drop | null = nudge?.replacement ? null

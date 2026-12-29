@@ -1,5 +1,6 @@
 import type { SessionContext } from '@lloyal-labs/sdk';
 import type { PressureThresholds } from './types';
+import { fits } from './admission';
 
 /** What the store reports: `{ nCtx, cellsUsed, remaining }`, `remaining = nCtx - cellsUsed`. */
 type KvReading = { nCtx: number; cellsUsed: number; remaining: number; nBatch?: number };
@@ -162,7 +163,7 @@ export class ContextPressure {
   get room(): number { return this.remaining - this.floor; }
 
   /** Can `tokenCount` tokens fit while staying above softLimit? */
-  canFit(tokenCount: number): boolean { return tokenCount <= this.headroom; }
+  canFit(tokenCount: number): boolean { return fits(tokenCount, this.headroom); }
 
   /**
    * KV available as 0–100 integer. Single source of truth for the
