@@ -39,36 +39,46 @@ export function spineBudget(pressure: ContextPressure, admission: SpineAdmission
   return pressure[spineAdmissionRules[admission].budget];
 }
 
+/** Tick-local spine claim: a spawn forked from the spine or a topology mutation moved it. */
+export type SpineClaim = 'forked' | 'moved' | undefined;
+
 export interface SpineAdmissionContext {
   reserved: number;
-  topologyMoved: boolean;
-  spineHeld: boolean;
+  /** Whether the spine is claimed by a live holder, heal, pending spawn or earlier admission this tick. */
+  claimed: boolean;
   sequences: number;
+}
+
+/** Decide whether a spawn forking from the spine may claim it this tick. */
+export function claimSpawn(req: SpawnRequest, spineHandle: number | undefined, current: SpineClaim): { claim: SpineClaim; deferred: boolean } {
+  if (spineHandle === undefined || req.parent.handle !== spineHandle) return { claim: current, deferred: false };
+  if (current === 'moved') return { claim: current, deferred: true };
+  return { claim: current ?? 'forked', deferred: false };
 }
 
 export interface SpineAdmissionSpend {
   reserved: number;
   spentCells: number;
   sequences: number;
-  topologyMoved: boolean;
+  movesTopology: boolean;
 }
 
 const spineRailRules = {
   token: {
     defer: (req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
-      (req.kind === 'closedTurn' && (ctx.topologyMoved || ctx.spineHeld))
+      (req.kind === 'closedTurn' && ctx.claimed)
       || !Number.isFinite(cost) || cost > budget,
-    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: 0, topologyMoved: false }),
+    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: 0, movesTopology: false }),
   },
   media: {
     defer: (_req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
-      ctx.topologyMoved || ctx.spineHeld || !Number.isFinite(cost) || cost > budget || ctx.sequences < 1,
-    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: -1, topologyMoved: true }),
+      ctx.claimed || !Number.isFinite(cost) || cost > budget || ctx.sequences < 1,
+    spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: -1, movesTopology: true }),
   },
   evict: {
     defer: (_req: SpineMutation, _cost: number, _budget: number, ctx: SpineAdmissionContext): boolean =>
-      ctx.topologyMoved || ctx.spineHeld,
-    spend: (): SpineAdmissionSpend => ({ reserved: 0, spentCells: 0, sequences: 0, topologyMoved: true }),
+      ctx.claimed,
+    spend: (): SpineAdmissionSpend => ({ reserved: 0, spentCells: 0, sequences: 0, movesTopology: true }),
   },
 } as const;
 

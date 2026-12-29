@@ -7,10 +7,10 @@ import { RECOVERY_PROMPT_OVERHEAD } from './AgentPolicy';
 import type { Tool } from './Tool';
 import { decideBeforeAdmit, type Frame } from './hooks';
 import type { ContextPressure } from './pressure';
-import { admitSpineMutation, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission } from './admission';
+import { admitSpineMutation, claimSpawn, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission, type SpineClaim } from './admission';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation, type SpineAdmission,
-  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
+  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, type SpawnDeferral, emptyPending, isRetryableSpawnDeferral, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
   leases, keepsStretches, spineHeld,
 } from './state';
 
@@ -176,18 +176,22 @@ export class DefaultScheduler implements Scheduler {
     const budgetForItem = (admission: ItemAdmission): number => itemBudget(P0, admission) - reserved;
     const fitsSerial = (cells: number): boolean => cells <= budgetForItem('report');
     const spineHandle = this.opts.spineHandle;
-    let topologyMoved = false;
+    let spineClaim: SpineClaim;
     let deferredSpine: SpineMutation | undefined;
     const deferredTail: SpineMutation[] = [];
-    const spineIsHeld = (admittedSpawns: readonly SpawnRequest[]): boolean => spineHandle !== undefined
-      && spineHeld(state.agents, [...pending.spawns, ...admittedSpawns], spineHandle);
-    const waitingSpawns: { req: SpawnRequest; on: SpawnRefusal | 'capacity' }[] = [];
+    const waitingSpawns: { req: SpawnRequest; on: SpawnDeferral }[] = [];
     const deferred: PrefillItem[] = [];
     // A serial report already DECODING (active) blocks the next; one that is
     // merely awaiting its turn is the candidate this pass admits.
     let serialInFlight = state.agents.some(a => a.extracting && a.recoverySerial && a.status === 'active');
     const admitSpawn = (req: SpawnRequest): void => {
       if (req.discarded) return;   // nobody awaits it, and no fork was made: nothing to give back
+      const claim = claimSpawn(req, spineHandle, spineClaim);
+      if (claim.deferred) {
+        waitingSpawns.push({ req, on: 'spine_held' });
+        return;
+      }
+      spineClaim = claim.claim;
       const cost = spawnCells(req);
       if (cost > budgetForItem('working')) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
       if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); return; }
@@ -211,8 +215,7 @@ export class DefaultScheduler implements Scheduler {
       if (deferredSpine) { deferredTail.push(req); return; }
       const spend = admitSpineMutation(req, admission, P0, {
         reserved,
-        topologyMoved,
-        spineHeld: spineIsHeld(S.spawns),
+        claimed: spineClaim !== undefined || spineHeld(state.agents, spineHandle),
         sequences,
       });
       if (spend === 'defer') { deferredSpine = req; return; }
@@ -220,7 +223,7 @@ export class DefaultScheduler implements Scheduler {
       reserved += spend.reserved;
       spentCells += spend.spentCells;
       sequences += spend.sequences;
-      if (spend.topologyMoved) topologyMoved = true;
+      if (spend.movesTopology) spineClaim = 'moved';
     };
     const runAdmission = (entry: AdmissionEntry): void => {
       switch (entry.lane) {
@@ -378,7 +381,7 @@ export class DefaultScheduler implements Scheduler {
     // and refused, naming what it lacked, once nothing can. Retained ancestors
     // holding every sequence end here instead of waiting forever.
     for (const { req, on } of waitingSpawns) {
-      if (on === 'capacity' || progress || S.stall.length > 0) remaining.spawns.push(req);
+      if (isRetryableSpawnDeferral(on) || progress || S.stall.length > 0) remaining.spawns.push(req);
       else S.refusedSpawns.push({ req, reason: on });
     }
 

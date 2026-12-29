@@ -114,6 +114,12 @@ export interface SpawnReplay {
 
 /** Why a spawn was not seated. */
 export type SpawnRefusal = 'pressure_init' | 'no_sequence';
+/** Why a spine spawn was not seated this tick: a refusal, capacity, or a claim made earlier in the tick. */
+export type SpawnDeferral = SpawnRefusal | 'capacity' | 'spine_held';
+/** Waiting reasons that carry to the next tick while anything can still progress. */
+const RETRYABLE_SPAWN_DEFERRALS: ReadonlySet<SpawnDeferral> = new Set(['capacity', 'spine_held']);
+export const isRetryableSpawnDeferral = (on: SpawnDeferral): on is 'capacity' | 'spine_held' =>
+  RETRYABLE_SPAWN_DEFERRALS.has(on);
 /** A spawn the scheduler refused, or one whose fork failed at admission. */
 export interface RefusedSpawn { req: SpawnRequest; reason: SpawnRefusal; detail?: string }
 
@@ -524,14 +530,19 @@ export function parentChanged(parent: { position: number; revision: number }, fo
  * Whether live work still holds the spine for a topology-changing mutation
  * (multimodal append via carrier fast-forward, or media eviction): a keepable
  * agent branch forked from the spine (at any status — an idle branch can still
- * be fast-forwarded), an active heal, or a spawn waiting/admitted to fork from
- * the spine. Token extends write a direct suffix on the spine and are not held
- * by this rule; they share the mutation queue but not the topology gate.
+ * be fast-forwarded), or an active heal. Token extends write a direct suffix
+ * on the spine and are not held by this rule; they share the mutation queue
+ * but not the topology gate.
  */
-export function spineHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number): boolean {
+export function spineHeld(agents: readonly Agent[], spineHandle: number | undefined): boolean {
+  if (spineHandle === undefined) return false;
   return agents.some((a) => a.parentId === spineHandle && !a.branch.disposed && !a.pruneRequested)
-    || agents.some((a) => a.heal !== null)
-    || owedParents(spawning).has(spineHandle);
+    || agents.some((a) => a.heal !== null);
+}
+
+/** Whether the spine is still held for a commit-safe point: live forks/heals or spawns owed to the spine. */
+export function spineCommitHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number | undefined): boolean {
+  return spineHeld(agents, spineHandle) || (spineHandle !== undefined && owedParents(spawning).has(spineHandle));
 }
 
 export function alive(a: Agent): boolean {

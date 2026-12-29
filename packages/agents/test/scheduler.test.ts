@@ -55,6 +55,12 @@ const spawnReq = (cells: number) => ({
   parent: createMockBranch({ handle: 0 }) as never, caller: null, resolve: () => {}, reject: () => {}, discarded: false,
 });
 
+const foregroundClosedTurn = (cells = 10) => ({
+  kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
+  plan: { rail: 'media' as const, delta: {} as never, cells, attachments: [], entryKeys: [] },
+  resolve: () => {}, reject: () => {}, discarded: false,
+});
+
 const recoveryItem = (a: Agent, tokens = 3): PrefillItem =>
   ({ kind: 'recovery', rail: 'token', agent: a, tokens: Array(tokens).fill(1), toolName: 'recovery', callId: `recovery:${a.id}`, args: '' });
 const resultItem = (a: Agent, tokens: number): PrefillItem =>
@@ -543,11 +549,7 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.rejectedSpine).toEqual([]);
   });
   it('admits a foreground spine mutation from the reserve ahead of background spawns', () => {
-    const foreground = {
-      kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
-      plan: { rail: 'media' as const, delta: {} as never, cells: 150, attachments: [], entryKeys: [] },
-      resolve: () => {}, reject: () => {}, discarded: false,
-    };
+    const foreground = foregroundClosedTurn(150);
     const spawn = spawnReq(50);
     const pressure = new ContextPressure(
       { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
@@ -579,14 +581,34 @@ describe('DefaultScheduler.schedule', () => {
       kind: 'evict' as const, p0: 1, p1: 2,
       resolve: () => {}, reject: () => {}, discarded: false,
     };
-    const foreground = {
-      kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
-      plan: { rail: 'media' as const, delta: {} as never, cells: 10, attachments: [], entryKeys: [] },
-      resolve: () => {}, reject: () => {}, discarded: false,
-    };
+    const foreground = foregroundClosedTurn();
     const S = scheduler().schedule(state([], 8000, {}, { spine: [eviction, foreground] }), quiet);
     expect(S.spine).toEqual([eviction]);
     expect(S.remaining.spine).toEqual([foreground]);
+  });
+
+  it('lets a foreground closed turn preempt a pending spawn from the spine and defers that spawn until the mutation lands', () => {
+    const foreground = foregroundClosedTurn();
+    const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
+    const S = scheduler({ spineHandle: 1 }).schedule(state([], 8000, {}, { spine: [foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([foreground]);
+    expect(S.spawns).toEqual([]);
+    expect(S.remaining.spawns).toEqual([spawn]);
+    expect(S.rejectedSpine).toEqual([]);
+  });
+
+  it('keeps a foreground mutation after a background token mutation behind a waiting spine spawn', () => {
+    const append = {
+      kind: 'append' as const, rail: 'token' as const,
+      tokens: [1], cells: 1, userContent: 'u', assistantContent: 'a',
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const foreground = foregroundClosedTurn();
+    const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
+    const S = scheduler({ spineHandle: 1, capacity: 0 }).schedule(state([], 8000, {}, { spine: [append, foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([append]);
+    expect(S.remaining.spine).toEqual([foreground]);
+    expect(S.remaining.spawns).toEqual([spawn]);
   });
 
 });

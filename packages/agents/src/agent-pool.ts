@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, emptyPending, spineHeld,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, emptyPending, spineCommitHeld,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -305,7 +305,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       for (;;) {
         const next = yield* subscription.next();
         if (next.done || closed) return;
-        if (!spineHeld(agents, pending.spawns, spine.handle)) return;
+        if (!spineCommitHeld(agents, pending.spawns, spine.handle)) return;
       }
     });
     const poolContext: PoolContext = {
@@ -657,7 +657,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           yield* applier.applyOutputs(out, S);
           // Entries whose agent is final with no heal decided or pending settle now.
           spawns.settlePass();
-          if (!spineHeld(agents, pending.spawns, spine.handle)) yield* spineCommitSafe.send();
+          if (!spineCommitHeld(agents, pending.spawns, spine.handle)) yield* spineCommitSafe.send();
 
           // Quiet = nothing ran. Whatever is still pending is either carried
           // (deferred for capacity, waiting on a sibling's progress) or arrived
