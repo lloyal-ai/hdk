@@ -114,6 +114,8 @@ export interface SpawnReplay {
 
 /** Why a spawn was not seated. */
 export type SpawnRefusal = 'pressure_init' | 'no_sequence';
+/** Why a spine mutation was refused: pressure, no sequence, or topology held by live work. */
+export type SpineRefusalReason = SpawnRefusal | 'spine_held';
 /** Why a spine spawn was not seated this tick: a refusal, capacity, or a claim made earlier in the tick. */
 export type SpawnDeferral = SpawnRefusal | 'capacity' | 'spine_held';
 /** Waiting reasons that carry to the next tick while anything can still progress. */
@@ -122,6 +124,8 @@ export const isRetryableSpawnDeferral = (on: SpawnDeferral): on is 'capacity' | 
   RETRYABLE_SPAWN_DEFERRALS.has(on);
 /** A spawn the scheduler refused, or one whose fork failed at admission. */
 export interface RefusedSpawn { req: SpawnRequest; reason: SpawnRefusal; detail?: string }
+/** A spine mutation the scheduler refused, with the reason. */
+export interface RejectedSpineMutation { req: SpineMutation; reason: SpineRefusalReason }
 
 /** What a heal hands to the pool to forge its replacement from. */
 export interface Lineage {
@@ -391,8 +395,8 @@ export interface Schedule {
   refusedSpawns: RefusedSpawn[];
   /** Spine appends and evictions admitted this tick, in request order. */
   spine: SpineMutation[];
-  /** Spine mutations that can never be admitted: no capacity, no sequence, or topology held. */
-  rejectedSpine: SpineMutation[];
+  /** Spine mutations that can never be admitted, with why. */
+  rejectedSpine: RejectedSpineMutation[];
   /** Admitted items, in admission order. */
   prefills: PrefillItem[];
   /** Stall-break outcomes for items that could not be admitted, in item order. */

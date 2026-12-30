@@ -112,9 +112,11 @@ export interface PoolContext {
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
    * media inputs; keyed entries whose media is already live are skipped. When every keyed entry is already live,
    * nothing is appended and the outcome reports `alreadyLive: true`, `moved: 0`. The pool prices the resolved
-   * turn (token vs media), stages only fresh attachments, takes a sequence only for media, and defers while spine
-   * topology is held. `audioLimits` is required when inputs include audio. Refused with `ClosedTurnRefused` when
-   * nothing can free it; a failed carrier prefill leaves the spine untouched.
+   * turn (token vs media), stages only fresh attachments, takes a sequence only for media, and defers background
+   * work while spine topology is held. A foreground closed turn is refused immediately while the spine is held so
+   * its caller can coalesce and retry the newest observation at the next commit-safe point. `audioLimits` is
+   * required when inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier
+   * prefill leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,

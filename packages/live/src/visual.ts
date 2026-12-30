@@ -9,7 +9,7 @@
  */
 import type { Operation } from 'effection';
 import { Attachments, ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
-import type { PoolContext, ClosedTurnMedia } from '@lloyal-labs/lloyal-agents';
+import type { PoolContext, ClosedTurnMedia, SpineRefusalReason } from '@lloyal-labs/lloyal-agents';
 import { attachmentId, checkVideoFrames, frameGroupRefusal, materializeImages, uniqueAttachments, videoInput } from '@lloyal-labs/media';
 import type { Attachment, AttachmentStore, ProjectorInput } from '@lloyal-labs/media';
 import type { FrameObservation } from './hot-window';
@@ -66,7 +66,7 @@ export type VisualAdmission =
     }
   | {
       kind: 'refused';
-      reason: 'closedTurn';
+      reason: SpineRefusalReason;
     };
 
 export interface LiveVisualAttentionOptions {
@@ -97,7 +97,7 @@ export function liveVisualAttention(options: LiveVisualAttentionOptions): Operat
           mediaKey: prepared.key,
         }], { admission: 'foreground' });
       } catch (error) {
-        if (error instanceof ClosedTurnRefused) return { kind: 'refused', reason: 'closedTurn' };
+        if (error instanceof ClosedTurnRefused) return { kind: 'refused', reason: error.reason };
         throw error;
       }
       const admitted = new Set(admission.admittedKeys);

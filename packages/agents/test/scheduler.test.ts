@@ -314,7 +314,7 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([ext]);
     expect(S.rejectedSpine).toEqual([]);
     S = scheduler().schedule(state([], 1000, {}, { spine: [ext] }), quiet);
-    expect(S.rejectedSpine).toEqual([ext]);
+    expect(S.rejectedSpine).toEqual([{ req: ext, reason: 'pressure_init' }]);
   });
 
   it('an extracting agent is finished when the room above the floor is gone, not only when its budget is spent', () => {
@@ -458,7 +458,7 @@ describe('DefaultScheduler.schedule', () => {
     const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([]);
-    expect(S.rejectedSpine).toEqual([req]);
+    expect(S.rejectedSpine).toEqual([{ req, reason: 'pressure_init' }]);
   });
 
   it('queued work belongs to an agent still awaiting it: a cancelled owner from an earlier tick gets no dispatch, no retry, no item', () => {
@@ -620,6 +620,32 @@ describe('DefaultScheduler.schedule', () => {
     const S = scheduler().schedule(state([agent(1)], 1000, {}, { spine: [request] }), quiet);
     expect(S.spine).toEqual([request]);
     expect(S.rejectedSpine).toEqual([]);
+  });
+
+
+  it('refuses a foreground closed turn held by a live spine child instead of carrying it', () => {
+    const child = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    child.transition('active');
+    const foreground = foregroundClosedTurn();
+    const S = scheduler({ spineHandle: 1 }).schedule(state([child], 8000, {}, { spine: [foreground] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.rejectedSpine).toEqual([{ req: foreground, reason: 'spine_held' }]);
+    expect(S.remaining.spine).toEqual([]);
+  });
+
+
+  it('keeps ordinary background closed turns deferred while a live spine child holds the spine', () => {
+    const child = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    child.transition('active');
+    const background = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 10, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const S = scheduler({ spineHandle: 1 }).schedule(state([child], 8000, {}, { spine: [background] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.rejectedSpine).toEqual([]);
+    expect(S.remaining.spine).toEqual([background]);
   });
 
 });

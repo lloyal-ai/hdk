@@ -1,5 +1,5 @@
 import type { ContextPressure } from './pressure';
-import { mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation } from './state';
+import { mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation, type SpineRefusalReason } from './state';
 
 /** Whether an admission cost fits its budget: finite and within budget, with zero always free. */
 export function fits(cost: number, budget: number): boolean {
@@ -8,8 +8,8 @@ export function fits(cost: number, budget: number): boolean {
 
 /** Spine-lane preemption rule: only a foreground closed turn preempts. */
 export const spineAdmissionRules = {
-  foreground: { preempts: true, budget: 'foregroundHeadroom' },
-  background: { preempts: false, budget: 'headroom' },
+  foreground: { preempts: true, budget: 'foregroundHeadroom', refuseWhenHeld: true },
+  background: { preempts: false, budget: 'headroom', refuseWhenHeld: false },
 } as const;
 
 /** Item admission rule: derived from the agent's live state at admission time.
@@ -49,8 +49,10 @@ export type SpineClaim = 'forked' | 'moved' | undefined;
 
 export interface SpineAdmissionContext {
   reserved: number;
-  /** Whether the spine is claimed by a live holder, heal, pending spawn or earlier admission this tick. */
-  claimed: boolean;
+  /** Whether a live spine child or heal holds the spine across ticks. */
+  held: boolean;
+  /** Whether an earlier admission this tick claimed the spine. */
+  claimedThisTick: boolean;
   sequences: number;
 }
 
@@ -68,24 +70,37 @@ export interface SpineAdmissionSpend {
   movesTopology: boolean;
 }
 
+const claimed = (ctx: SpineAdmissionContext): boolean => ctx.held || ctx.claimedThisTick;
+
 const spineRailRules = {
   token: {
-    defer: (req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
-      (req.kind === 'closedTurn' && ctx.claimed)
-      || !fits(cost, budget),
+    defer: (req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): SpineRefusalReason | undefined => {
+      if (req.kind === 'closedTurn' && claimed(ctx)) return 'spine_held';
+      if (!fits(cost, budget)) return 'pressure_init';
+      return undefined;
+    },
     spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: 0, movesTopology: false }),
   },
   media: {
-    defer: (_req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): boolean =>
-      ctx.claimed || !fits(cost, budget) || ctx.sequences < 1,
+    defer: (_req: SpineMutation, cost: number, budget: number, ctx: SpineAdmissionContext): SpineRefusalReason | undefined => {
+      if (claimed(ctx)) return 'spine_held';
+      if (!fits(cost, budget)) return 'pressure_init';
+      if (ctx.sequences < 1) return 'no_sequence';
+      return undefined;
+    },
     spend: (cost: number): SpineAdmissionSpend => ({ reserved: cost, spentCells: cost, sequences: -1, movesTopology: true }),
   },
   evict: {
-    defer: (_req: SpineMutation, _cost: number, _budget: number, ctx: SpineAdmissionContext): boolean =>
-      ctx.claimed,
+    defer: (_req: SpineMutation, _cost: number, _budget: number, ctx: SpineAdmissionContext): SpineRefusalReason | undefined =>
+      claimed(ctx) ? 'spine_held' : undefined,
     spend: (): SpineAdmissionSpend => ({ reserved: 0, spentCells: 0, sequences: 0, movesTopology: true }),
   },
 } as const;
+
+export type SpineAdmissionDecision =
+  | { kind: 'admit'; spend: SpineAdmissionSpend }
+  | { kind: 'defer'; reason: SpineRefusalReason }
+  | { kind: 'refuse'; reason: SpineRefusalReason };
 
 /** Decide one spine mutation against its rail/class rule and return what admitting it consumes. */
 export function admitSpineMutation(
@@ -93,14 +108,16 @@ export function admitSpineMutation(
   admission: SpineAdmission,
   pressure: ContextPressure,
   ctx: SpineAdmissionContext,
-): 'defer' | SpineAdmissionSpend {
+): SpineAdmissionDecision {
+  if (spineAdmissionRules[admission].refuseWhenHeld && ctx.held) return { kind: 'refuse', reason: 'spine_held' };
   const rail = mutationRail(req);
-  if (!rail) return 'defer';
+  if (!rail) return { kind: 'defer', reason: 'spine_held' };
   const cost = mutationCells(req);
   const budget = spineBudget(pressure, admission) - ctx.reserved;
   const rule = spineRailRules[rail];
-  if (rule.defer(req, cost, budget, ctx)) return 'defer';
-  return rule.spend(cost);
+  const reason = rule.defer(req, cost, budget, ctx);
+  if (reason) return { kind: 'defer', reason };
+  return { kind: 'admit', spend: rule.spend(cost) };
 }
 
 export type AdmissionEntry =

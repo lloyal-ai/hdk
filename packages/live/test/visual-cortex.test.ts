@@ -142,7 +142,7 @@ describe('liveVisualCortex', () => {
       *whenSpineCommitSafe() { yield* safe.operation; },
       *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
         attempts++;
-        if (attempts === 1) throw new ClosedTurnRefused(4);
+        if (attempts === 1) throw new ClosedTurnRefused(4, 'spine_held');
         return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
       },
       *evictOldMedia() { return { evicted: [], refused: [] }; },

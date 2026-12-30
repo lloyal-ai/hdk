@@ -10,7 +10,7 @@ import type { ContextPressure } from './pressure';
 import { admitSpineMutation, claimSpawn, fits, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission, type SpineClaim } from './admission';
 import {
   type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation, type SpineAdmission,
-  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, type SpawnDeferral, emptyPending, isRetryableSpawnDeferral, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
+  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, type SpawnDeferral, type SpineRefusalReason, emptyPending, isRetryableSpawnDeferral, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
   leases, keepsStretches, spineHeld,
 } from './state';
 
@@ -177,7 +177,7 @@ export class DefaultScheduler implements Scheduler {
     const fitsSerial = (cells: number): boolean => fits(cells, budgetForItem('report'));
     const spineHandle = this.opts.spineHandle;
     let spineClaim: SpineClaim;
-    let deferredSpine: SpineMutation | undefined;
+    let deferredSpine: { req: SpineMutation; reason: SpineRefusalReason } | undefined;
     const deferredTail: SpineMutation[] = [];
     const waitingSpawns: { req: SpawnRequest; on: SpawnDeferral }[] = [];
     const deferred: PrefillItem[] = [];
@@ -212,18 +212,20 @@ export class DefaultScheduler implements Scheduler {
       if (admission === 'serialReport') serialInFlight = true;
     };
     const admitSpine = (req: SpineMutation, admission: SpineAdmission): void => {
-      if (deferredSpine) { deferredTail.push(req); return; }
-      const spend = admitSpineMutation(req, admission, P0, {
+      const decision = admitSpineMutation(req, admission, P0, {
         reserved,
-        claimed: spineClaim !== undefined || spineHeld(state.agents, spineHandle),
+        held: spineHeld(state.agents, spineHandle),
+        claimedThisTick: spineClaim !== undefined,
         sequences,
       });
-      if (spend === 'defer') { deferredSpine = req; return; }
+      if (decision.kind === 'refuse') { S.rejectedSpine.push({ req, reason: decision.reason }); return; }
+      if (deferredSpine) { deferredTail.push(req); return; }
+      if (decision.kind === 'defer') { deferredSpine = { req, reason: decision.reason }; return; }
       S.spine.push(req);
-      reserved += spend.reserved;
-      spentCells += spend.spentCells;
-      sequences += spend.sequences;
-      if (spend.movesTopology) spineClaim = 'moved';
+      reserved += decision.spend.reserved;
+      spentCells += decision.spend.spentCells;
+      sequences += decision.spend.sequences;
+      if (decision.spend.movesTopology) spineClaim = 'moved';
     };
     const runAdmission = (entry: AdmissionEntry): void => {
       switch (entry.lane) {
@@ -372,8 +374,8 @@ export class DefaultScheduler implements Scheduler {
     // rejected once nothing can make progress, so the orchestrator hears why
     // instead of hanging.
     if (deferredSpine) {
-      if (progress || S.stall.length > 0) remaining.spine.push(deferredSpine, ...deferredTail);
-      else S.rejectedSpine.push(deferredSpine, ...deferredTail);
+      if (progress || S.stall.length > 0) remaining.spine.push(deferredSpine.req, ...deferredTail);
+      else S.rejectedSpine.push({ req: deferredSpine.req, reason: deferredSpine.reason }, ...deferredTail.map((req) => ({ req, reason: deferredSpine!.reason })));
     }
     // A waiting spawn follows the same rule, in request order: carried while the
     // pool can still free what it lacks — an agent finishing gives back its
