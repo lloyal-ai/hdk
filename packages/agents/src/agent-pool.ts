@@ -1,4 +1,4 @@
-import { resource, ensure, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
+import { resource, ensure, scoped, createSignal, createChannel, createQueue, spawn, each, sleep, action, race } from 'effection';
 import type { Operation, Subscription, Task, Signal } from 'effection';
 import type { SessionContext, BranchStore } from '@lloyal-labs/sdk';
 import { buildTurnDelta, buildAssistantDelta, buildUserDelta, buildUserDeltaMultimodal, assertEvictionKeep, assertAudioAdmission, mediaLiveness, snapshotMultimodalInput } from '@lloyal-labs/sdk';
@@ -10,7 +10,7 @@ import { availableAssets } from './available';
 import type { Agent } from './Agent';
 import { policyFromBudget } from './AgentPolicy';
 import type { PolicyConfig } from './AgentPolicy';
-import { ContextPressure } from './pressure';
+import { ContextPressure, resolvePressureThresholds } from './pressure';
 import { Emitter } from './emit';
 import { DefaultScheduler } from './scheduler';
 import { Applier } from './apply';
@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, emptyPending,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, emptyPending, spineCommitHeld,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -84,6 +84,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const ctx: SessionContext = yield* Ctx.expect();
     const store: BranchStore = yield* Store.expect();
     const poolChannel = createChannel<AgentEvent, AgentPoolResult>();
+    const spineCommitSafe = createChannel<void, void>();
 
     // Bridge for onProgress callbacks — an external, non-Effection callback.
     const progress = createSignal<AgentEvent, void>();
@@ -157,10 +158,12 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       }
       return value;
     };
+    const thresholds = resolvePressureThresholds(policy.pressureThresholds);
     const pressureOpts: PressureThresholds = {
-      softLimit: requireInteger('softLimit', policy.pressureThresholds?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT, 0),
-      hardLimit: requireInteger('hardLimit', policy.pressureThresholds?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT,
+      softLimit: requireInteger('softLimit', thresholds.softLimit, 0),
+      hardLimit: requireInteger('hardLimit', thresholds.hardLimit,
         ctx.nBatch ?? ContextPressure.ASSUMED_N_BATCH, ' (nBatch: the kill line for working turns never sits below the decode workspace the next batch needs)'),
+      foregroundReserve: requireInteger('foregroundReserve', thresholds.foregroundReserve, 0),
     };
 
     // The authorization gate's inputs, resolved once: protected names and the session's grants.
@@ -296,8 +299,18 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     }
 
     // ── PoolContext — the orchestrator's API ─────────────────────
+    const whenSpineCommitSafe = (): Operation<void> => scoped(function* () {
+      if (closed) return;
+      const subscription = yield* spineCommitSafe;
+      for (;;) {
+        const next = yield* subscription.next();
+        if (next.done || closed) return;
+        if (!spineCommitHeld(agents, pending.spawns, spine.handle)) return;
+      }
+    });
     const poolContext: PoolContext = {
       spine,
+      whenSpineCommitSafe,
 
       *spawn(spec) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
@@ -372,13 +385,12 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         });
       },
 
-      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string }) {
+      *appendClosedTurnToSpine(content, entries: readonly ClosedTurnEntry[], opts?: ClosedTurnOptions) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         assertAudioAdmission(entries.map((entry) => entry.input), opts?.audioLimits);
         return yield* action<ClosedTurnOutcome>((resolve, reject) => {
           const req: ClosedTurnRequest = {
-            kind: 'closedTurn', content,
-            ...(opts?.alreadyLiveContent !== undefined ? { alreadyLiveContent: opts.alreadyLiveContent } : {}),
+            kind: 'closedTurn', ...(opts?.admission !== undefined ? { admission: opts.admission } : {}), content,
             entries: entries.map((entry) => ({
               ...entry,
               input: snapshotMultimodalInput(entry.input),
@@ -525,10 +537,11 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           const freshIndexes = fresh.map(({ index }) => index);
           if (req.plan && req.planEntryIndexes?.length === freshIndexes.length
               && req.planEntryIndexes.every((index, position) => index === freshIndexes[position])) return;
-          if (fresh.length === 0) {
-            const content = req.entries.length > 0 ? (req.alreadyLiveContent ?? req.content) : req.content;
-            const tokens = buildUserDelta(ctx, content, { closed: true }).tokens;
-            req.plan = { rail: 'token', tokens, cells: tokens.length, alreadyLive: req.entries.length > 0, content };
+          if (req.entries.length === 0) {
+            const tokens = buildUserDelta(ctx, req.content, { closed: true }).tokens;
+            req.plan = { rail: 'token', tokens, cells: tokens.length, content: req.content, alreadyLive: false };
+          } else if (fresh.length === 0) {
+            req.plan = { rail: 'token', tokens: [], cells: 0, content: req.content, alreadyLive: true };
           } else {
             const delta = buildUserDeltaMultimodal(ctx, req.content, fresh.map(({ entry }) => entry.input), {
               closed: true,
@@ -644,6 +657,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
           yield* applier.applyOutputs(out, S);
           // Entries whose agent is final with no heal decided or pending settle now.
           spawns.settlePass();
+          if (!spineCommitHeld(agents, pending.spawns, spine.handle)) yield* spineCommitSafe.send();
 
           // Quiet = nothing ran. Whatever is still pending is either carried
           // (deferred for capacity, waiting on a sibling's progress) or arrived
@@ -660,6 +674,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         closed = true;
         releaseUnadmitted();
         emit.trace({ kind: 'closed', agents, steps: totals.steps, durationMs: performance.now() - poolT0 });
+        yield* spineCommitSafe.close();
         yield* poolChannel.close(result(null));
       } catch (err) {
         // A decode failed beyond the ladder, or the orchestrator threw: close
@@ -670,6 +685,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         closed = true;
         yield* haltOrchestrator();
         releaseUnadmitted();
+        yield* spineCommitSafe.close();
         yield* poolChannel.close(result(err instanceof Error ? err : new Error(String(err))));
       }
     });

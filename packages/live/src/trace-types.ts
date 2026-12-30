@@ -4,7 +4,7 @@
  * @category Live
  */
 import type { LiveRetainedTrack } from '@lloyal-labs/binding';
-import type { AdmissionRecorded, AdmissionSuppressed } from './admission';
+import type { ChangeTrigger, ChangeTriggerSuppressed } from './change-trigger';
 
 export {};
 
@@ -42,10 +42,10 @@ declare module '@lloyal-labs/lloyal-agents' {
     'stream:weighed': { track: string; piece: string; sample: number; ended: number; ms: number };
     /** A view's frame group was admitted or refused on a video track. */
     'stream:frames': { track: string; frames: number; outcome: 'recorded' | 'refused'; reason?: string; changedAt?: number };
-    /** A perception admission policy selected a causal snapshot for a trigger. */
-    'perception:admission': AdmissionRecorded;
-    /** A perception admission trigger was suppressed before snapshot selection or emission. */
-    'perception:admissionSuppressed': { decision: AdmissionSuppressed };
+    /** A change-trigger policy emitted a trigger for the harness. */
+    'perception:trigger': { requestId: string; trigger: ChangeTrigger };
+    /** A change trigger was suppressed before emission. */
+    'perception:triggerSuppressed': { decision: ChangeTriggerSuppressed };
     /** The channel is closed and `live:closed` is about to be said. */
     'stream:closed': { reason?: string; retained: readonly LiveRetainedTrack[]; retentionFailed?: readonly { track: string; error: string }[] };
   }

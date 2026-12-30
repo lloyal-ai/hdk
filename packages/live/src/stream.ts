@@ -35,10 +35,13 @@ import type { Speech } from '@lloyal-labs/rig';
 import type { Listener } from './listening';
 import { LivePerception, perceptionView } from './perception';
 import type { LivePerceptionOptions, LivePerceptionView } from './perception';
-import { admissionRecord, copyAdmission, copySuppressed } from './admission';
-import { createLatest } from './latest';
-import type { Latest } from './latest';
-import type { PerceptionAdmission, UtteranceAdmissionInput, WatchAdmissionInput } from './admission';
+import type { FrameObservation } from './hot-window';
+import { copyChangeTrigger, copyTriggerRequest, copyTriggerSuppressed } from './change-trigger';
+import { createLatestTable } from './latest';
+import { createTrackLifecycle } from './track-lifecycle';
+import type { TrackEnds, TrackLifecycle } from './track-lifecycle';
+import type { LatestTable } from './latest';
+import type { ChangeTriggerRequest } from './change-trigger';
 import { reason } from './reason';
 import { liveMessageForTrace, sendStreamEvent } from './trace';
 import type { StreamTrace } from './trace';
@@ -100,21 +103,23 @@ export interface LiveStream {
   hush(participant?: string): Operation<void>;
   /** End the stream. With a reason, the view is told it. */
   close(reason?: string): void;
+  /** Stream-owned track-end lifecycle; read-only subscription for consumers with per-track state. */
+  readonly trackEnds: TrackEnds;
 }
 
-/** What the join handler also gets: the stream's observation window when the harness requested one. */
-export interface LiveAdmission {
-  /** Automatic perception admissions (currently change triggers). */
-  readonly requests: Subscription<PerceptionAdmission, void>;
-  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined;
-  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined;
-}
+/** The latest-value channels the join reads, each coalesced per track. */
+type JoinChannelValues = {
+  /** Stream change triggers, coalesced per track. */
+  triggers: ChangeTriggerRequest;
+  /** Latest unread observation per track, coalesced for the join's visual consumer. */
+  observations: FrameObservation;
+};
 
-export interface LiveJoinContext {
+/** What the join handler gets: the stream's observation window when the harness requested one, and the
+ *  coalesced latest-value channels for change triggers and gated observations. */
+export type LiveJoinContext = {
   readonly perception?: LivePerceptionView;
-  /** Stream admission triggers and automatic admission requests. */
-  readonly admission?: LiveAdmission;
-}
+} & { readonly [K in keyof JoinChannelValues]?: Subscription<JoinChannelValues[K], void> };
 
 /** What a stream is served with: a voice, if the harness has one, whatever listens to a view's tracks, and what
  *  the harness does on a stream it holds. */
@@ -326,11 +331,12 @@ export function* serveStream(
   const record = createChannel<LiveFact, void>();
 
   let perception: LivePerception | undefined;
-  let admissionLatest: Latest<PerceptionAdmission> | undefined;
+  let joinChannels: LatestTable<JoinChannelValues> | undefined;
+  const trackLifecycle: TrackLifecycle = createTrackLifecycle();
   const publish = function* (fact: LiveFact): Operation<void> {
     try {
+      if (fact.type === 'end') trackLifecycle.end(fact.track);
       perception?.observeFact(fact);
-      if (fact.type === 'end') admissionLatest?.remove(fact.track);
     } finally { yield* record.send(fact); }
   };
 
@@ -541,6 +547,10 @@ export function* serveStream(
   const stream: LiveStream = {
     ...about,
     facts: facts!,
+    trackEnds: {
+      onEnd: (listener) => trackLifecycle.onEnd(listener),
+      ended: (track) => trackLifecycle.ended(track),
+    },
     tracks: streamTrackRefs,
     videoTracks() {
       const active: Array<LiveTrack & { readonly startedAt: number }> = [];
@@ -577,21 +587,33 @@ export function* serveStream(
     },
   };
 
-  admissionLatest = perceptionOptions && join
-    ? createLatest<PerceptionAdmission>((request) => request.track)
-    : undefined;
+  if (perceptionOptions && join) {
+    joinChannels = createLatestTable<JoinChannelValues>({
+      triggers: (request) => request.trigger.track,
+      observations: (observation) => observation.track,
+    });
+    trackLifecycle.onEnd((track) => joinChannels?.remove(track));
+  }
   if (perceptionOptions) {
-    const observeAdmission = perceptionOptions.onAdmission;
+    const observeTrigger = perceptionOptions.onTrigger;
     perception = LivePerception.create(stream, {
       ...perceptionOptions,
-      onAdmission: (event) => {
+      onCurrentObservation: (observation) => {
+        joinChannels?.channels.observations.add(observation);
+        return perceptionOptions.onCurrentObservation?.(observation);
+      },
+      onTrigger: (event) => {
         if (event.type === 'request') {
-          trace.write({ type: 'perception:admission', ...admissionRecord(event.request) });
-          if (event.automatic) admissionLatest?.add(copyAdmission(event.request));
+          trace.write({
+            type: 'perception:trigger',
+            requestId: event.request.id,
+            trigger: copyChangeTrigger(event.request.trigger),
+          });
+          joinChannels?.channels.triggers.add(copyTriggerRequest(event.request));
         } else {
-          trace.write({ type: 'perception:admissionSuppressed', decision: copySuppressed(event.decision) });
+          trace.write({ type: 'perception:triggerSuppressed', decision: copyTriggerSuppressed(event.decision) });
         }
-        return observeAdmission?.(event);
+        return observeTrigger?.(event);
       },
     });
     yield* perception.start();
@@ -603,23 +625,18 @@ export function* serveStream(
       fromView(),
       ...(speaking ? [voices(speaking.speech)] : []),
       ...(join && facts ? [(function* () {
-        const admission = perception && admissionLatest ? {
-          requests: admissionLatest.requests,
-          requestUtterance: (input: UtteranceAdmissionInput) => perception!.requestUtterance(input),
-          requestWatch: (input: WatchAdmissionInput) => perception!.requestWatch(input),
-        } satisfies LiveAdmission : undefined;
         try {
           yield* scoped(() => join(stream, perception ? {
             perception: perceptionView(perception),
-            ...(admission ? { admission } : {}),
+            ...(joinChannels?.requests ?? {}),
           } : {}));
         } finally {
-          admissionLatest?.close();
+          joinChannels?.close();
         }
         yield* suspend();
       })()] : []),
     ]);
   } finally {
-    admissionLatest?.close();
+    joinChannels?.close();
   }
 }

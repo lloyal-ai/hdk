@@ -51,6 +51,7 @@ function createMockHarness(delays: Map<string, number>): MockHarness {
 
   const ctx: PoolContext = {
     spine,
+    *whenSpineCommitSafe() {},
 
     *spawn(spec: SpawnSpec): Operation<Agent> {
       const id = nextAgentId++;

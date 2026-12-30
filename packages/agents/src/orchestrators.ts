@@ -2,7 +2,7 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch, GrammarOrder } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry } from './state';
+import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry, ClosedTurnOptions } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -110,16 +110,18 @@ export interface PoolContext {
 
   /**
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
-   * media inputs; keyed entries whose media is already live are skipped and the turn becomes note-only when no
-   * fresh entry remains. The pool prices the resolved turn (token vs media), stages only fresh attachments,
-   * takes a sequence only for media, and defers while spine topology is held. `alreadyLiveContent` replaces
-   * `content` only when every keyed entry is already live; `audioLimits` is required when inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier prefill
-   * leaves the spine untouched.
+   * media inputs; keyed entries whose media is already live are skipped. When every keyed entry is already live,
+   * nothing is appended and the outcome reports `alreadyLive: true`, `moved: 0`. The pool prices the resolved
+   * turn (token vs media), stages only fresh attachments, takes a sequence only for media, and defers background
+   * work while spine topology is held. A foreground closed turn is refused immediately while the spine is held so
+   * its caller can coalesce and retry the newest observation at the next commit-safe point. `audioLimits` is
+   * required when inputs include audio. Refused with `ClosedTurnRefused` when nothing can free it; a failed carrier
+   * prefill leaves the spine untouched.
    */
   appendClosedTurnToSpine(
     content: string,
     entries: readonly ClosedTurnEntry[],
-    opts?: { audioLimits?: AudioLimits; alreadyLiveContent?: string },
+    opts?: ClosedTurnOptions,
   ): Operation<ClosedTurnOutcome>;
 
   /**
@@ -128,6 +130,14 @@ export interface PoolContext {
    * error when the native contract refuses the span. Nothing is removed on refusal.
    */
   evictMedia(p0: number, p1: number): Operation<number>;
+
+  /**
+   * Wait for the pool's next commit-safe point, where no keepable child, heal or pending spine spawn holds the
+   * spine. A caller that keeps a rolling visual observation outside the spine mutation lane waits here before
+   * retrying it, so a visual turn cannot sit ahead of a foreground assistant-turn commit. Resolves when the pool
+   * closes.
+   */
+  whenSpineCommitSafe(): Operation<void>;
 
   /**
    * Evict the oldest live media spans on the spine, leaving the newest `keep` media records. The sdk ledger

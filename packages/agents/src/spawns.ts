@@ -14,7 +14,7 @@
 import { withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { Agent } from './Agent';
-import type { FastForwardRefusal, SpawnRefusal } from './state';
+import type { FastForwardRefusal, SpawnRefusal, SpineRefusalReason } from './state';
 import type { SpawnOutcome } from './types';
 
 /** A spawn the pool could not seat, and why. Thrown from `PoolContext.spawn`;
@@ -38,11 +38,17 @@ export class ExtensionRefused extends Error {
   }
 }
 
-/** A closed multimodal turn the spine had no room for (or the spine topology was held) once nothing could
- *  free it. Nothing was prefilled. Thrown from `PoolContext.appendClosedTurnToSpine`. */
+const CLOSED_TURN_REFUSAL: Record<SpineRefusalReason, string> = {
+  pressure_init: 'nothing left to free KV',
+  no_sequence: 'no sequence is available',
+  spine_held: 'the spine is held by live work',
+};
+
+/** A closed multimodal turn the spine could not admit, with why. Nothing was prefilled. Thrown from
+ *  `PoolContext.appendClosedTurnToSpine`. */
 export class ClosedTurnRefused extends Error {
-  constructor(readonly cells: number) {
-    super(`useAgentPool: cannot fit closed multimodal spine turn (${cells} cells) — nothing left to free KV`);
+  constructor(readonly cells: number, readonly reason: SpineRefusalReason) {
+    super(`useAgentPool: cannot admit closed multimodal spine turn (${cells} cells) — ${CLOSED_TURN_REFUSAL[reason]}`);
     this.name = 'ClosedTurnRefused';
   }
 }

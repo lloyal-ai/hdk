@@ -6,11 +6,12 @@ import type { AgentPolicy } from './AgentPolicy';
 import { RECOVERY_PROMPT_OVERHEAD } from './AgentPolicy';
 import type { Tool } from './Tool';
 import { decideBeforeAdmit, type Frame } from './hooks';
-import { type ContextPressure } from './pressure';
+import type { ContextPressure } from './pressure';
+import { admitSpineMutation, claimSpawn, fits, itemAdmissionOf, itemBudget, itemCost, orderAdmissions, type AdmissionEntry, type ItemAdmission, type SpineClaim } from './admission';
 import {
-  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation,
-  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, emptyPending, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
-  leases, keepsStretches, mutationCells, mutationRail, spineHeld,
+  type TickState, type Schedule, type Pending, type PrefillItem, type Recovery, type SpineMutation, type SpineAdmission,
+  type StallOutcome, type Drop, type SpawnRequest, type SpawnRefusal, type SpawnDeferral, type SpineRefusalReason, emptyPending, isRetryableSpawnDeferral, itemCells, spawnCells, alive, prunable, reclaimable, owedParents,
+  leases, keepsStretches, spineHeld,
 } from './state';
 
 /**
@@ -161,100 +162,83 @@ export class DefaultScheduler implements Scheduler {
     S.mode = mode;
     const terminal = this.opts.terminalToolName;
 
-    // 1. Admission — one FIFO ledger for spawns and items. A spawn takes three
-    //    things at once: the KV its suffix (and a heal's lineage) will fill, a
-    //    vacant sequence for its fork, and a seat under the pool's capacity. One
-    //    it cannot take now is decided after the stall-break below: carried while
-    //    something can still free what it needs, refused when nothing can. A
-    //    spawn waiting on capacity is always carried — the seats' holders are
-    //    alive, and an alive agent finishes or is decided here.
-    // Two views of one ledger: a working turn is admitted against the headroom
-    // above the soft line, a report against the room above the floor. Every
-    // admission spends from both, since both are the same cells.
-    let headroom = P0.headroom;
-    let room = P0.room;
-    let spent = 0;
+    // 1. Admission — one KV ledger and one ordered list: foreground spine
+    //    requests preempt spawns and items, then spawns, items and the rest of
+    //    the spine follow in request order. Spine mutations keep FIFO; at most
+    //    one topology-changing mutation lands per tick.
+    // reserved is the budget already promised (including a report's recovery
+    // budget); spentCells is the physical KV those admissions consume for the
+    // post-admission pressure snapshot.
+    let reserved = 0;
+    let spentCells = 0;
     let sequences = state.sequences;
     let seated = state.agents.filter(alive).length;
-    const waitingSpawns: { req: SpawnRequest; on: SpawnRefusal | 'capacity' }[] = [];
-    for (const req of pending.spawns) {
-      if (req.discarded) continue;   // nobody awaits it, and no fork was made: nothing to give back
-      const cost = spawnCells(req);
-      if (cost > headroom) { waitingSpawns.push({ req, on: 'pressure_init' }); continue; }
-      if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); continue; }
-      if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); continue; }
-      S.spawns.push(req); headroom -= cost; room -= cost; spent += cost; sequences -= leases(req); seated++;
-    }
+    const budgetForItem = (admission: ItemAdmission): number => itemBudget(P0, admission) - reserved;
+    const fitsSerial = (cells: number): boolean => fits(cells, budgetForItem('report'));
+    const spineHandle = this.opts.spineHandle;
+    let spineClaim: SpineClaim;
+    let deferredSpine: { req: SpineMutation; reason: SpineRefusalReason } | undefined;
+    const deferredTail: SpineMutation[] = [];
+    const waitingSpawns: { req: SpawnRequest; on: SpawnDeferral }[] = [];
+    const deferred: PrefillItem[] = [];
     // A serial report already DECODING (active) blocks the next; one that is
     // merely awaiting its turn is the candidate this pass admits.
     let serialInFlight = state.agents.some(a => a.extracting && a.recoverySerial && a.status === 'active');
-    // A serial report owns the whole room: its prompt must fit what physically
-    // remains above the floor after this tick's earlier admissions.
-    const fitsSerial = (cells: number): boolean => cells <= room;
-    const deferred: PrefillItem[] = [];
-    for (const it of pending.items) {
+    const admitSpawn = (req: SpawnRequest): void => {
+      if (req.discarded) return;   // nobody awaits it, and no fork was made: nothing to give back
+      const claim = claimSpawn(req, spineHandle, spineClaim);
+      if (claim.deferred) {
+        waitingSpawns.push({ req, on: 'spine_held' });
+        return;
+      }
+      spineClaim = claim.claim;
+      const cost = spawnCells(req);
+      if (!fits(cost, budgetForItem('working'))) { waitingSpawns.push({ req, on: 'pressure_init' }); return; }
+      if (sequences < leases(req)) { waitingSpawns.push({ req, on: 'no_sequence' }); return; }
+      if (this.opts.capacity !== undefined && seated >= this.opts.capacity) { waitingSpawns.push({ req, on: 'capacity' }); return; }
+      S.spawns.push(req); reserved += cost; spentCells += cost; sequences -= leases(req); seated++;
+    };
+    const admitItem = (it: PrefillItem): void => {
       const a = it.agent;
-      if (!awaits(a)) continue;
+      if (!awaits(a)) return;
+      const admission = itemAdmissionOf(it);
       const cells = itemCells(it);
-      if (it.kind === 'recovery' && a.recoverySerial) {
-        // One at a time (the next waits for this one's prune); the report owns
-        // the freed headroom, so it spends from the same ledger as everything
-        // after it.
-        if (serialInFlight) { remaining.items.push(it); continue; }
-        if (!fitsSerial(cells)) { deferred.push(it); continue; }
-        S.prefills.push(it); headroom -= cells; room -= cells; spent += cells; serialInFlight = true;
-        continue;
+      if (admission === 'serialReport' && serialInFlight) {
+        remaining.items.push(it); return;
       }
-      // A recovery item reserves the REPORT room too (prompt + b), against the
-      // room above the floor. A plain result reserves only its own cells and
-      // stays above the soft line.
-      const cost = a.extracting ? cells + a.recoveryBudget : cells;
-      const budget = a.extracting ? room : headroom;
-      if (cost > budget) { deferred.push(it); continue; }
-      S.prefills.push(it); headroom -= cost; room -= cost; spent += cells;
-    }
-    // Spine mutations: one ordered lane for text extends, closed multimodal appends and media evictions.
-    // Token appends write a direct suffix and are priced against headroom. Media appends take one sequence
-    // and, like evictions, need the spine topology free (`spineHeld`); at most one topology-changing mutation
-    // is admitted per tick so a carrier fork/eviction never sees another one's landing. A deferred mutation
-    // stops the lane so request order is preserved.
-    const spineHandle = this.opts.spineHandle;
-    const deferredSpine: SpineMutation[] = [];
-    const spineIsHeld = spineHandle !== undefined
-      && spineHeld(state.agents, [...pending.spawns, ...S.spawns], spineHandle);
-    let topologyMoved = false;
-    for (let i = 0; i < pending.spine.length; i++) {
-      const req = pending.spine[i]!;
-      if (req.discarded) continue;
-      const cost = mutationCells(req);
-      const rail = mutationRail(req);
-      let admit = true;
-      if (rail === 'evict') {
-        if (topologyMoved || spineIsHeld) admit = false;
-      } else if (rail === 'token') {
-        // A closed turn's token plan depends on liveness and the spine topology; defer it behind either.
-        if (req.kind === 'closedTurn' && (topologyMoved || spineIsHeld)) admit = false;
-        if (!Number.isFinite(cost) || cost > headroom) admit = false;
-      } else if (rail === 'media') {
-        if (topologyMoved || spineIsHeld || !Number.isFinite(cost) || cost > headroom || sequences < 1) admit = false;
-      } else {
-        admit = false;
-      }
-      if (!admit) {
-        for (const rest of pending.spine.slice(i)) if (!rest.discarded) deferredSpine.push(rest);
-        break;
-      }
+      const cost = itemCost(admission, cells, a.recoveryBudget);
+      if (!fits(cost, budgetForItem(admission))) { deferred.push(it); return; }
+      S.prefills.push(it); reserved += cost; spentCells += cells;
+      if (admission === 'serialReport') serialInFlight = true;
+    };
+    const admitSpine = (req: SpineMutation, admission: SpineAdmission): void => {
+      const decision = admitSpineMutation(req, admission, P0, {
+        reserved,
+        held: spineHeld(state.agents, spineHandle),
+        claimedThisTick: spineClaim !== undefined,
+        sequences,
+      });
+      if (decision.kind === 'refuse') { S.rejectedSpine.push({ req, reason: decision.reason }); return; }
+      if (deferredSpine) { deferredTail.push(req); return; }
+      if (decision.kind === 'defer') { deferredSpine = { req, reason: decision.reason }; return; }
       S.spine.push(req);
-      if (rail === 'evict') {
-        topologyMoved = true;
-      } else if (rail === 'token') {
-        headroom -= cost; room -= cost; spent += cost;
-      } else {
-        headroom -= cost; room -= cost; spent += cost; sequences -= 1; topologyMoved = true;
+      reserved += decision.spend.reserved;
+      spentCells += decision.spend.spentCells;
+      sequences += decision.spend.sequences;
+      if (decision.spend.movesTopology) spineClaim = 'moved';
+    };
+    const runAdmission = (entry: AdmissionEntry): void => {
+      switch (entry.lane) {
+        case 'spawn': admitSpawn(entry.req); break;
+        case 'item': admitItem(entry.req); break;
+        case 'spine': admitSpine(entry.req, entry.admission); break;
       }
+    };
+    for (const entry of orderAdmissions({ spawns: pending.spawns, items: pending.items, spine: pending.spine })) {
+      runAdmission(entry);
     }
     // The post-admission value every produce-phase decision reads.
-    const Pd = P0.minus(spent);
+    const Pd = P0.minus(spentCells);
     S.pressure = Pd;
 
     // 2. Produce-phase verdicts, in agents order (the policy's per-tick
@@ -373,9 +357,9 @@ export class DefaultScheduler implements Scheduler {
         let nudge: StallOutcome['nudge'] = null;
         if (decision.type === 'nudge') {
           const replacement = nudgeItem(this.ctx, a, decision.message, { tool: it.toolName, callId: it.callId, args: it.args });
-          const fits = itemCells(replacement) <= stallHeadroom;
-          nudge = { message: decision.message, tool: it.toolName, args: it.args, replacement: fits ? replacement : null };
-          if (fits) { remaining.items.push(replacement); stallHeadroom -= itemCells(replacement); }
+          const replacementFits = fits(itemCells(replacement), stallHeadroom);
+          nudge = { message: decision.message, tool: it.toolName, args: it.args, replacement: replacementFits ? replacement : null };
+          if (replacementFits) { remaining.items.push(replacement); stallHeadroom -= itemCells(replacement); }
         }
         // The nudge was infeasible, or the decision was to drop: drop.
         const drop: Drop | null = nudge?.replacement ? null
@@ -389,9 +373,12 @@ export class DefaultScheduler implements Scheduler {
     // decisions, which become prunes or replacement items next tick — and is
     // rejected once nothing can make progress, so the orchestrator hears why
     // instead of hanging.
-    if (deferredSpine.length > 0) {
-      if (progress || S.stall.length > 0) remaining.spine.push(...deferredSpine);
-      else S.rejectedSpine.push(...deferredSpine);
+    if (deferredSpine) {
+      if (progress || S.stall.length > 0) remaining.spine.push(deferredSpine.req, ...deferredTail);
+      else {
+        S.rejectedSpine.push({ req: deferredSpine.req, reason: deferredSpine.reason });
+        remaining.spine.push(...deferredTail);
+      }
     }
     // A waiting spawn follows the same rule, in request order: carried while the
     // pool can still free what it lacks — an agent finishing gives back its
@@ -399,7 +386,7 @@ export class DefaultScheduler implements Scheduler {
     // and refused, naming what it lacked, once nothing can. Retained ancestors
     // holding every sequence end here instead of waiting forever.
     for (const { req, on } of waitingSpawns) {
-      if (on === 'capacity' || progress || S.stall.length > 0) remaining.spawns.push(req);
+      if (isRetryableSpawnDeferral(on) || progress || S.stall.length > 0) remaining.spawns.push(req);
       else S.refusedSpawns.push({ req, reason: on });
     }
 

@@ -55,6 +55,12 @@ const spawnReq = (cells: number) => ({
   parent: createMockBranch({ handle: 0 }) as never, caller: null, resolve: () => {}, reject: () => {}, discarded: false,
 });
 
+const foregroundClosedTurn = (cells = 10) => ({
+  kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
+  plan: { rail: 'media' as const, delta: {} as never, cells, attachments: [], entryKeys: [] },
+  resolve: () => {}, reject: () => {}, discarded: false,
+});
+
 const recoveryItem = (a: Agent, tokens = 3): PrefillItem =>
   ({ kind: 'recovery', rail: 'token', agent: a, tokens: Array(tokens).fill(1), toolName: 'recovery', callId: `recovery:${a.id}`, args: '' });
 const resultItem = (a: Agent, tokens: number): PrefillItem =>
@@ -308,7 +314,7 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([ext]);
     expect(S.rejectedSpine).toEqual([]);
     S = scheduler().schedule(state([], 1000, {}, { spine: [ext] }), quiet);
-    expect(S.rejectedSpine).toEqual([ext]);
+    expect(S.rejectedSpine).toEqual([{ req: ext, reason: 'pressure_init' }]);
   });
 
   it('an extracting agent is finished when the room above the floor is gone, not only when its budget is spent', () => {
@@ -452,7 +458,7 @@ describe('DefaultScheduler.schedule', () => {
     const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([]);
-    expect(S.rejectedSpine).toEqual([req]);
+    expect(S.rejectedSpine).toEqual([{ req, reason: 'pressure_init' }]);
   });
 
   it('queued work belongs to an agent still awaiting it: a cancelled owner from an earlier tick gets no dispatch, no retry, no item', () => {
@@ -542,4 +548,104 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([second]);
     expect(S.rejectedSpine).toEqual([]);
   });
+  it('admits a foreground spine mutation from the reserve ahead of background spawns', () => {
+    const foreground = foregroundClosedTurn(150);
+    const spawn = spawnReq(50);
+    const pressure = new ContextPressure(
+      { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
+      { softLimit: 1024, hardLimit: 512, foregroundReserve: 100 },
+    );
+    const S = scheduler().schedule(state([], 1100, { pressure }, { spine: [foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([foreground]);
+    expect(S.spawns).toEqual([]);
+    expect(S.remaining.spawns).toEqual([spawn]);
+  });
+
+  it('does not let a background spine mutation spend the foreground reserve', () => {
+    const background = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 100, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const pressure = new ContextPressure(
+      { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
+      { softLimit: 1024, hardLimit: 512, foregroundReserve: 100 },
+    );
+    const S = scheduler().schedule(state([agent(1)], 1100, { pressure }, { spine: [background] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.remaining.spine).toEqual([background]);
+  });
+
+  it('keeps spine FIFO when a foreground mutation follows a background mutation', () => {
+    const eviction = {
+      kind: 'evict' as const, p0: 1, p1: 2,
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const foreground = foregroundClosedTurn();
+    const S = scheduler().schedule(state([], 8000, {}, { spine: [eviction, foreground] }), quiet);
+    expect(S.spine).toEqual([eviction]);
+    expect(S.remaining.spine).toEqual([foreground]);
+  });
+
+  it('lets a foreground closed turn preempt a pending spawn from the spine and defers that spawn until the mutation lands', () => {
+    const foreground = foregroundClosedTurn();
+    const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
+    const S = scheduler({ spineHandle: 1 }).schedule(state([], 8000, {}, { spine: [foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([foreground]);
+    expect(S.spawns).toEqual([]);
+    expect(S.remaining.spawns).toEqual([spawn]);
+    expect(S.rejectedSpine).toEqual([]);
+  });
+
+  it('keeps a foreground mutation after a background token mutation behind a waiting spine spawn', () => {
+    const append = {
+      kind: 'append' as const, rail: 'token' as const,
+      tokens: [1], cells: 1, userContent: 'u', assistantContent: 'a',
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const foreground = foregroundClosedTurn();
+    const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
+    const S = scheduler({ spineHandle: 1, capacity: 0 }).schedule(state([], 8000, {}, { spine: [append, foreground], spawns: [spawn] }), quiet);
+    expect(S.spine).toEqual([append]);
+    expect(S.remaining.spine).toEqual([foreground]);
+    expect(S.remaining.spawns).toEqual([spawn]);
+  });
+
+  it('admits an already-live closed turn with zero cells even when headroom is negative', () => {
+    const request = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'token' as const, tokens: [], cells: 0, content: 'frame', alreadyLive: true },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const S = scheduler().schedule(state([agent(1)], 1000, {}, { spine: [request] }), quiet);
+    expect(S.spine).toEqual([request]);
+    expect(S.rejectedSpine).toEqual([]);
+  });
+
+
+  it('refuses a foreground closed turn held by a live spine child instead of carrying it', () => {
+    const child = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    child.transition('active');
+    const foreground = foregroundClosedTurn();
+    const S = scheduler({ spineHandle: 1 }).schedule(state([child], 8000, {}, { spine: [foreground] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.rejectedSpine).toEqual([{ req: foreground, reason: 'spine_held' }]);
+    expect(S.remaining.spine).toEqual([]);
+  });
+
+
+  it('keeps ordinary background closed turns deferred while a live spine child holds the spine', () => {
+    const child = new Agent({ id: 2, parentId: 1, branch: createMockBranch({ handle: 2 }) as never, fmt: FMT });
+    child.transition('active');
+    const background = {
+      kind: 'closedTurn' as const, content: 'frame', entries: [],
+      plan: { rail: 'media' as const, delta: {} as never, cells: 10, attachments: [], entryKeys: [] },
+      resolve: () => {}, reject: () => {}, discarded: false,
+    };
+    const S = scheduler({ spineHandle: 1 }).schedule(state([child], 8000, {}, { spine: [background] }), quiet);
+    expect(S.spine).toEqual([]);
+    expect(S.rejectedSpine).toEqual([]);
+    expect(S.remaining.spine).toEqual([background]);
+  });
+
 });

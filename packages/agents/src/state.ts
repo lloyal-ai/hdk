@@ -114,8 +114,18 @@ export interface SpawnReplay {
 
 /** Why a spawn was not seated. */
 export type SpawnRefusal = 'pressure_init' | 'no_sequence';
+/** Why a spine mutation was refused: pressure, no sequence, or topology held by live work. */
+export type SpineRefusalReason = SpawnRefusal | 'spine_held';
+/** Why a spine spawn was not seated this tick: a refusal, capacity, or a claim made earlier in the tick. */
+export type SpawnDeferral = SpineRefusalReason | 'capacity';
+/** Waiting reasons that carry to the next tick while anything can still progress. */
+const RETRYABLE_SPAWN_DEFERRALS: ReadonlySet<SpawnDeferral> = new Set(['capacity', 'spine_held']);
+export const isRetryableSpawnDeferral = (on: SpawnDeferral): on is 'capacity' | 'spine_held' =>
+  RETRYABLE_SPAWN_DEFERRALS.has(on);
 /** A spawn the scheduler refused, or one whose fork failed at admission. */
 export interface RefusedSpawn { req: SpawnRequest; reason: SpawnRefusal; detail?: string }
+/** A spine mutation the scheduler refused, with the reason. */
+export interface RejectedSpineMutation { req: SpineMutation; reason: SpineRefusalReason }
 
 /** What a heal hands to the pool to forge its replacement from. */
 export interface Lineage {
@@ -142,7 +152,17 @@ export function spawnCells(req: SpawnRequest): number {
  * exact media span. One queue, one Schedule lane, one executor pass — who may
  * move the spine and how it is priced/refused is not split by mutation kind.
  */
-export type SpineAppendRequest = {
+/** How a spine mutation is admitted: foreground turns may preempt and spend the foreground reserve. */
+export type SpineAdmission = 'foreground' | 'background';
+/** The admission class a spine request may ask for; absence means background. */
+export type RequestedSpineAdmission = Exclude<SpineAdmission, 'background'>;
+
+interface SpineRequestBase {
+  /** Uniform across spine requests; absence means background. Only closed turns request foreground today. */
+  admission?: RequestedSpineAdmission;
+}
+
+export type SpineAppendRequest = SpineRequestBase & {
   kind: 'append'; rail: 'token';
   tokens: number[]; userContent: string; assistantContent: string;
   /** Cells this delta costs (the token count); filled at request creation. */
@@ -159,14 +179,17 @@ export interface ClosedTurnEntry {
 
 /** How the pool resolved one closed turn before scheduling it. */
 export type ClosedTurnPlan =
-  | { rail: 'token'; tokens: number[]; cells: number; alreadyLive: boolean; content: string }
+  | { rail: 'token'; tokens: number[]; cells: number; content: string; alreadyLive: boolean }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
-export interface ClosedTurnRequest {
+export interface ClosedTurnOptions {
+  audioLimits?: AudioLimits;
+  admission?: RequestedSpineAdmission;
+}
+
+export interface ClosedTurnRequest extends SpineRequestBase {
   kind: 'closedTurn';
   content: string;
-  /** What the turn appends when every keyed entry is already live; defaults to `content`. */
-  alreadyLiveContent?: string;
   entries: readonly ClosedTurnEntry[];
   audioLimits?: AudioLimits;
   plan?: ClosedTurnPlan;
@@ -178,7 +201,7 @@ export interface ClosedTurnRequest {
 }
 
 /** Append one accepted assistant response without a user prompt or tool scaffolding. */
-export interface AssistantAppendRequest {
+export interface AssistantAppendRequest extends SpineRequestBase {
   kind: 'assistant';
   content: string;
   tokens: number[];
@@ -186,13 +209,13 @@ export interface AssistantAppendRequest {
   resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictRequest {
+export interface SpineEvictRequest extends SpineRequestBase {
   kind: 'evict';
   p0: number; p1: number;
   resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
 }
 
-export interface SpineEvictOldRequest {
+export interface SpineEvictOldRequest extends SpineRequestBase {
   kind: 'evictOld';
   keep: number;
   resolve: (outcome: MediaEvictionOutcome) => void;
@@ -207,7 +230,7 @@ export interface ClosedTurnOutcome {
   alreadyLive: boolean;
   /** Media keys whose entries were actually admitted by this call. */
   admittedKeys: readonly string[];
-  /** Per-key ledger spans admitted by this call; empty for note-only turns. */
+  /** Per-key ledger spans admitted by this call; empty when every keyed entry was already live. */
   media: readonly ClosedTurnMedia[];
 }
 
@@ -372,8 +395,8 @@ export interface Schedule {
   refusedSpawns: RefusedSpawn[];
   /** Spine appends and evictions admitted this tick, in request order. */
   spine: SpineMutation[];
-  /** Spine mutations that can never be admitted: no capacity, no sequence, or topology held. */
-  rejectedSpine: SpineMutation[];
+  /** Spine mutations that can never be admitted, with why. */
+  rejectedSpine: RejectedSpineMutation[];
   /** Admitted items, in admission order. */
   prefills: PrefillItem[];
   /** Stall-break outcomes for items that could not be admitted, in item order. */
@@ -511,14 +534,19 @@ export function parentChanged(parent: { position: number; revision: number }, fo
  * Whether live work still holds the spine for a topology-changing mutation
  * (multimodal append via carrier fast-forward, or media eviction): a keepable
  * agent branch forked from the spine (at any status — an idle branch can still
- * be fast-forwarded), an active heal, or a spawn waiting/admitted to fork from
- * the spine. Token extends write a direct suffix on the spine and are not held
- * by this rule; they share the mutation queue but not the topology gate.
+ * be fast-forwarded), or an active heal. Token extends write a direct suffix
+ * on the spine and are not held by this rule; they share the mutation queue
+ * but not the topology gate.
  */
-export function spineHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number): boolean {
+export function spineHeld(agents: readonly Agent[], spineHandle: number | undefined): boolean {
+  if (spineHandle === undefined) return false;
   return agents.some((a) => a.parentId === spineHandle && !a.branch.disposed && !a.pruneRequested)
-    || agents.some((a) => a.heal !== null)
-    || owedParents(spawning).has(spineHandle);
+    || agents.some((a) => a.heal !== null);
+}
+
+/** Whether the spine is still held for a commit-safe point: live forks/heals or spawns owed to the spine. */
+export function spineCommitHeld(agents: readonly Agent[], spawning: readonly SpawnRequest[], spineHandle: number | undefined): boolean {
+  return spineHeld(agents, spineHandle) || (spineHandle !== undefined && owedParents(spawning).has(spineHandle));
 }
 
 export function alive(a: Agent): boolean {

@@ -5,7 +5,7 @@ import type { Agent } from './Agent';
 import type { AgentEvent } from './types';
 import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
-import type { DropReason, FastForwardRefusal, SettleFailure } from './state';
+import type { DropReason, FastForwardRefusal, SettleFailure, SpineRefusalReason } from './state';
 import type { ClosedTurnMedia } from './media-spans';
 import type { AgentTurnRecord } from './replay';
 import type { Outcome } from './Tool';
@@ -102,7 +102,7 @@ export type Transition =
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
   | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number }
-  | { kind: 'closedTurnRefused'; cells: number }
+  | { kind: 'closedTurnRefused'; cells: number; reason: SpineRefusalReason }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
   | { kind: 'spineEvictRefused'; p0: number; p1: number; reason: string }
@@ -313,7 +313,7 @@ export function project(t: Transition): Emission[] {
     case 'closedNote':
       return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter } }];
     case 'closedTurnRefused':
-      return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells } }];
+      return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells, reason: t.reason } }];
     case 'closedTurnFailed':
       return [{ trace: { type: 'spine:closedTurnFailed', cells: t.cells, reason: t.reason } }];
     case 'spineEvicted':

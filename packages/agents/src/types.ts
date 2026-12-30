@@ -227,6 +227,9 @@ export interface PressureThresholds {
    * Default: 512 (matches llama.cpp's default `n_batch`).
    */
   hardLimit?: number;
+  /** Extra cells foreground spine mutations may spend above the soft line, capped by hardLimit.
+   *  Default: 0. */
+  foregroundReserve?: number;
 }
 
 /**

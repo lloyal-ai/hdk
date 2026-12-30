@@ -1,30 +1,25 @@
 /**
- * A live stream's observation window: recent gated frame groups and heard spans, the utterance-window
- * snapshot, and the stream-owned video-track view. The stream owns track lifecycle and fact publication;
- * this only keeps the ephemeral window and projects snapshots.
+ * A live stream's observation window: recent gated frame groups and heard spans, plus change-trigger policy.
+ * The stream owns track lifecycle and fact publication; this only keeps the ephemeral window and emits triggers.
  *
- * Admission policy is composed here because it is a lifecycle over the stream's observations: the window
- * feeds it admitted observations and track ends, selects snapshots through its own selector, and owns the
- * scoped debounce timer. The harness receives selected admissions; the pool owns their spine admission.
+ * Change-trigger policy is composed here because it is a lifecycle over the stream's observations: the window feeds
+ * it observations and track ends, and owns the scoped debounce timer. The harness receives change triggers; the
+ * visual admission layer owns the spine append.
  *
  * @category Live
  */
 import { createQueue, each, race, sleep, spawn } from 'effection';
 import type { Operation, Subscription } from 'effection';
-import type { LiveHeard } from '@lloyal-labs/binding';
 import type { LiveFact, LiveStream } from './stream';
-import { HotWindow, compareFrameObservations, newestFrame, trackSampleMs } from './hot-window';
-import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, PerceptionSnapshot, SnapshotOptions, TranscriptObservation } from './hot-window';
-import { copyAdmission, copySuppressed, createAdmissionPolicy, DEFAULT_ADMISSION_POLICY } from './admission';
+import { HotWindow } from './hot-window';
+import type { FrameGroupInput, FrameObservation, HeardInput, HotWindowOptions, TranscriptObservation } from './hot-window';
+import { copyTriggerRequest, copyTriggerSuppressed, createChangeTriggerPolicy, DEFAULT_CHANGE_TRIGGER_POLICY } from './change-trigger';
 import type {
-  AdmissionDecision,
-  AdmissionEvent,
-  AdmissionPolicy,
-  AdmissionPolicyState,
-  PerceptionAdmission,
-  UtteranceAdmissionInput,
-  WatchAdmissionInput,
-} from './admission';
+  ChangeTriggerDecision,
+  ChangeTriggerEvent,
+  ChangeTriggerPolicy,
+  ChangeTriggerState,
+} from './change-trigger';
 
 export type LivePerceptionStream = Pick<LiveStream, 'tracks' | 'videoTracks'>;
 
@@ -34,11 +29,6 @@ export interface LivePerceptionView {
   recentTranscripts(): readonly TranscriptObservation[];
   current(source: string, track?: string): FrameObservation | undefined;
   observedThrough(source: string, track?: string): number;
-  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined;
-  utteranceWindow(
-    heard: Pick<LiveHeard, 'track' | 'startSample' | 'endSample'>,
-    span?: { startSample: number; endSample: number },
-  ): { startMs: number; endMs: number; offsetMs: number } | undefined;
 }
 
 /** A read-only view over a perception window: mutators stay with the stream. */
@@ -48,20 +38,14 @@ export function perceptionView(perception: LivePerception): LivePerceptionView {
     recentTranscripts: () => perception.recentTranscripts(),
     current: (source, track) => perception.current(source, track),
     observedThrough: (source, track) => perception.observedThrough(source, track),
-    snapshotForUtterance: (opts) => perception.snapshotForUtterance(opts),
-    utteranceWindow: (heard, span) => perception.utteranceWindow(heard, span),
   };
 }
 
 export interface LivePerceptionOptions extends HotWindowOptions {
-  /** Every admitted frame group, including ones shifted out of the hot ring: recall/index handoff. */
-  onObservation?(observation: FrameObservation): void;
-  /** Every complete heard span, for scribe/index consumers. */
-  onTranscript?(transcript: TranscriptObservation): void;
-  /** Stream/session admission policy; defaults to change-triggered admission with a 2s cooldown. */
-  admissionPolicy?: AdmissionPolicy;
-  /** Every selected or suppressed admission, including automatic change requests. */
-  onAdmission?(event: AdmissionEvent): void | Promise<void>;
+  /** Stream/session trigger policy; defaults to change triggers with a 2s cooldown. */
+  triggerPolicy?: ChangeTriggerPolicy;
+  /** Every emitted or suppressed change trigger. */
+  onTrigger?(event: ChangeTriggerEvent): void | Promise<void>;
 }
 
 interface DeferredTimer {
@@ -72,8 +56,8 @@ interface DeferredTimer {
 /** A stream's observation window, bound to that stream's own fact and video-track boundary. */
 export class LivePerception extends HotWindow {
   private readonly stream: LivePerceptionStream;
-  private readonly admission: AdmissionPolicyState;
-  private readonly onAdmission?: (event: AdmissionEvent) => void;
+  private readonly triggers: ChangeTriggerState;
+  private readonly onTrigger?: (event: ChangeTriggerEvent) => void;
   private readonly timerWake = createQueue<void, void>();
   private readonly timers = new Map<string, DeferredTimer>();
   private started = false;
@@ -81,8 +65,8 @@ export class LivePerception extends HotWindow {
   private constructor(stream: LivePerceptionStream, opts: LivePerceptionOptions) {
     super(opts);
     this.stream = stream;
-    this.onAdmission = opts.onAdmission;
-    this.admission = createAdmissionPolicy(opts.admissionPolicy ?? DEFAULT_ADMISSION_POLICY, (options) => this.snapshotForUtterance(options));
+    this.onTrigger = opts.onTrigger;
+    this.triggers = createChangeTriggerPolicy(opts.triggerPolicy ?? DEFAULT_CHANGE_TRIGGER_POLICY);
   }
 
   static create(stream: LivePerceptionStream, opts: LivePerceptionOptions = {}): LivePerception {
@@ -109,7 +93,7 @@ export class LivePerception extends HotWindow {
             continue;
           }
           self.timers.delete(due[0]);
-          self.emitDecision(self.admission.flushDeferred(due[0], due[1].token));
+          self.emitDecision(self.triggers.flushDeferred(due[0], due[1].token));
         }
       });
     })();
@@ -139,11 +123,11 @@ export class LivePerception extends HotWindow {
         ...(fact.changedAt !== undefined ? { changedAt: fact.changedAt } : {}),
       };
       const observation = this.observeFrames(source, group, track?.startedAt ?? 0, fact.track);
-      this.emitDecision(this.admission.observeObservation(observation));
+      this.emitDecision(this.triggers.observeObservation(observation));
     } else if (fact.type === 'end') {
       this.forgetTrack(fact.track);
       const hadTimer = this.timers.delete(fact.track);
-      this.admission.onTrackEnd(fact.track);
+      this.triggers.onTrackEnd(fact.track);
       if (this.started && hadTimer) this.timerWake.add();
     } else if (fact.type === 'heard') {
       if (!fact.text.trim()) return;
@@ -158,39 +142,7 @@ export class LivePerception extends HotWindow {
     }
   }
 
-  private activeVideoFrame(endMs: number, source?: string): FrameObservation | undefined {
-    const active = this.stream.videoTracks().filter((track) => source === undefined || track.source === source);
-    const activeTracks = new Set(active.map((track) => track.track));
-    return newestFrame(this.eligibleFrames(endMs, (observation) => activeTracks.has(observation.track)));
-  }
-
-  private explicitTarget(endMs: number, input: { source?: string; track?: string }): { source?: string; track?: string } {
-    if (input.track !== undefined) {
-      const trackSource = this.stream.tracks.get(input.track)?.source;
-      if (trackSource !== undefined && (input.source === undefined || input.source === trackSource)) {
-        return { source: trackSource, track: input.track };
-      }
-      return { ...(input.source !== undefined ? { source: input.source } : {}), track: input.track };
-    }
-    const source = input.source ?? this.activeVideoFrame(endMs)?.source;
-    return source !== undefined ? { source } : {};
-  }
-
-  /** Harness-formed utterance boundary: select a causal snapshot through the admission policy. */
-  requestUtterance(input: UtteranceAdmissionInput): PerceptionAdmission | undefined {
-    const decision = this.admission.requestUtterance({ ...input, ...this.explicitTarget(input.endMs, input) });
-    this.emitDecision(decision);
-    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
-  }
-
-  /** Explicit named/manual trigger at a caller-supplied causal stream timestamp. */
-  requestWatch(input: WatchAdmissionInput): PerceptionAdmission | undefined {
-    const decision = this.admission.requestWatch({ ...input, ...this.explicitTarget(input.atMs, input) });
-    this.emitDecision(decision);
-    return decision.kind === 'request' ? copyAdmission(decision.request) : undefined;
-  }
-
-  private emitDecision(decision: AdmissionDecision): void {
+  private emitDecision(decision: ChangeTriggerDecision): void {
     if (decision.kind === 'none') return;
     if (decision.kind === 'deferred') {
       // Debounce measures arrival quiet; the trigger's atMs stays the pending observation's stream end.
@@ -199,38 +151,12 @@ export class LivePerception extends HotWindow {
       return;
     }
     if (decision.kind === 'suppressed') {
-      this.handoff(this.onAdmission, { type: 'suppressed', decision: copySuppressed(decision.decision) });
+      this.handoff(this.onTrigger, { type: 'suppressed', decision: copyTriggerSuppressed(decision.decision) });
       return;
     }
-    this.handoff(this.onAdmission, { type: 'request', request: copyAdmission(decision.request), automatic: decision.automatic });
-  }
-
-  /** Select the active video observation for an utterance/check when no source/track is named. */
-  snapshotForUtterance(opts: SnapshotOptions): PerceptionSnapshot | undefined {
-    if (opts.track !== undefined) return super.snapshotForUtterance(opts);
-    this.validateSnapshotOptions(opts);
-    const current = this.activeVideoFrame(opts.endMs, opts.source);
-    if (!current) return undefined;
-    return super.snapshotForUtterance({ ...opts, source: current.source, track: current.track });
-  }
-
-  /** Convert a heard span to stream ms and its call-relative start offset. */
-  utteranceWindow(
-    heard: Pick<LiveHeard, 'track' | 'startSample' | 'endSample'>,
-    span?: { startSample: number; endSample: number },
-  ): { startMs: number; endMs: number; offsetMs: number } | undefined {
-    const track = this.stream.tracks.get(heard.track);
-    if (!track) return undefined;
-    const startSample = span?.startSample ?? heard.startSample;
-    const endSample = span?.endSample ?? heard.endSample;
-    return {
-      startMs: trackSampleMs(track, startSample),
-      endMs: trackSampleMs(track, endSample),
-      offsetMs: (startSample / track.sampleRate) * 1000,
-    };
+    this.handoff(this.onTrigger, { type: 'request', request: copyTriggerRequest(decision.request) });
   }
 }
-
 
 /** Open a stream's observation window from an existing subscription to its fact record. */
 export function* openLivePerception(

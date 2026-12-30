@@ -1,8 +1,18 @@
 import type { SessionContext } from '@lloyal-labs/sdk';
 import type { PressureThresholds } from './types';
+import { fits } from './admission';
 
 /** What the store reports: `{ nCtx, cellsUsed, remaining }`, `remaining = nCtx - cellsUsed`. */
 type KvReading = { nCtx: number; cellsUsed: number; remaining: number; nBatch?: number };
+
+/** Resolve policy thresholds once: the defaults and the optional fields live here. */
+export function resolvePressureThresholds(opts?: PressureThresholds): Required<PressureThresholds> {
+  return {
+    softLimit: opts?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT,
+    hardLimit: opts?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT,
+    foregroundReserve: opts?.foregroundReserve ?? 0,
+  };
+}
 
 /**
  * Immutable KV budget snapshot — a VALUE the scheduler decides against.
@@ -31,6 +41,8 @@ type KvReading = { nCtx: number; cellsUsed: number; remaining: number; nBatch?: 
  * │              ◄── remaining ──►  │                    │
  * │                                 │                    │
  * │  headroom = remaining - softLimit   (working: nudge)│
+ * │  foregroundHeadroom = min(remaining - hardLimit,      │
+ * │                 headroom + foregroundReserve)       │
  * │  critical = remaining < hardLimit   (working: kill) │
  * │  room     = remaining - floor       (a report's room)│
  * └──────────────────────────────────────────────────────┘
@@ -88,9 +100,12 @@ export class ContextPressure {
    */
   readonly remaining: number;
   /** Remaining KV floor — tokens reserved for downstream work */
-  readonly softLimit: number;
+  get softLimit(): number { return this.thresholds.softLimit; }
   /** Crash-prevention floor — agents killed when remaining drops below */
-  readonly hardLimit: number;
+  get hardLimit(): number { return this.thresholds.hardLimit; }
+  /** See {@link PressureThresholds.foregroundReserve}. */
+  get foregroundReserve(): number { return this.thresholds.foregroundReserve; }
+  private readonly thresholds: Required<PressureThresholds>;
 
   /** Sample the store now (`ctx`), or freeze a reading that was already taken. */
   constructor(source: SessionContext | KvReading, opts?: PressureThresholds) {
@@ -101,8 +116,7 @@ export class ContextPressure {
     this.nBatch = (source as SessionContext).nBatch ?? p.nBatch ?? ContextPressure.ASSUMED_N_BATCH;
     this.cellsUsed = p.cellsUsed;
     this.remaining = p.nCtx <= 0 ? Infinity : p.remaining;
-    this.softLimit = opts?.softLimit ?? ContextPressure.DEFAULT_SOFT_LIMIT;
-    this.hardLimit = opts?.hardLimit ?? ContextPressure.DEFAULT_HARD_LIMIT;
+    this.thresholds = resolvePressureThresholds(opts);
   }
 
   /**
@@ -118,7 +132,7 @@ export class ContextPressure {
     const cellsUsed = this.cellsUsed + cells;
     return new ContextPressure(
       { nCtx: this.nCtx, cellsUsed, remaining: Math.max(0, this.nCtx - cellsUsed), nBatch: this.nBatch },
-      { softLimit: this.softLimit, hardLimit: this.hardLimit },
+      this.thresholds,
     );
   }
 
@@ -128,6 +142,12 @@ export class ContextPressure {
    * Negative means over budget — admission defers, the policy hard-cuts.
    */
   get headroom(): number { return this.remaining - this.softLimit; }
+
+  /** Cells a foreground spine mutation may spend: ordinary headroom plus the foreground reserve,
+   *  capped by the hard floor. */
+  get foregroundHeadroom(): number {
+    return Math.min(this.remaining - this.hardLimit, this.headroom + this.foregroundReserve);
+  }
 
   /** `remaining < hardLimit` — a working turn must not sample again. */
   get critical(): boolean { return this.remaining < this.hardLimit; }
@@ -143,7 +163,7 @@ export class ContextPressure {
   get room(): number { return this.remaining - this.floor; }
 
   /** Can `tokenCount` tokens fit while staying above softLimit? */
-  canFit(tokenCount: number): boolean { return tokenCount <= this.headroom; }
+  canFit(tokenCount: number): boolean { return fits(tokenCount, this.headroom); }
 
   /**
    * KV available as 0–100 integer. Single source of truth for the
