@@ -375,7 +375,10 @@ export class DefaultScheduler implements Scheduler {
     // instead of hanging.
     if (deferredSpine) {
       if (progress || S.stall.length > 0) remaining.spine.push(deferredSpine.req, ...deferredTail);
-      else S.rejectedSpine.push({ req: deferredSpine.req, reason: deferredSpine.reason }, ...deferredTail.map((req) => ({ req, reason: deferredSpine!.reason })));
+      else {
+        S.rejectedSpine.push({ req: deferredSpine.req, reason: deferredSpine.reason });
+        remaining.spine.push(...deferredTail);
+      }
     }
     // A waiting spawn follows the same rule, in request order: carried while the
     // pool can still free what it lacks — an agent finishing gives back its

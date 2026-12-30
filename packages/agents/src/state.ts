@@ -117,7 +117,7 @@ export type SpawnRefusal = 'pressure_init' | 'no_sequence';
 /** Why a spine mutation was refused: pressure, no sequence, or topology held by live work. */
 export type SpineRefusalReason = SpawnRefusal | 'spine_held';
 /** Why a spine spawn was not seated this tick: a refusal, capacity, or a claim made earlier in the tick. */
-export type SpawnDeferral = SpawnRefusal | 'capacity' | 'spine_held';
+export type SpawnDeferral = SpineRefusalReason | 'capacity';
 /** Waiting reasons that carry to the next tick while anything can still progress. */
 const RETRYABLE_SPAWN_DEFERRALS: ReadonlySet<SpawnDeferral> = new Set(['capacity', 'spine_held']);
 export const isRetryableSpawnDeferral = (on: SpawnDeferral): on is 'capacity' | 'spine_held' =>
