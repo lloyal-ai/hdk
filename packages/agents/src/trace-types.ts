@@ -1,8 +1,9 @@
 import type { ToolHistoryEntry } from './Agent';
 import type { SpineRefusalReason } from './state';
 import type { AgentTurnRecord } from './replay';
-import type { Attachment } from '@lloyal-labs/media';
+import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import type { ClosedTurnMedia } from './media-spans';
+import type { ModelInputEntry, ModelInputManifest } from './model-input';
 
 /**
  * Monotonically increasing trace ID
@@ -84,6 +85,9 @@ export interface TraceVocabulary {
     grammar?: string;
     role: 'spine' | 'agentSuffix';
   }
+
+  /** One model call's content-addressed input manifest. */
+  'model:input': { agentId: number; key?: string; input?: Descriptor; manifest?: ModelInputManifest }
 
   // ── Branch events ───────────────────────────
   'branch:create': {
@@ -385,6 +389,12 @@ export interface TraceVocabulary {
   'spine:closedTurn': {
     cells: number;
     positionAfter: number;
+    /** The closed-turn note/content the model saw. */
+    content?: string;
+    /** Attachment roots staged for the turn. */
+    attachments?: readonly Attachment[];
+    /** Serializable input shapes for replay. */
+    entries?: readonly ModelInputEntry[];
     media?: readonly ClosedTurnMedia[];
     /** Wall time from request entry to prefill start (tick wait, planning, scheduler). */
     queuedMs?: number;

@@ -2,14 +2,16 @@ import { ensure } from 'effection';
 import type { Operation } from 'effection';
 import { prefill, prefillBranch, prefillBranchMultimodal, measureCells, spawnSuffix } from './execute';
 import {
-  Branch, buildToolResultDelta,
-  buildToolResultDeltaMultimodal, buildTurnDelta, buildUserDelta, MEDIA_MARKER,
+  Branch, buildAssistantDelta, buildToolResultDelta,
+  buildToolResultDeltaMultimodal, buildTurnDelta, buildUserDelta, buildUserDeltaMultimodal, MEDIA_MARKER,
 } from '@lloyal-labs/sdk';
 import type { MultimodalDelta, MultimodalInput } from '@lloyal-labs/sdk';
 import { Ctx, Store, Attachments } from './context';
-import type { TraceEvent } from './trace-types';
 import type { Attachment, AttachmentStore, PreparedContent } from '@lloyal-labs/media';
-import { materialize, ContentLost } from '@lloyal-labs/media';
+import type { ModelInputEntry, ModelInputManifest } from './model-input';
+import { readModelInput } from './model-input';
+import type { TraceEvent } from './trace-types';
+import { materialize, materializeImages, videoInput, ContentLost } from '@lloyal-labs/media';
 
 /**
  * One thing a spine was given after its seed: a user/assistant pair an orchestrator extended it with
@@ -428,4 +430,113 @@ export function* replayAgentTurns(
 ): Operation<void> {
   const { steps } = yield* prepareReplay(records, opts);
   yield* runReplay(branch, steps);
+}
+
+
+/** Why a model-input manifest could not be replayed. */
+export class ModelInputReplayError extends Error {
+  constructor(detail: string) {
+    super(`model input replay: ${detail}`);
+    this.name = 'ModelInputReplayError';
+  }
+}
+
+/** Materialize one recorded closed-turn input from the content store. */
+function materializeInputEntry(store: AttachmentStore, entry: ModelInputEntry) {
+  if (entry.kind === 'image') {
+    const root = entry.attachments[0];
+    if (!root) throw new ModelInputReplayError('an image input has no attachment root');
+    return materializeImages(store, [root])[0]!;
+  }
+  if (entry.kind === 'audio') {
+    const inputs = materialize(store, entry.attachments).inputs;
+    const audio = inputs.find((input) => !(input instanceof Uint8Array) && input.kind === 'audio');
+    if (!audio) throw new ModelInputReplayError('an audio input has no materializable recording');
+    return audio;
+  }
+  const frameCount = entry.frameCount ?? entry.attachments.length;
+  const roots = entry.attachments.slice(0, frameCount);
+  if (roots.length !== frameCount || frameCount === 0) {
+    throw new ModelInputReplayError(`a video input has ${roots.length} frame root(s), expected ${frameCount}`);
+  }
+  const bytes = materializeImages(store, roots);
+  const times = entry.timestampsMs ?? bytes.map((_, i) => i);
+  if (times.length !== bytes.length) throw new ModelInputReplayError('video frame times do not match frame roots');
+  return videoInput(bytes, times, {
+    ...(entry.timestampIntervalMs !== undefined ? { timestampIntervalMs: entry.timestampIntervalMs } : {}),
+    ...(entry.notes && entry.notes.length > 0 ? { notes: entry.notes } : {}),
+  });
+}
+
+/**
+ * Rebuild the exact model-visible branch from a content-addressed model-input manifest:
+ * the spine seed, ordered turns and evictions, then the agent suffix. Deterministic replay
+ * fails loudly when media or content referenced by the manifest is missing or drifted.
+ */
+export function* replayModelInput(manifest: ModelInputManifest): Operation<Branch> {
+  const ctx = yield* Ctx.expect();
+  const store = yield* Store.expect();
+  const attachments = yield* Attachments.expect();
+  if (!manifest.spine.historyMatchesParent) {
+    throw new ModelInputReplayError('the recorded spine history does not belong to the agent parent branch');
+  }
+  const branch = Branch.create(ctx, 0, {});
+  yield* ensure(() => { if (!branch.disposed) branch.pruneSubtreeSync(); });
+
+  if (manifest.spine.seed) {
+    const { prompt, attachments: roots = [] } = manifest.spine.seed;
+    if (roots.length > 0) {
+      const inputs = [...materialize(attachments, roots).inputs];
+      yield* prefillBranchMultimodal(branch, prompt, inputs);
+    } else {
+      yield* prefillBranch(branch, ctx.tokenizeSync(prompt, false));
+    }
+  }
+  for (const entry of manifest.spine.entries) {
+    if (entry.kind === 'extend') {
+      yield* prefill(store, [[branch, buildTurnDelta(ctx, entry.userContent, entry.assistantContent)]]);
+    } else if (entry.kind === 'closedNote') {
+      yield* prefill(store, [[branch, buildUserDelta(ctx, entry.content, { closed: true }).tokens]]);
+    } else if (entry.kind === 'assistantTurn') {
+      yield* prefill(store, [[branch, buildAssistantDelta(ctx, entry.content)]]);
+    } else if (entry.kind === 'closedTurn') {
+      if (entry.entries.length === 0) {
+        yield* prefill(store, [[branch, buildUserDelta(ctx, entry.content, { closed: true }).tokens]]);
+      } else {
+        const inputs = entry.entries.map((input) => materializeInputEntry(attachments, input));
+        const delta = buildUserDeltaMultimodal(ctx, entry.content, [...inputs], { closed: true });
+        yield* prefillBranchMultimodal(branch, delta.prompt, delta.bitmaps, delta.sep, delta.audioLimits);
+      }
+    } else if (entry.kind === 'fastForward') {
+      const suffix = spawnSuffix(ctx, entry.prompt, entry.ending);
+      const { steps } = yield* prepareReplay(entry.records, { enableThinking: entry.enableThinking });
+      yield* runReplay(branch, [{ kind: 'tokens', tokens: suffix }, ...steps]);
+    } else {
+      branch.evictSync(entry.p0, entry.p1);
+    }
+  }
+  if (branch.position !== manifest.spine.position) {
+    throw new ModelInputReplayError(`spine turns rebuilt at position ${branch.position}, manifest records ${manifest.spine.position}`);
+  }
+  yield* prefillBranch(branch, [...manifest.agent.suffixTokens]);
+  if (branch.position !== manifest.agent.positionAfterSuffix) {
+    throw new ModelInputReplayError(`agent suffix rebuilt at position ${branch.position}, manifest records ${manifest.agent.positionAfterSuffix}`);
+  }
+  return branch;
+}
+
+
+/** Find the content-addressed model-input manifest recorded for an agent (or the first recorded call). */
+export function extractModelInput(
+  events: readonly TraceEvent[],
+  store?: { get(digest: string): Uint8Array | null },
+  agentId?: number,
+): ModelInputManifest {
+  const event = events.find((e): e is Extract<TraceEvent, { type: 'model:input' }> =>
+    e.type === 'model:input' && (agentId === undefined || e.agentId === agentId));
+  if (!event) throw new ModelInputReplayError(agentId === undefined ? 'no model:input event in trace' : `no model:input event for agent ${agentId}`);
+  if (event.manifest) return event.manifest;
+  if (!event.input) throw new ModelInputReplayError('model:input event has neither a manifest nor a content descriptor');
+  if (!store) throw new ModelInputReplayError('model:input event references a manifest but no content store was supplied');
+  return readModelInput(store, event.input);
 }

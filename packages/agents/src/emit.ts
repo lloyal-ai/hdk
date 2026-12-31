@@ -7,6 +7,7 @@ import type { TraceEvent, TraceId } from './trace-types';
 import type { TraceWriter } from './trace-writer';
 import type { DropReason, FastForwardRefusal, SettleFailure, SpineRefusalReason } from './state';
 import type { ClosedTurnMedia } from './media-spans';
+import type { ModelInputEntry, ModelInputManifest } from './model-input';
 import type { AgentTurnRecord } from './replay';
 import type { Outcome } from './Tool';
 import { type ContextPressure, finiteOrNull, pressureRecord } from './pressure';
@@ -100,8 +101,9 @@ export type Transition =
   | { kind: 'assistantTurn'; content: string; deltaTokens: number; positionAfter: number; correlationId?: string }
   | { kind: 'assistantTurnRefused'; reason: string }
   | { kind: 'extensionRefused'; userContent: string; tokens: number }
-  | { kind: 'closedTurn'; cells: number; positionAfter: number; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number; correlationId?: string }
+  | { kind: 'closedTurn'; cells: number; positionAfter: number; content?: string; attachments?: readonly Attachment[]; entries?: readonly ModelInputEntry[]; media?: readonly ClosedTurnMedia[]; queuedMs?: number; prefillMs?: number; correlationId?: string }
   | { kind: 'closedNote'; userContent: string; deltaTokens: number; positionAfter: number; correlationId?: string }
+  | { kind: 'modelInput'; agent: Agent; key?: string; manifest: ModelInputManifest; input?: { digest: string; mediaType: string; size: number } }
   | { kind: 'closedTurnRefused'; cells: number; reason: SpineRefusalReason }
   | { kind: 'closedTurnFailed'; cells: number; reason: string }
   | { kind: 'spineEvicted'; p0: number; p1: number; cells: number; positionAfter: number }
@@ -306,12 +308,17 @@ export function project(t: Transition): Emission[] {
     case 'closedTurn':
       return [{ trace: {
         type: 'spine:closedTurn', cells: t.cells, positionAfter: t.positionAfter, ...(t.correlationId !== undefined ? { correlationId: t.correlationId } : {}),
+        ...(t.content !== undefined ? { content: t.content } : {}),
+        ...(t.attachments ? { attachments: t.attachments } : {}),
+        ...(t.entries ? { entries: t.entries } : {}),
         ...(t.media ? { media: t.media } : {}),
         ...(t.queuedMs !== undefined ? { queuedMs: t.queuedMs } : {}),
         ...(t.prefillMs !== undefined ? { prefillMs: t.prefillMs } : {}),
       } }];
     case 'closedNote':
       return [{ trace: { type: 'spine:closedNote', userContent: t.userContent, deltaTokens: t.deltaTokens, positionAfter: t.positionAfter, ...(t.correlationId !== undefined ? { correlationId: t.correlationId } : {}) } }];
+    case 'modelInput':
+      return [{ trace: { type: 'model:input', agentId: t.agent.id, ...(t.key !== undefined ? { key: t.key } : {}), ...(t.input ? { input: t.input } : {}), ...(t.input ? {} : { manifest: t.manifest }) } }];
     case 'closedTurnRefused':
       return [{ trace: { type: 'spine:closedTurnRefused', cells: t.cells, reason: t.reason } }];
     case 'closedTurnFailed':

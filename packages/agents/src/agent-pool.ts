@@ -21,6 +21,7 @@ import { SpawnLedger } from './spawns';
 import type { SpawnEntry } from './spawns';
 import { makeFrame } from './hooks';
 import { prepareReplay, LineageLost } from './replay';
+import { SpineHistory, SpineHistoryCtx } from './model-input';
 import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
@@ -264,13 +265,16 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
       recoveryBudget: policy.recoveryBudget, terminalToolName, pruneOnReturn, pressureOpts, totals,
     });
     const mediaPlacements = new MediaPlacements();
+    let inheritedHistory: SpineHistory | null = null;
+    try { inheritedHistory = (yield* SpineHistoryCtx.get()) ?? null; } catch { /* no history in this scope */ }
+    const spineHistory = inheritedHistory ? inheritedHistory.clone() : new SpineHistory();
     const executor = new Executor({
       ctx, store, tools, emit, tw, pending, agents, forged, spawns, inflight,
       permits: makePermits(opts.maxConcurrentTools ?? DEFAULT_MAX_CONCURRENT_TOOLS),
       completed, wake, progress, scorer: opts.scorer, toolIndexMap, toolkitSize: tools.size,
       terminalGrammar, terminalToolName: terminalToolName ?? null, eagerGrammar, enableThinking, spine, runNow, counters, totals, policy, frame,
       pressureOpts, ingress, attachments, available, ladder, trace,
-      mediaPlacements,
+      mediaPlacements, history: spineHistory,
     });
 
     /** Post what an orchestrator decided for an agent's work, and suspend until the loop has carried it out or
@@ -453,7 +457,7 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
 
     const orchestratorTask = yield* spawn(function*() {
       try {
-        yield* orchestrate(poolContext);
+        yield* SpineHistoryCtx.with(spineHistory, () => orchestrate(poolContext));
       } catch (e) {
         orchestratorError = e;
       } finally {

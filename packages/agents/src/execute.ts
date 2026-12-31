@@ -20,6 +20,7 @@ import { ContextPressure } from './pressure';
 import { prepareBatch } from './prepare-content';
 import type { AvailableAssets } from './available';
 import { runReplay, LineageLost } from './replay';
+import { createModelInputManifest, modelInputOfEntry, SpineHistory, storeModelInput } from './model-input';
 import { failSettled, endInProse } from './apply';
 import { captured } from './capture';
 import { EvictionRefused, FastForwardRefused } from './spawns';
@@ -273,6 +274,7 @@ export interface ExecDeps {
   ladder: Ladder;
   trace: boolean;
   mediaPlacements: MediaPlacements;
+  history?: SpineHistory;
 }
 
 export class Executor {
@@ -451,25 +453,28 @@ export class Executor {
       for (const m of accepted) {
         positionAfter += m.tokens.length;
         if (m.kind === 'append') {
-          settleSpineMutation(m.req.lifecycle, () => {
+          const settled = settleSpineMutation(m.req.lifecycle, () => {
             d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
               deltaTokens: m.tokens.length, positionAfter, ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
             m.req.resolve(m.tokens.length);
           });
+          if (settled) d.history?.add({ kind: 'extend', userContent: m.req.userContent, assistantContent: m.req.assistantContent, positionAfter });
         } else if (m.kind === 'assistant') {
-          settleSpineMutation(m.req.lifecycle, () => {
+          const settled = settleSpineMutation(m.req.lifecycle, () => {
             d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter,
               ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
             m.req.resolve(m.tokens.length);
           });
+          if (settled) d.history?.add({ kind: 'assistantTurn', content: m.req.content, positionAfter });
         } else if (m.plan.alreadyLive) {
           settleSpineMutation(m.req.lifecycle, () => m.req.resolve({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] }));
         } else {
-          settleSpineMutation(m.req.lifecycle, () => {
+          const settled = settleSpineMutation(m.req.lifecycle, () => {
             d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter,
               ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
             m.req.resolve({ moved: m.tokens.length, alreadyLive: false, admittedKeys: [], media: [] });
           });
+          if (settled) d.history?.add({ kind: 'closedNote', content: m.plan.content, positionAfter });
         }
       }
     }
@@ -516,15 +521,23 @@ export class Executor {
         const media = [...byKey].map(([key, spans]) => ({ key, spans }));
         if (media.length > 0) d.mediaPlacements.record(media);
         const queuedMs = req.requestedAt !== undefined ? prefillStarted - req.requestedAt : undefined;
-        settleSpineMutation(req.lifecycle, () => {
+        const entries = req.entries.map(modelInputOfEntry);
+        const settled = settleSpineMutation(req.lifecycle, () => {
           req.resolve({ moved, alreadyLive: false, admittedKeys, media });
           d.emit.trace({
             kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position,
+            content: req.content,
+            ...(plan.attachments.length > 0 ? { attachments: plan.attachments } : {}),
+            ...(entries.length > 0 ? { entries } : {}),
             ...(req.correlationId !== undefined ? { correlationId: req.correlationId } : {}),
             ...(media.length > 0 ? { media } : {}),
             ...(queuedMs !== undefined ? { queuedMs } : {}),
             prefillMs,
           });
+        });
+        if (settled) d.history?.add({
+          kind: 'closedTurn', content: req.content, entries, positionAfter: d.spine.position,
+          ...(media.length > 0 ? { media } : {}),
         });
       } catch (err) {
         const e = toError(err);
@@ -550,6 +563,7 @@ export class Executor {
     const after = new ContextPressure(d.ctx, d.pressureOpts).cellsUsed;
     const cells = Math.max(0, before - after);
     d.emit.trace({ kind: 'spineEvicted', p0, p1, cells, positionAfter: d.spine.position });
+    d.history?.add({ kind: 'evict', p0, p1, positionAfter: d.spine.position });
     return { ok: true, cells };
   }
 
@@ -786,6 +800,12 @@ export class Executor {
       if (a.fork) d.emit.trace({ kind: 'forked', agent: a });
       d.emit.trace({ kind: 'formatted', agent: a, promptText: req.formattedPrompt, taskContent: req.task.content,
         tokenCount: req.suffixTokens.length, systemPrompt: req.task.systemPrompt, tools: req.task.tools });
+      {
+        const manifest = createModelInputManifest(req, a, d.spine, d.history ?? null, { nCtx: new ContextPressure(d.ctx, d.pressureOpts).nCtx, nBatch: d.ctx.nBatch });
+        let input: { digest: string; mediaType: string; size: number } | undefined;
+        try { input = storeModelInput(d.attachments, manifest); } catch { /* no store: keep the manifest inline so the trace stays replayable */ }
+        d.emit.trace({ kind: 'modelInput', agent: a, ...(req.key !== undefined ? { key: req.key } : {}), manifest, ...(input ? { input } : {}) });
+      }
       if (req.replay) {
         let landed: boolean;
         try {
@@ -1246,6 +1266,10 @@ export class Executor {
     yield* this.endWhereItStands(a, said, running, function* () {
       a.transition('disposed');
       d.emit.trace({ kind: 'fastForwarded', agent: a, positionBefore, positionAfter: positionBefore + positions, records });
+      d.history?.add({
+        kind: 'fastForward', prompt: a.prompt, ...(a.spec?.ending !== undefined ? { ending: a.spec.ending } : {}),
+        enableThinking: a.fmt.enableThinking, records, positionAfter: positionBefore + positions,
+      });
     });
     req.resolve(positions);
   }

@@ -8,6 +8,7 @@ import type { SharedFormat } from "./context";
 import type { Attachment } from "@lloyal-labs/media";
 import { prepareBatch } from "./prepare-content";
 import { useTraceScope } from "./trace-scope";
+import { SpineHistory, SpineHistoryCtx } from "./model-input";
 import { createToolkit } from "./toolkit";
 import type { Tool } from "./Tool";
 import type { SamplingParams } from "./types";
@@ -141,6 +142,9 @@ export function* withSpine<T>(
   const scopeId = yield* useTraceScope(tw, parentTraceId, "withSpine", {
     hasParent: !!opts.parent,
   });
+  let inheritedHistory: SpineHistory | null = null;
+  try { inheritedHistory = (yield* SpineHistoryCtx.get()) ?? null; } catch { /* no history in this scope */ }
+  const history = inheritedHistory ? inheritedHistory.clone() : new SpineHistory();
 
   // Warm path: fork from parent branch (inherits full KV state), prefill a
   // turn separator so the next agent's suffix lands on a clean boundary.
@@ -230,6 +234,7 @@ export function* withSpine<T>(
         fmtOpts.tools = createToolkit(opts.tools).toolsJson;
       }
       const formatted = ctx.formatChatSync(messages, fmtOpts);
+      history.setSeed(formatted.prompt, prepared.attachments);
       // Spine-seed emission for trace replay (`extractSpineSeed`). Captures
       // the rendered chat prompt verbatim so a later `reconstructBranch`
       // can rebuild this exact KV state in a fresh context.
@@ -316,9 +321,10 @@ export function* withSpine<T>(
     }
     // The format is this spine's agents', for the body's lifetime: `with` restores what the caller had when the
     // body ends, however it ends, so an agent started afterwards in the same scope formats its own tools.
-    return spineFmt
-      ? yield* SpineFmt.with(spineFmt, () => body(spine, prefillTokens.length))
-      : yield* body(spine, prefillTokens.length);
+    const runBody = () => body(spine, prefillTokens.length);
+    return yield* SpineHistoryCtx.with(history, () => spineFmt
+      ? SpineFmt.with(spineFmt, runBody)
+      : runBody());
   } finally {
     if (!spine.disposed) {
       tw.write({
