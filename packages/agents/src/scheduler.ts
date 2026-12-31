@@ -162,10 +162,10 @@ export class DefaultScheduler implements Scheduler {
     S.mode = mode;
     const terminal = this.opts.terminalToolName;
 
-    // 1. Admission — one KV ledger and one ordered list: foreground spine
-    //    requests preempt spawns and items, then spawns, items and the rest of
-    //    the spine follow in request order. Spine mutations keep FIFO; at most
-    //    one topology-changing mutation lands per tick.
+    // 1. Admission — one KV ledger and one ordered list: spawns fork the spine
+    //    first, then foreground spine requests preempt items, then items and
+    //    the rest of the spine follow in request order. Spine mutations keep
+    //    FIFO; at most one topology-changing mutation lands per tick.
     // reserved is the budget already promised (including a report's recovery
     // budget); spentCells is the physical KV those admissions consume for the
     // post-admission pressure snapshot.

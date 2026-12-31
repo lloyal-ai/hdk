@@ -17,5 +17,5 @@ export type { ChangeTrigger, ChangeTriggerEvent, ChangeTriggerPolicy, ChangeTrig
 export { prepareObservation, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedObservation, VisualAdmission, VisualAttention } from './visual';
 export type { TrackEnds } from './track-lifecycle';
-export { liveVisualCortex } from './visual-cortex';
+export { useLiveVisualCortex } from './visual-cortex';
 export type { VisualCortex, VisualCortexEvent, VisualCortexOptions } from './visual-cortex';
