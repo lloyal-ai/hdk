@@ -2,7 +2,7 @@ import { all, withResolvers } from 'effection';
 import type { Operation } from 'effection';
 import type { AudioLimits, Branch, GrammarOrder } from '@lloyal-labs/sdk';
 import type { Attachment } from '@lloyal-labs/media';
-import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry, ClosedTurnOptions } from './state';
+import type { MediaEvictionOutcome, ClosedTurnOutcome, ClosedTurnEntry, ClosedTurnOptions, SpineMutationOptions } from './state';
 import type { Agent } from './Agent';
 import { ExtensionRefused, SpawnRefused, outcomeOfAgent } from './spawns';
 import type { SpawnOutcome } from './types';
@@ -100,13 +100,13 @@ export interface PoolContext {
    * every other prefill: it waits for room while agents can still free KV, and throws
    * {@link ExtensionRefused} once nothing can — the spine is never handed a delta that does not fit.
    */
-  extendSpine(userContent: string, assistantContent: string): Operation<number>;
+  extendSpine(userContent: string, assistantContent: string, opts?: SpineMutationOptions): Operation<number>;
 
   /**
    * Append one accepted assistant response to the spine as a clean assistant turn, without the prompt or
    * tool scaffolding that produced it.
    */
-  appendAssistantTurnToSpine(content: string): Operation<number>;
+  appendAssistantTurnToSpine(content: string, opts?: SpineMutationOptions): Operation<number>;
 
   /**
    * Append one closed user turn to the spine, on the pool's one spine-mutation lane. Entries are the turn's
@@ -129,7 +129,7 @@ export interface PoolContext {
    * topology is held; refused with `EvictionRefused` when it can never be admitted, or with the native branch
    * error when the native contract refuses the span. Nothing is removed on refusal.
    */
-  evictMedia(p0: number, p1: number): Operation<number>;
+  evictMedia(p0: number, p1: number, opts?: SpineMutationOptions): Operation<number>;
 
   /**
    * Wait for the pool's next commit-safe point, where no keepable child, heal or pending spine spawn holds the
@@ -145,7 +145,7 @@ export interface PoolContext {
    * eviction lane. Per-span refusals are returned as outcomes; a held spine rejects with `EvictionRefused`,
    * and pool-closed errors propagate.
    */
-  evictOldMedia(keep: number): Operation<MediaEvictionOutcome>;
+  evictOldMedia(keep: number, opts?: SpineMutationOptions): Operation<MediaEvictionOutcome>;
 
   /**
    * Keep an agent's branch as the spine: the agent is over and the spine is fast-forwarded to its branch, so

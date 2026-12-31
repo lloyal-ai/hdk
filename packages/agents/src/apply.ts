@@ -14,7 +14,7 @@ import { recoveryFor, nudgeItem } from './scheduler';
 import {
   type Schedule, type Outputs, type Pending, type Drop, type Recovery, type PrefillItem, type RefusedSpawn,
   type PrefillOutcome, type Ladder, type DropReason, type SettleFailure,
-  alive, classifyRc, isFatalRc, spawnCells, mutationRail, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
+  alive, classifyRc, isFatalRc, spawnCells, mutationRail, isSpineMutationQueued, settleSpineMutation, MAX_DEFER_ATTEMPTS, BACKEND_TRIPWIRE_N, MAX_HEAL_ATTEMPTS, MAX_RETURNS_REJECTED,
 } from './state';
 import { ClosedTurnRefused, EvictionRefused, ExtensionRefused, SpawnRefused } from './spawns';
 import type { SpawnLedger } from './spawns';
@@ -84,21 +84,29 @@ export class Applier {
     }
     this.refuseSpawns(S.refusedSpawns);
     for (const { req: m, reason } of S.rejectedSpine) {
-      if (m.discarded) continue;
+      if (!isSpineMutationQueued(m)) continue;
       const rail = mutationRail(m);
       if (rail === 'evict') {
-        this.d.emit.trace({ kind: 'spineEvictRefused', ...(m.kind === 'evict' ? { p0: m.p0, p1: m.p1 } : {}), reason });
-        m.reject(new EvictionRefused(reason));
+        settleSpineMutation(m.lifecycle, () => {
+          this.d.emit.trace({ kind: 'spineEvictRefused', ...(m.kind === 'evict' ? { p0: m.p0, p1: m.p1 } : {}), reason });
+          m.reject(new EvictionRefused(reason));
+        });
       } else if (rail === 'token' && m.kind === 'append') {
-        this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
-        m.reject(new ExtensionRefused(m.tokens.length));
+        settleSpineMutation(m.lifecycle, () => {
+          this.d.emit.trace({ kind: 'extensionRefused', userContent: m.userContent, tokens: m.tokens.length });
+          m.reject(new ExtensionRefused(m.tokens.length));
+        });
       } else if (rail === 'token' && m.kind === 'assistant') {
-        this.d.emit.trace({ kind: 'assistantTurnRefused', reason: 'pressure' });
-        m.reject(new Error('useAgentPool: assistant spine turn refused: pressure'));
+        settleSpineMutation(m.lifecycle, () => {
+          this.d.emit.trace({ kind: 'assistantTurnRefused', reason: 'pressure' });
+          m.reject(new Error('useAgentPool: assistant spine turn refused: pressure'));
+        });
       } else {
         const cells = m.kind === 'closedTurn' ? (m.plan?.cells ?? 0) : m.kind === 'append' ? m.tokens.length : 0;
-        this.d.emit.trace({ kind: 'closedTurnRefused', cells, reason });
-        m.reject(new ClosedTurnRefused(cells, reason));
+        settleSpineMutation(m.lifecycle, () => {
+          this.d.emit.trace({ kind: 'closedTurnRefused', cells, reason });
+          m.reject(new ClosedTurnRefused(cells, reason));
+        });
       }
     }
   }

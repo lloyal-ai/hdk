@@ -370,6 +370,7 @@ export interface TraceVocabulary {
     assistantContent: string;
     deltaTokens: number;
     positionAfter: number;
+    correlationId?: string;
   }
   // A turn the spine had no room for, once nothing could free KV: nothing was prefilled.
   'spine:refused': {
@@ -377,7 +378,7 @@ export interface TraceVocabulary {
     tokens: number;
   }
   /** One accepted assistant response committed as a clean continuation. */
-  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number }
+  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number; correlationId?: string }
   /** A clean assistant turn was refused before commit. */
   'spine:assistantTurnRefused': { reason: string }
   /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
@@ -389,9 +390,10 @@ export interface TraceVocabulary {
     queuedMs?: number;
     /** Wall time of the multimodal prefill itself. */
     prefillMs?: number;
+    correlationId?: string;
   }
   /** A note-only closed user turn appended on the token rail; replayable as text. */
-  'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number }
+  'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number; correlationId?: string }
   /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
   'spine:closedTurnRefused': { cells: number; reason: SpineRefusalReason }
   /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the

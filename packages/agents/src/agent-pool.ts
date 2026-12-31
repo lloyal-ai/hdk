@@ -25,7 +25,7 @@ import type { Tool } from './Tool';
 import { copyDescriptor } from '@lloyal-labs/media';
 import type { Attachment } from '@lloyal-labs/media';
 import {
-  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, emptyPending, spineCommitHeld,
+  type Pending, type TickState, type ToolCompletion, type Ladder, type SpawnReplay, type Lineage, type FastForwardRequest, type FateRequest, type SpineAppendRequest, type AssistantAppendRequest, type ClosedTurnRequest, type ClosedTurnEntry, type ClosedTurnOutcome, type ClosedTurnOptions, type SpineMutationOptions, emptyPending, spineCommitHeld, spineMutationLifecycle, withdrawSpineMutation, isSpineMutationQueued, settleSpineMutation,
 } from './state';
 import type { PoolContext, MediaEvictionOutcome } from './orchestrators';
 import type { AgentTaskSpec, AgentPoolOptions, AgentPoolResult, AgentEvent, PressureThresholds } from './types';
@@ -288,13 +288,13 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
     const fastForward = (agent: Agent, into: FastForwardRequest['into']): Operation<number> =>
       decide<number>(agent, (resolve, reject) => ({ fate: 'keep', agent, into, resolve, reject, discarded: false }));
 
-    function* evictMedia(p0: number, p1: number): Operation<number> {
+    function* evictMedia(p0: number, p1: number, opts?: SpineMutationOptions): Operation<number> {
       if (closed) throw new Error('useAgentPool: the pool has closed');
       return yield* action<number>((resolve, reject) => {
-        const req = { kind: 'evict' as const, p0, p1, resolve, reject, discarded: false };
+        const req = { kind: 'evict' as const, p0, p1, resolve, reject, lifecycle: spineMutationLifecycle(), ...(opts?.correlationId !== undefined ? { correlationId: opts.correlationId } : {}) };
         pending.spine.push(req);
         wake.add();
-        return () => { req.discarded = true; };
+        return () => { withdrawSpineMutation(req.lifecycle); };
       });
     }
 
@@ -358,30 +358,31 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         return entry.agent ?? agent;
       },
 
-      *extendSpine(userContent, assistantContent) {
+      *extendSpine(userContent, assistantContent, opts) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         if (!assistantContent) return 0;
         const tokens = buildTurnDelta(ctx, userContent, assistantContent);
         return yield* action<number>((resolve, reject) => {
-          const req = { kind: 'append' as const, rail: 'token' as const, tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, discarded: false };
+          const req = { kind: 'append' as const, rail: 'token' as const, tokens, userContent, assistantContent, cells: tokens.length, resolve, reject, lifecycle: spineMutationLifecycle(), ...(opts?.correlationId !== undefined ? { correlationId: opts.correlationId } : {}) };
           pending.spine.push(req);
           wake.add();
-          return () => { req.discarded = true; };
+          return () => { withdrawSpineMutation(req.lifecycle); };
         });
       },
 
-      *appendAssistantTurnToSpine(content) {
+      *appendAssistantTurnToSpine(content, opts) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         if (!content) return 0;
         const tokens = buildAssistantDelta(ctx, content);
         return yield* action<number>((resolve, reject) => {
           const req: AssistantAppendRequest = {
             kind: 'assistant', content, tokens, cells: tokens.length,
-            resolve, reject, discarded: false,
+            resolve, reject, lifecycle: spineMutationLifecycle(),
+            ...(opts?.correlationId !== undefined ? { correlationId: opts.correlationId } : {}),
           };
           pending.spine.push(req);
           wake.add();
-          return () => { req.discarded = true; };
+          return () => { withdrawSpineMutation(req.lifecycle); };
         });
       },
 
@@ -396,28 +397,29 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
               input: snapshotMultimodalInput(entry.input),
               ...(entry.attachments ? { attachments: entry.attachments.map(copyDescriptor) } : {}),
             })),
-            resolve, reject, discarded: false,
+            resolve, reject, lifecycle: spineMutationLifecycle(),
+            ...(opts?.correlationId !== undefined ? { correlationId: opts.correlationId } : {}),
             requestedAt: performance.now(),
             ...(opts?.audioLimits !== undefined ? { audioLimits: { ...opts.audioLimits } } : {}),
           };
           pending.spine.push(req);
           wake.add();
-          return () => { req.discarded = true; };
+          return () => { withdrawSpineMutation(req.lifecycle); };
         });
       },
 
-      *evictMedia(p0, p1) {
-        return yield* evictMedia(p0, p1);
+      *evictMedia(p0, p1, opts) {
+        return yield* evictMedia(p0, p1, opts);
       },
 
-      *evictOldMedia(keep) {
+      *evictOldMedia(keep, opts) {
         if (closed) throw new Error('useAgentPool: the pool has closed');
         assertEvictionKeep(keep);
         return yield* action<MediaEvictionOutcome>((resolve, reject) => {
-          const req = { kind: 'evictOld' as const, keep, resolve, reject, discarded: false };
+          const req = { kind: 'evictOld' as const, keep, resolve, reject, lifecycle: spineMutationLifecycle(), ...(opts?.correlationId !== undefined ? { correlationId: opts.correlationId } : {}) };
           pending.spine.push(req);
           wake.add();
-          return () => { req.discarded = true; };
+          return () => { withdrawSpineMutation(req.lifecycle); };
         });
       },
 
@@ -560,9 +562,9 @@ export function useAgentPool(opts: AgentPoolOptions): Operation<Subscription<Age
         const takeIn = function* (): Operation<void> {
           for (const req of fates.splice(0)) yield* executor.decide(req);
           for (const req of pending.spine) {
-            if (req.discarded || req.kind !== 'closedTurn') continue;
+            if (!isSpineMutationQueued(req) || req.kind !== 'closedTurn') continue;
             try { yield* resolveClosedTurn(req); }
-            catch (err) { req.reject(err instanceof Error ? err : new Error(String(err))); req.discarded = true; }
+            catch (err) { settleSpineMutation(req.lifecycle, () => req.reject(err instanceof Error ? err : new Error(String(err)))); }
           }
           for (const c of completed.splice(0)) yield* executor.intake(c);
         };

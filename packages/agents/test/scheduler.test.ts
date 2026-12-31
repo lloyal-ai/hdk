@@ -8,7 +8,7 @@ import { MockSessionContext } from '../../sdk/src/testing.js';
 import { Agent } from '../src/Agent';
 import { ContextPressure } from '../src/pressure';
 import { DefaultScheduler, type SchedulerOptions } from '../src/scheduler';
-import { emptyPending, type TickState, type PrefillItem, type Pending } from '../src/state';
+import { emptyPending, spineMutationLifecycle, type TickState, type PrefillItem, type Pending } from '../src/state';
 import type { AgentPolicy } from '../src/AgentPolicy';
 import { makeFrame } from '../src/hooks';
 import type { AgentTaskSpec } from '../src/types';
@@ -58,7 +58,7 @@ const spawnReq = (cells: number) => ({
 const foregroundClosedTurn = (cells = 10) => ({
   kind: 'closedTurn' as const, admission: 'foreground' as const, content: 'frame', entries: [],
   plan: { rail: 'media' as const, delta: {} as never, cells, attachments: [], entryKeys: [] },
-  resolve: () => {}, reject: () => {}, discarded: false,
+  resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
 });
 
 const recoveryItem = (a: Agent, tokens = 3): PrefillItem =>
@@ -308,7 +308,7 @@ describe('DefaultScheduler.schedule', () => {
 
   it('a deferred extend is carried on the same progress rule, and rejected when nothing can make progress', () => {
     const tokens = Array(5000).fill(1);
-    const ext = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const ext = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle() };
     const inflight = agent(3, 'awaiting_tool');
     let S = scheduler().schedule(state([inflight], 1000, { inflight: new Set([3]) }, { spine: [ext] }), quiet);
     expect(S.remaining.spine).toEqual([ext]);
@@ -445,7 +445,7 @@ describe('DefaultScheduler.schedule', () => {
   it('an extend larger than headroom is carried, not admitted', () => {
     const a = agent(1);
     const tokens = Array(9000).fill(1);
-    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle() };
     const S = scheduler().schedule(state([a], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([req]);
@@ -454,7 +454,7 @@ describe('DefaultScheduler.schedule', () => {
 
   it('an extend that can never fit — nothing decoding, nothing re-activating — is rejected, not parked forever', () => {
     const tokens = Array(9000).fill(1);
-    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, discarded: false };
+    const req = { kind: 'append' as const, rail: 'token' as const, tokens, cells: tokens.length, userContent: 'u', assistantContent: 'a', resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle() };
     const S = scheduler().schedule(state([], 8000, {}, { spine: [req] }), quiet);
     expect(S.spine).toEqual([]);
     expect(S.remaining.spine).toEqual([]);
@@ -539,7 +539,7 @@ describe('DefaultScheduler.schedule', () => {
   it('counts an admitted spine mutation as progress so a following queued mutation is carried, not rejected', () => {
     const eviction = (p0: number) => ({
       kind: 'evict' as const, p0, p1: p0 + 1,
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     });
     const first = eviction(2);
     const second = eviction(8);
@@ -565,7 +565,7 @@ describe('DefaultScheduler.schedule', () => {
     const background = {
       kind: 'closedTurn' as const, content: 'frame', entries: [],
       plan: { rail: 'media' as const, delta: {} as never, cells: 100, attachments: [], entryKeys: [] },
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     };
     const pressure = new ContextPressure(
       { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
@@ -579,7 +579,7 @@ describe('DefaultScheduler.schedule', () => {
   it('keeps spine FIFO when a foreground mutation follows a background mutation', () => {
     const eviction = {
       kind: 'evict' as const, p0: 1, p1: 2,
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     };
     const foreground = foregroundClosedTurn();
     const S = scheduler().schedule(state([], 8000, {}, { spine: [eviction, foreground] }), quiet);
@@ -601,7 +601,7 @@ describe('DefaultScheduler.schedule', () => {
     const append = {
       kind: 'append' as const, rail: 'token' as const,
       tokens: [1], cells: 1, userContent: 'u', assistantContent: 'a',
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     };
     const foreground = foregroundClosedTurn();
     const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
@@ -615,7 +615,7 @@ describe('DefaultScheduler.schedule', () => {
     const request = {
       kind: 'closedTurn' as const, content: 'frame', entries: [],
       plan: { rail: 'token' as const, tokens: [], cells: 0, content: 'frame', alreadyLive: true },
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     };
     const S = scheduler().schedule(state([agent(1)], 1000, {}, { spine: [request] }), quiet);
     expect(S.spine).toEqual([request]);
@@ -640,7 +640,7 @@ describe('DefaultScheduler.schedule', () => {
     const background = {
       kind: 'closedTurn' as const, content: 'frame', entries: [],
       plan: { rail: 'media' as const, delta: {} as never, cells: 10, attachments: [], entryKeys: [] },
-      resolve: () => {}, reject: () => {}, discarded: false,
+      resolve: () => {}, reject: () => {}, lifecycle: spineMutationLifecycle(),
     };
     const S = scheduler({ spineHandle: 1 }).schedule(state([child], 8000, {}, { spine: [background] }), quiet);
     expect(S.spine).toEqual([]);

@@ -30,7 +30,7 @@ import type { TraceEvent } from './trace-types';
 import {
   type Schedule, type Outputs, type Pending, type PrefillItem, type ToolCompletion, type DispatchRequest,
   type Ladder, type SpawnRequest, type SpawnReplay, type SpineMutation, type SpineAppendRequest, type ClosedTurnRequest, type ClosedTurnPlan, type SpineEvictRequest, type SpineEvictOldRequest, type FastForwardRequest, type FastForwardRefusal, type PruneRequest, type FateRequest, type DecidedFate,
-  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail } from './state';
+  classifyRc, prunable, reclaimable, retained, forkHeld, owedParents, alive, leases, parentChanged, mutationRail, acceptSpineMutation, isSpineMutationQueued, settleSpineMutation } from './state';
 import type { AgentTaskSpec, AgentEvent, ToolContext, PressureThresholds } from './types';
 
 /**
@@ -377,25 +377,34 @@ export class Executor {
     let i = 0;
     while (i < reqs.length) {
       const req = reqs[i]!;
-      if (req.discarded) { i++; continue; }
+      if (!isSpineMutationQueued(req)) { i++; continue; }
       if (req.kind === 'evict') {
-        yield* this.evictMutation(req);
+        if (acceptSpineMutation(req.lifecycle)) {
+          try { yield* this.evictMutation(req); }
+          catch (err) { settleSpineMutation(req.lifecycle, () => req.reject(toError(err))); }
+        }
         i++;
         continue;
       }
       if (req.kind === 'evictOld') {
-        yield* this.evictOldMutation(req);
+        if (acceptSpineMutation(req.lifecycle)) {
+          try { yield* this.evictOldMutation(req); }
+          catch (err) { settleSpineMutation(req.lifecycle, () => req.reject(toError(err))); }
+        }
         i++;
         continue;
       }
       const rail = mutationRail(req);
       if (rail === 'media' && req.kind === 'closedTurn') {
-        yield* this.appendSpineMedia(req);
+        if (acceptSpineMutation(req.lifecycle)) {
+          try { yield* this.appendSpineMedia(req); }
+          catch (err) { settleSpineMutation(req.lifecycle, () => req.reject(toError(err))); }
+        }
         i++;
         continue;
       }
       if (req.kind === 'closedTurn' && !req.plan) {
-        req.reject(new Error('closedTurn: request was scheduled without a plan'));
+        settleSpineMutation(req.lifecycle, () => req.reject(new Error('closedTurn: request was scheduled without a plan')));
         i++;
         continue;
       }
@@ -408,50 +417,59 @@ export class Executor {
       while (i < reqs.length) {
         const next = reqs[i]!;
         if (next.kind === 'append') {
-          if (!next.discarded) batch.push({ kind: 'append', req: next, tokens: next.tokens });
+          if (isSpineMutationQueued(next)) batch.push({ kind: 'append', req: next, tokens: next.tokens });
           i++;
           continue;
         }
         if (next.kind === 'assistant') {
-          if (!next.discarded) batch.push({ kind: 'assistant', req: next, tokens: next.tokens });
+          if (isSpineMutationQueued(next)) batch.push({ kind: 'assistant', req: next, tokens: next.tokens });
           i++;
           continue;
         }
         if (next.kind === 'closedTurn' && next.plan?.rail === 'token') {
-          if (!next.discarded) batch.push({ kind: 'closedTurn', req: next, plan: next.plan, tokens: next.plan.tokens });
+          if (isSpineMutationQueued(next)) batch.push({ kind: 'closedTurn', req: next, plan: next.plan, tokens: next.plan.tokens });
           i++;
           continue;
         }
         break;
       }
-      if (batch.length === 0) continue;
-      const tokens = batch.flatMap((m) => m.tokens);
+      const accepted = batch.filter((m) => acceptSpineMutation(m.req.lifecycle));
+      if (accepted.length === 0) continue;
+      const tokens = accepted.flatMap((m) => m.tokens);
       const before = d.spine.position;
       if (tokens.length > 0) {
         try {
           yield* prefill(d.store, [[d.spine, tokens]]);
         } catch (err) {
           const e = toError(err);
-          for (const m of batch) m.req.reject(e);
+          for (const m of accepted) settleSpineMutation(m.req.lifecycle, () => m.req.reject(e));
           out.fatal = { err };
           return;
         }
       }
       let positionAfter = before;
-      for (const m of batch) {
+      for (const m of accepted) {
         positionAfter += m.tokens.length;
         if (m.kind === 'append') {
-          d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
-            deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve(m.tokens.length);
+          settleSpineMutation(m.req.lifecycle, () => {
+            d.emit.trace({ kind: 'extended', userContent: m.req.userContent, assistantContent: m.req.assistantContent,
+              deltaTokens: m.tokens.length, positionAfter, ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
+            m.req.resolve(m.tokens.length);
+          });
         } else if (m.kind === 'assistant') {
-          d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve(m.tokens.length);
+          settleSpineMutation(m.req.lifecycle, () => {
+            d.emit.trace({ kind: 'assistantTurn', content: m.req.content, deltaTokens: m.tokens.length, positionAfter,
+              ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
+            m.req.resolve(m.tokens.length);
+          });
         } else if (m.plan.alreadyLive) {
-          m.req.resolve({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] });
+          settleSpineMutation(m.req.lifecycle, () => m.req.resolve({ moved: 0, alreadyLive: true, admittedKeys: [], media: [] }));
         } else {
-          d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter });
-          m.req.resolve({ moved: m.tokens.length, alreadyLive: false, admittedKeys: [], media: [] });
+          settleSpineMutation(m.req.lifecycle, () => {
+            d.emit.trace({ kind: 'closedNote', userContent: m.plan.content, deltaTokens: m.tokens.length, positionAfter,
+              ...(m.req.correlationId !== undefined ? { correlationId: m.req.correlationId } : {}) });
+            m.req.resolve({ moved: m.tokens.length, alreadyLive: false, admittedKeys: [], media: [] });
+          });
         }
       }
     }
@@ -497,18 +515,23 @@ export class Executor {
         const admittedKeys = [...byKey.keys()];
         const media = [...byKey].map(([key, spans]) => ({ key, spans }));
         if (media.length > 0) d.mediaPlacements.record(media);
-        req.resolve({ moved, alreadyLive: false, admittedKeys, media });
         const queuedMs = req.requestedAt !== undefined ? prefillStarted - req.requestedAt : undefined;
-        d.emit.trace({
-          kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position,
-          ...(media.length > 0 ? { media } : {}),
-          ...(queuedMs !== undefined ? { queuedMs } : {}),
-          prefillMs,
+        settleSpineMutation(req.lifecycle, () => {
+          req.resolve({ moved, alreadyLive: false, admittedKeys, media });
+          d.emit.trace({
+            kind: 'closedTurn', cells: plan.cells ?? result.tokensDecoded, positionAfter: d.spine.position,
+            ...(req.correlationId !== undefined ? { correlationId: req.correlationId } : {}),
+            ...(media.length > 0 ? { media } : {}),
+            ...(queuedMs !== undefined ? { queuedMs } : {}),
+            prefillMs,
+          });
         });
       } catch (err) {
         const e = toError(err);
-        req.reject(e);
-        d.emit.trace({ kind: 'closedTurnFailed', cells: plan.cells ?? 0, reason: e.message });
+        settleSpineMutation(req.lifecycle, () => {
+          req.reject(e);
+          d.emit.trace({ kind: 'closedTurnFailed', cells: plan.cells ?? 0, reason: e.message });
+        });
       }
     });
   }
@@ -535,8 +558,8 @@ export class Executor {
     const result = yield* this.evictSpan(req.p0, req.p1);
     if (result.ok) {
       this.d.mediaPlacements.prune(mediaLiveness(this.d.spine.ledger, this.d.spine.floor));
-      req.resolve(result.cells);
-    } else req.reject(new EvictionRefused(result.reason, result.reason));
+      settleSpineMutation(req.lifecycle, () => req.resolve(result.cells));
+    } else settleSpineMutation(req.lifecycle, () => req.reject(new EvictionRefused(result.reason, result.reason)));
   }
 
   /** Ring cleanup in the ordered lane: select from the ledger after earlier mutations land, then evict. */
@@ -554,7 +577,7 @@ export class Executor {
       else refused.push({ ...span, reason: result.reason });
     }
     if (evicted.length > 0) d.mediaPlacements.prune(mediaLiveness(d.spine.ledger, d.spine.floor));
-    req.resolve({ evicted, refused });
+    settleSpineMutation(req.lifecycle, () => req.resolve({ evicted, refused }));
   }
 
   /** Abort an agent's in-flight fan-out tool. Its in-flight mark goes with the halt: a child halted before its
@@ -706,7 +729,7 @@ export class Executor {
     // Fork the admitted requests. Every fork made here is the pool's (`d.forged`)
     // until it enters the roster: the prefill is a native call the loop suspends
     // on, and everything that can happen during a yield can happen here — the
-    // orchestrator halted (its requests become `discarded`), the pool halted
+    // orchestrator halted (its requests are withdrawn or discarded), the pool halted
     // (teardown), a throw after the prefill. A fork still in `d.forged` is
     // released by the pool at its next close or at teardown, after the native
     // work has settled (`waitUntilSettled`), never before.
