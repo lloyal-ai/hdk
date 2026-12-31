@@ -157,9 +157,65 @@ export type SpineAdmission = 'foreground' | 'background';
 /** The admission class a spine request may ask for; absence means background. */
 export type RequestedSpineAdmission = Exclude<SpineAdmission, 'background'>;
 
+/** Where a spine request is in its one lifetime: caller-owned, executor-owned, or terminal. */
+export type SpineMutationPhase = 'queued' | 'accepted' | 'settled';
+
+/** The lifecycle of one spine mutation. Withdrawal is possible only while queued; acceptance transfers ownership
+ *  to the executor; settlement is terminal and once. */
+export interface SpineMutationLifecycle {
+  readonly phase: SpineMutationPhase;
+  withdraw(): boolean;
+  accept(): boolean;
+  settle(): boolean;
+}
+
+export function spineMutationLifecycle(): SpineMutationLifecycle {
+  let phase: SpineMutationPhase = 'queued';
+  return {
+    get phase() { return phase; },
+    withdraw() {
+      if (phase !== 'queued') return false;
+      phase = 'settled';
+      return true;
+    },
+    accept() {
+      if (phase !== 'queued') return false;
+      phase = 'accepted';
+      return true;
+    },
+    settle() {
+      if (phase === 'settled') return false;
+      phase = 'settled';
+      return true;
+    },
+  };
+}
+
+export function withdrawSpineMutation(lifecycle: SpineMutationLifecycle): boolean {
+  return lifecycle.withdraw();
+}
+
+export function acceptSpineMutation(lifecycle: SpineMutationLifecycle): boolean {
+  return lifecycle.accept();
+}
+
+export function settleSpineMutation(lifecycle: SpineMutationLifecycle, settle: () => void): boolean {
+  if (!lifecycle.settle()) return false;
+  settle();
+  return true;
+}
+
+export function isSpineMutationQueued(mutation: SpineMutation): boolean {
+  return mutation.lifecycle.phase === 'queued';
+}
+
 interface SpineRequestBase {
   /** Uniform across spine requests; absence means background. Only closed turns request foreground today. */
   admission?: RequestedSpineAdmission;
+  /** The request's one lifetime, owned here rather than repeated as a flag on each mutation kind. */
+  lifecycle: SpineMutationLifecycle;
+  /** The application's stable label for correlating a decision with its mutation and trace. */
+  correlationId?: string;
 }
 
 export type SpineAppendRequest = SpineRequestBase & {
@@ -167,7 +223,7 @@ export type SpineAppendRequest = SpineRequestBase & {
   tokens: number[]; userContent: string; assistantContent: string;
   /** Cells this delta costs (the token count); filled at request creation. */
   cells: number;
-  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+  resolve: (deltaTokens: number) => void; reject: (err: Error) => void;
 };
 
 /** One observation/media input in a closed visual turn. Keyed entries dedup against live placements. */
@@ -182,7 +238,13 @@ export type ClosedTurnPlan =
   | { rail: 'token'; tokens: number[]; cells: number; content: string; alreadyLive: boolean }
   | { rail: 'media'; delta: MultimodalDelta; cells: number; attachments: readonly Attachment[]; entryKeys: readonly (string | undefined)[] };
 
-export interface ClosedTurnOptions {
+/** Optional application metadata carried by any spine mutation. */
+export interface SpineMutationOptions {
+  /** Stable label for correlating a decision with its mutation and trace. */
+  correlationId?: string;
+}
+
+export interface ClosedTurnOptions extends SpineMutationOptions {
   audioLimits?: AudioLimits;
   admission?: RequestedSpineAdmission;
 }
@@ -197,7 +259,7 @@ export interface ClosedTurnRequest extends SpineRequestBase {
   planEntryIndexes?: readonly number[];
   /** performance.now() when the request entered the spine lane, for queue/prefill latency telemetry. */
   requestedAt?: number;
-  resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void; discarded: boolean;
+  resolve: (outcome: ClosedTurnOutcome) => void; reject: (err: Error) => void;
 }
 
 /** Append one accepted assistant response without a user prompt or tool scaffolding. */
@@ -206,20 +268,20 @@ export interface AssistantAppendRequest extends SpineRequestBase {
   content: string;
   tokens: number[];
   cells: number;
-  resolve: (deltaTokens: number) => void; reject: (err: Error) => void; discarded: boolean;
+  resolve: (deltaTokens: number) => void; reject: (err: Error) => void;
 }
 
 export interface SpineEvictRequest extends SpineRequestBase {
   kind: 'evict';
   p0: number; p1: number;
-  resolve: (cells: number) => void; reject: (err: Error) => void; discarded: boolean;
+  resolve: (cells: number) => void; reject: (err: Error) => void;
 }
 
 export interface SpineEvictOldRequest extends SpineRequestBase {
   kind: 'evictOld';
   keep: number;
   resolve: (outcome: MediaEvictionOutcome) => void;
-  reject: (err: Error) => void; discarded: boolean;
+  reject: (err: Error) => void;
 }
 
 export type SpineMutation = SpineAppendRequest | AssistantAppendRequest | ClosedTurnRequest | SpineEvictRequest | SpineEvictOldRequest;

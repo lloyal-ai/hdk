@@ -1,8 +1,9 @@
 import type { ToolHistoryEntry } from './Agent';
 import type { SpineRefusalReason } from './state';
 import type { AgentTurnRecord } from './replay';
-import type { Attachment } from '@lloyal-labs/media';
+import type { Attachment, Descriptor } from '@lloyal-labs/media';
 import type { ClosedTurnMedia } from './media-spans';
+import type { ModelInputEntry, ModelInputManifest } from './model-input';
 
 /**
  * Monotonically increasing trace ID
@@ -84,6 +85,9 @@ export interface TraceVocabulary {
     grammar?: string;
     role: 'spine' | 'agentSuffix';
   }
+
+  /** One model call's content-addressed input manifest. */
+  'model:input': { agentId: number; key?: string; input?: Descriptor; manifest?: ModelInputManifest }
 
   // ── Branch events ───────────────────────────
   'branch:create': {
@@ -370,6 +374,7 @@ export interface TraceVocabulary {
     assistantContent: string;
     deltaTokens: number;
     positionAfter: number;
+    correlationId?: string;
   }
   // A turn the spine had no room for, once nothing could free KV: nothing was prefilled.
   'spine:refused': {
@@ -377,21 +382,28 @@ export interface TraceVocabulary {
     tokens: number;
   }
   /** One accepted assistant response committed as a clean continuation. */
-  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number }
+  'spine:assistantTurn': { content: string; deltaTokens: number; positionAfter: number; correlationId?: string }
   /** A clean assistant turn was refused before commit. */
   'spine:assistantTurnRefused': { reason: string }
   /** A closed multimodal user turn appended to the spine as context (no generation prompt). */
   'spine:closedTurn': {
     cells: number;
     positionAfter: number;
+    /** The closed-turn note/content the model saw. */
+    content?: string;
+    /** Attachment roots staged for the turn. */
+    attachments?: readonly Attachment[];
+    /** Serializable input shapes for replay. */
+    entries?: readonly ModelInputEntry[];
     media?: readonly ClosedTurnMedia[];
     /** Wall time from request entry to prefill start (tick wait, planning, scheduler). */
     queuedMs?: number;
     /** Wall time of the multimodal prefill itself. */
     prefillMs?: number;
+    correlationId?: string;
   }
   /** A note-only closed user turn appended on the token rail; replayable as text. */
-  'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number }
+  'spine:closedNote': { userContent: string; deltaTokens: number; positionAfter: number; correlationId?: string }
   /** A closed multimodal turn that could never fit once nothing could free KV; nothing was prefilled. */
   'spine:closedTurnRefused': { cells: number; reason: SpineRefusalReason }
   /** A closed multimodal turn whose carrier prefill failed after it was admitted; the carrier was pruned and the

@@ -1,5 +1,5 @@
 import type { ContextPressure } from './pressure';
-import { mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation, type SpineRefusalReason } from './state';
+import { isSpineMutationQueued, mutationCells, mutationRail, type PrefillItem, type SpawnRequest, type SpineAdmission, type SpineMutation, type SpineRefusalReason } from './state';
 
 /** Whether an admission cost fits its budget: finite and within budget, with zero always free. */
 export function fits(cost: number, budget: number): boolean {
@@ -135,7 +135,7 @@ export function orderAdmissions(raw: {
   items: readonly PrefillItem[];
   spine: readonly SpineMutation[];
 }): AdmissionEntry[] {
-  const spine = raw.spine.filter((req) => !req.discarded);
+  const spine = raw.spine.filter(isSpineMutationQueued);
   const head: AdmissionEntry[] = [];
   let cut = 0;
   while (cut < spine.length) {

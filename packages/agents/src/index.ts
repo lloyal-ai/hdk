@@ -53,9 +53,11 @@ export { reduce, waitUntilSettled, makePermits } from './combinators';
 export type { Permits } from './combinators';
 export { parallel, chain, fanout, dag } from './orchestrators';
 export type { SpawnSpec, ChainStep, DAGNode, Orchestrator, PoolContext, MediaEvictionOutcome } from './orchestrators';
-export type { ClosedTurnEntry, ClosedTurnOutcome, SpineRefusalReason } from './state';
+export type { ClosedTurnEntry, ClosedTurnOutcome, SpineRefusalReason, SpineMutationOptions } from './state';
+export { MODEL_INPUT_MEDIA_TYPE, MODEL_INPUT_SCHEMA, SpineHistory, SpineHistoryCtx, createModelInputManifest, encodeModelInput, modelInputOfEntry, readModelInput, storeModelInput } from './model-input';
+export type { ModelInputAgent, ModelInputEntry, ModelInputManifest, ModelInputSpine, ModelInputSpineEntry } from './model-input';
 export type { ClosedTurnMedia } from './media-spans';
-export { extractSpineSeed, extractSpineCheckpoint, reconstructBranch, replayTurns, replayAgentTurns } from './replay';
+export { extractSpineSeed, extractSpineCheckpoint, reconstructBranch, replayTurns, replayAgentTurns, replayModelInput, extractModelInput, ModelInputReplayError } from './replay';
 export type { AgentTurnRecord } from './replay';
 export type { BranchCheckpoint, SpineTurn } from './replay';
 

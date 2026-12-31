@@ -18,4 +18,5 @@ export { prepareObservation, liveVisualAttention } from './visual';
 export type { LiveVisualAttentionOptions, PreparedObservation, VisualAdmission, VisualAttention } from './visual';
 export type { TrackEnds } from './track-lifecycle';
 export { useLiveVisualCortex } from './visual-cortex';
-export type { VisualCortex, VisualCortexEvent, VisualCortexOptions } from './visual-cortex';
+export type { VisualCortex, VisualCortexEvent, VisualCortexOptions, CortexLiveMedia, CortexStateSnapshot, CortexTraceAction, CortexTraceEvent } from './visual-cortex';
+import './trace-types';

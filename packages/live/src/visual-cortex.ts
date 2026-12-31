@@ -11,7 +11,7 @@
 import { createChannel, createQueue, ensure, resource, scoped, spawn } from 'effection';
 import type { Operation, Subscription } from 'effection';
 import { EvictionRefused } from '@lloyal-labs/lloyal-agents';
-import type { PoolContext } from '@lloyal-labs/lloyal-agents';
+import type { MediaEvictionOutcome, PoolContext } from '@lloyal-labs/lloyal-agents';
 import type { AttachmentStore } from '@lloyal-labs/media';
 import type { FrameObservation } from './hot-window';
 import { liveVisualAttention } from './visual';
@@ -28,6 +28,58 @@ export interface VisualCortexEvent {
   readonly ms: number;
 }
 
+/** One live media record still held by the cortex: its key and remaining ledger spans. */
+export interface CortexLiveMedia {
+  readonly key: string;
+  readonly spans: readonly { readonly p0: number; readonly p1: number }[];
+}
+
+/** The complete cortex state at one decision boundary. Descriptors only; media bytes stay in the content store. */
+export interface CortexStateSnapshot {
+  /** Latest unread observation per track, in map iteration order. */
+  readonly pending: readonly FrameObservation[];
+  /** Admitted watermark per active track. */
+  readonly admittedThrough: Readonly<Record<string, number>>;
+  /** Latest committed observation id per active track. */
+  readonly committed: Readonly<Record<string, string>>;
+  /** Newest live media records kept in the rolling region. */
+  readonly keep: number;
+  /** Live media placements still held by the cortex. */
+  readonly liveMedia: readonly CortexLiveMedia[];
+}
+
+export type CortexTraceAction =
+  | 'observation'
+  | 'coalesce'
+  | 'select'
+  | 'note'
+  | 'admission'
+  | 'wait'
+  | 'eviction'
+  | 'trackEnd'
+  | 'waitFor'
+  | 'readerDone'
+  | 'close';
+
+/** One deterministic replay fact at the cortex boundary. Every event carries the full resulting state. */
+export interface CortexTraceEvent {
+  readonly type: 'cortex:state';
+  readonly action: CortexTraceAction;
+  readonly state: CortexStateSnapshot;
+  readonly observation?: FrameObservation;
+  readonly dropped?: FrameObservation;
+  readonly kept?: FrameObservation;
+  readonly admission?: VisualAdmission;
+  readonly note?: string;
+  readonly ms?: number;
+  readonly eviction?: MediaEvictionOutcome;
+  readonly error?: string;
+  readonly reason?: string;
+  readonly atMs?: number;
+  readonly track?: string;
+  readonly outcome?: string;
+}
+
 export interface VisualCortexOptions {
   readonly pool: PoolContext;
   /** Latest unread observation per track, composed by the stream for the join. */
@@ -41,6 +93,8 @@ export interface VisualCortexOptions {
   note(observation: FrameObservation): Operation<string>;
   /** Observe each admission outcome for tracing. */
   onEvent?(event: VisualCortexEvent): void;
+  /** Receive deterministic cortex state/decision facts. */
+  trace?(event: CortexTraceEvent): void;
 }
 
 export interface VisualCortex {
@@ -65,19 +119,69 @@ export function useLiveVisualCortex(options: VisualCortexOptions): Operation<Vis
     const wakeQueue = createQueue<void, void>();
     const wake = createChannel<void, void>();
     const pending = new Map<string, FrameObservation>();
+    const seenTracks = new Set<string>();
+    const committedByTrack = new Map<string, string>();
+    const liveMedia = new Map<string, { p0: number; p1: number }[]>();
     const loopWake = createQueue<void, void>();
     let woken = false;
     let readerDone = false;
     let closed = false;
     const ended = (track: string): boolean => options.trackEnds.ended(track);
     const requestWake = (): void => { wakeQueue.add(); };
-    const requeue = (observation: FrameObservation): void => {
-      if (ended(observation.track)) return;
+
+    const snapshot = (): CortexStateSnapshot => {
+      const admittedThrough: Record<string, number> = {};
+      for (const track of seenTracks) {
+        const value = admitted.get(track);
+        if (Number.isFinite(value)) admittedThrough[track] = value;
+      }
+      const committedIds: Record<string, string> = {};
+      for (const [track, id] of committedByTrack) committedIds[track] = id;
+      return {
+        pending: [...pending.values()],
+        admittedThrough,
+        committed: committedIds,
+        keep,
+        liveMedia: [...liveMedia].map(([key, spans]) => ({ key, spans: spans.map((span) => ({ ...span })) })),
+      };
+    };
+    const emit = (action: CortexTraceAction, fields: Omit<CortexTraceEvent, 'type' | 'action' | 'state'> = {}): void => {
+      options.trace?.({ type: 'cortex:state', action, state: snapshot(), ...fields });
+    };
+    const requeue = (observation: FrameObservation, reason?: string): void => {
+      if (ended(observation.track)) {
+        emit('coalesce', { dropped: observation, reason: 'trackEnded' });
+        return;
+      }
       const current = pending.get(observation.track);
-      if (!current || observation.endMs > current.endMs) pending.set(observation.track, observation);
-      if (!woken) {
-        woken = true;
-        loopWake.add();
+      if (!current || observation.endMs > current.endMs) {
+        pending.set(observation.track, observation);
+        emit('observation', { observation, ...(reason !== undefined ? { reason } : {}) });
+        if (current) emit('coalesce', { dropped: current, kept: observation, reason: 'newer' });
+        if (!woken) {
+          woken = true;
+          loopWake.add();
+        }
+      } else {
+        emit('observation', { observation, ...(reason !== undefined ? { reason } : {}) });
+        emit('coalesce', { dropped: observation, kept: current, reason: 'stale' });
+      }
+    };
+    const recordMedia = (admission: VisualAdmission): void => {
+      if (admission.kind !== 'admitted' || admission.alreadyLive) return;
+      for (const placement of admission.media) {
+        const spans = liveMedia.get(placement.key) ?? [];
+        for (const span of placement.spans) spans.push({ p0: span.p0, p1: span.p1 });
+        if (spans.length > 0) liveMedia.set(placement.key, spans);
+      }
+    };
+    const removeEvicted = (eviction: MediaEvictionOutcome): void => {
+      for (const evicted of eviction.evicted) {
+        for (const [key, spans] of liveMedia) {
+          const left = spans.filter((span) => span.p0 !== evicted.p0 || span.p1 !== evicted.p1);
+          if (left.length === 0) liveMedia.delete(key);
+          else if (left.length !== spans.length) liveMedia.set(key, left);
+        }
       }
     };
 
@@ -85,15 +189,20 @@ export function useLiveVisualCortex(options: VisualCortexOptions): Operation<Vis
     // Registered before the spawned children: teardown halts them first, then closes the handoff and wakes waiters.
     yield* ensure(function* () {
       closed = true;
+      emit('close');
       offTrackEnds?.();
       committed.close();
       wakeQueue.close();
       yield* wake.close();
     });
     offTrackEnds = options.trackEnds.onEnd((track) => {
+      const dropped = pending.get(track);
       admitted.forget(track);
+      seenTracks.delete(track);
       pending.delete(track);
       committed.remove(track);
+      committedByTrack.delete(track);
+      emit('trackEnd', { track, ...(dropped ? { dropped } : {}) });
       requestWake();
     });
 
@@ -107,9 +216,10 @@ export function useLiveVisualCortex(options: VisualCortexOptions): Operation<Vis
 
     yield* spawn(function* () {
       for (let next = yield* options.observations.next(); !next.done; next = yield* options.observations.next()) {
-        requeue(next.value);
+        requeue(next.value, 'observed');
       }
       readerDone = true;
+      emit('readerDone');
       if (!woken) {
         woken = true;
         loopWake.add();
@@ -127,34 +237,58 @@ export function useLiveVisualCortex(options: VisualCortexOptions): Operation<Vis
         }
         const [track, observation] = first.value;
         pending.delete(track);
-        if (ended(track)) continue;
+        emit('select', { observation, track });
+        if (ended(track)) {
+          emit('coalesce', { dropped: observation, reason: 'trackEnded' });
+          continue;
+        }
         const began = Date.now();
         const note = yield* options.note(observation);
-        if (ended(track)) continue;
+        const noteMs = Date.now() - began;
+        emit('note', { observation, note, ms: noteMs });
+        if (ended(track)) {
+          emit('coalesce', { dropped: observation, reason: 'trackEnded' });
+          continue;
+        }
         const newer = pending.get(track);
-        if (newer && newer.endMs > observation.endMs) continue;
+        if (newer && newer.endMs > observation.endMs) {
+          emit('coalesce', { dropped: observation, kept: newer, reason: 'noteSuperseded' });
+          continue;
+        }
         const admission = yield* attention.admitObservation(observation, note);
         const ms = Date.now() - began;
         const event: VisualCortexEvent = { observation, admission, note, ms };
         if (admission.kind === 'refused') {
-          requeue(observation);
+          emit('admission', { observation, admission, note, ms });
+          requeue(observation, 'refused');
           options.onEvent?.(event);
+          emit('wait', { observation, reason: 'begin' });
           // A held spine refuses instead of queueing stale visual work. Wait for the pool's next commit-safe
           // point and retry only the newest observation; frames coalesce in `pending` while we wait.
           yield* options.pool.whenSpineCommitSafe();
+          emit('wait', { observation, reason: 'end' });
           continue;
         }
         if (!ended(track)) {
           admitted.advance(track, observation.endMs);
-          if (!admission.alreadyLive) committed.add(event);
+          seenTracks.add(track);
+          if (!admission.alreadyLive) {
+            committed.add(event);
+            committedByTrack.set(track, observation.id);
+          }
           requestWake();
         }
+        recordMedia(admission);
+        emit('admission', { observation, admission, note, ms });
         options.onEvent?.(event);
         if (!admission.alreadyLive) {
           try {
-            yield* options.pool.evictOldMedia(keep);
+            const eviction = yield* options.pool.evictOldMedia(keep);
+            removeEvicted(eviction);
+            emit('eviction', { observation, eviction });
           } catch (error) {
             if (!(error instanceof EvictionRefused)) throw error;
+            emit('eviction', { observation, error: error.message, reason: error.reason });
           }
         }
       }
@@ -168,14 +302,24 @@ export function useLiveVisualCortex(options: VisualCortexOptions): Operation<Vis
         return undefined;
       };
       const immediate = decide();
-      if (immediate !== undefined) return immediate;
+      if (immediate !== undefined) {
+        emit('waitFor', { atMs, ...(track !== undefined ? { track } : {}), outcome: immediate ? 'immediate' : track !== undefined && ended(track) ? 'ended' : 'closed' });
+        return immediate;
+      }
       return yield* scoped(function* () {
         const subscription = yield* wake;
         for (;;) {
           const outcome = decide();
-          if (outcome !== undefined) return outcome;
+          if (outcome !== undefined) {
+            emit('waitFor', { atMs, ...(track !== undefined ? { track } : {}), outcome: outcome ? 'wake' : track !== undefined && ended(track) ? 'ended' : 'closed' });
+            return outcome;
+          }
           const next = yield* subscription.next();
-          if (next.done) return decide() === true;
+          if (next.done) {
+            const done = decide() === true;
+            emit('waitFor', { atMs, ...(track !== undefined ? { track } : {}), outcome: done ? 'wake' : 'closed' });
+            return done;
+          }
         }
       });
     }

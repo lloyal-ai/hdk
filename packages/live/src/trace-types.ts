@@ -5,6 +5,7 @@
  */
 import type { LiveRetainedTrack } from '@lloyal-labs/binding';
 import type { ChangeTrigger, ChangeTriggerSuppressed } from './change-trigger';
+import type { CortexTraceEvent } from './visual-cortex';
 
 export {};
 
@@ -22,7 +23,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     /** Every message the engine sent on the stream, in order; audio by its count. */
     'stream:sent': { message: unknown };
     /** Each step of something asked to be spoken. */
-    'stream:utterance': { requestId: string; participant: string } & (
+    'stream:utterance': { requestId: string; participant: string; correlationId?: string } & (
       | { step: 'asked'; text: string }
       | { step: 'refused'; reason: string }
       | { step: 'firstAudioSent'; startSample: number }
@@ -46,6 +47,8 @@ declare module '@lloyal-labs/lloyal-agents' {
     'perception:trigger': { requestId: string; trigger: ChangeTrigger };
     /** A change trigger was suppressed before emission. */
     'perception:triggerSuppressed': { decision: ChangeTriggerSuppressed };
+    /** A cortex observation/coalescing/admission/eviction/state fact. */
+    'cortex:state': Omit<CortexTraceEvent, 'type'>;
     /** The channel is closed and `live:closed` is about to be said. */
     'stream:closed': { reason?: string; retained: readonly LiveRetainedTrack[]; retentionFailed?: readonly { track: string; error: string }[] };
   }
