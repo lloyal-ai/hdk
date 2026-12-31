@@ -96,7 +96,7 @@ export interface LiveStream {
   /** Speak as a participant, on its track, after whatever it is already to say: the harness's own voice, `agent`,
    *  unless `participant` names another. `voice` is a recording to speak in, for this utterance alone. Answers what
    *  was said and where; ending the operation before then stops the utterance. */
-  speak(text: string, options?: { participant?: string; voice?: Attachment; pauseAfterMs?: number }): Operation<Spoken>;
+  speak(text: string, options?: { participant?: string; voice?: Attachment; pauseAfterMs?: number; correlationId?: string }): Operation<Spoken>;
   /** Hush a participant the harness speaks as, its own voice unless `participant` names another: everything it was
    *  saying or was to say is stopped, and once nothing more of it will be sent, the view is told to drop what of
    *  its track it has not sounded. Returns then. A participant that has never spoken has nothing to hush. */
@@ -156,6 +156,7 @@ type Ending = { spoken: Spoken } | { cancelled: true } | { failed: unknown };
  *  the speech service's own. */
 interface Utterance {
   readonly requestId: string;
+  readonly correlationId?: string;
   readonly text: string;
   readonly participant: string;
   readonly voice?: Attachment;
@@ -169,14 +170,15 @@ interface Utterance {
 }
 
 /** What is asked to be spoken, by the view or the harness. */
-type Asked = Pick<Utterance, 'requestId' | 'text' | 'participant' | 'voice'> & { readonly pauseAfterMs?: number };
+type Asked = Pick<Utterance, 'requestId' | 'correlationId' | 'text' | 'participant' | 'voice'> & { readonly pauseAfterMs?: number };
 
-function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: Asked, trace: StreamTrace): Utterance {
+function utteranceOf({ requestId, correlationId, text, participant, voice, pauseAfterMs = 0 }: Asked, trace: StreamTrace): Utterance {
   const cancelling = withResolvers<void>();
   const ending = withResolvers<Ending>();
   let cancelled = false;
   return {
     requestId,
+    ...(correlationId !== undefined ? { correlationId } : {}),
     text,
     participant,
     ...(voice ? { voice } : {}),
@@ -187,7 +189,7 @@ function utteranceOf({ requestId, text, participant, voice, pauseAfterMs = 0 }: 
     cancel(by) {
       if (cancelled) return;
       cancelled = true;
-      trace.write({ type: 'stream:utterance', requestId, participant, step: 'cancelAsked', by });
+      trace.write({ type: 'stream:utterance', requestId, participant, ...(correlationId !== undefined ? { correlationId } : {}), step: 'cancelAsked', by });
       cancelling.resolve();
     },
     end: ending.resolve,
@@ -204,7 +206,7 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
     const startSample = position;
     say({ type: 'audio', track, startSample, pcm });
     if (!firstAudioSent && current) {
-      trace.write({ type: 'stream:utterance', requestId: current.requestId, participant: current.participant, step: 'firstAudioSent', startSample });
+      trace.write({ type: 'stream:utterance', requestId: current.requestId, participant: current.participant, ...(current.correlationId !== undefined ? { correlationId: current.correlationId } : {}), step: 'firstAudioSent', startSample });
       firstAudioSent = true;
     }
     position += pcm.length;
@@ -232,17 +234,17 @@ function* speakInTurn(speech: Speech, track: string, asked: Queue<Utterance, nev
       rest(utterance);
       if (utterance.cancelled) {
         say({ type: 'cancelled', requestId });
-        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'cancelled' });
+        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, ...(utterance.correlationId !== undefined ? { correlationId: utterance.correlationId } : {}), step: 'ended', ending: 'cancelled' });
         utterance.end({ cancelled: true });
       } else {
         const spoken: Spoken = { type: 'spoken', requestId, track, startSample, endSample: position, text };
         yield* report(spoken);
-        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'spoken' });
+        trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, ...(utterance.correlationId !== undefined ? { correlationId: utterance.correlationId } : {}), step: 'ended', ending: 'spoken' });
         utterance.end({ spoken });
       }
     } catch (error) {
       say({ type: 'error', requestId, message: reason(error) });
-      trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, step: 'ended', ending: 'failed' });
+      trace.write({ type: 'stream:utterance', requestId, participant: utterance.participant, ...(utterance.correlationId !== undefined ? { correlationId: utterance.correlationId } : {}), step: 'ended', ending: 'failed' });
       utterance.end({ failed: error });
     } finally {
       ended(utterance);
@@ -375,7 +377,7 @@ export function* serveStream(
     const utterance = utteranceOf(speak, trace);
     unended.set(speak.requestId, utterance);
     asked.add(utterance);
-    trace.write({ type: 'stream:utterance', requestId: speak.requestId, participant: speak.participant, step: 'asked', text: speak.text });
+    trace.write({ type: 'stream:utterance', requestId: speak.requestId, participant: speak.participant, ...(speak.correlationId !== undefined ? { correlationId: speak.correlationId } : {}), step: 'asked', text: speak.text });
     return utterance;
   };
 
@@ -562,10 +564,10 @@ export function* serveStream(
       }
       return active;
     },
-    *speak(text, { participant = AGENT, voice, pauseAfterMs } = {}) {
+    *speak(text, { participant = AGENT, voice, pauseAfterMs, correlationId } = {}) {
       const refused = unspeakable(participant);
       if (refused !== undefined) throw new Error(refused);
-      const utterance = ask({ requestId: randomUUID(), text, participant, voice, pauseAfterMs });
+      const utterance = ask({ requestId: randomUUID(), ...(correlationId !== undefined ? { correlationId } : {}), text, participant, voice, pauseAfterMs });
       let ending: Ending | undefined;
       try {
         ending = yield* utterance.whenEnded;

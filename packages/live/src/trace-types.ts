@@ -22,7 +22,7 @@ declare module '@lloyal-labs/lloyal-agents' {
     /** Every message the engine sent on the stream, in order; audio by its count. */
     'stream:sent': { message: unknown };
     /** Each step of something asked to be spoken. */
-    'stream:utterance': { requestId: string; participant: string } & (
+    'stream:utterance': { requestId: string; participant: string; correlationId?: string } & (
       | { step: 'asked'; text: string }
       | { step: 'refused'; reason: string }
       | { step: 'firstAudioSent'; startSample: number }

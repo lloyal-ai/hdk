@@ -135,4 +135,19 @@ describe('the stream trace', () => {
     const refusedIdx = trace.events.indexOf(refused[0]!);
     expect(trace.events[refusedIdx + 1]).toMatchObject({ type: 'stream:sent', message: { type: 'error', requestId: 'say-1', message: refused[0]!.reason } });
   });
+
+  it('carries a harness correlation id through every step of its utterance', async () => {
+    const trace = new CapturingTrace();
+    let said: unknown;
+    await session({ speech: { hello: [2] }, trace, options: { *join(stream) {
+      said = yield* stream.speak('hello', { correlationId: 'proactive-7' });
+    } } }, function* (s) {
+      s.hand(yield* s.open());
+      yield* s.until(() => said !== undefined);
+    });
+    expect(said).toMatchObject({ type: 'spoken', text: 'hello' });
+    const steps = trace.ofType('stream:utterance').filter((e) => e.participant === 'agent');
+    expect(steps.map((e) => e.step)).toEqual(['asked', 'firstAudioSent', 'ended']);
+    for (const step of steps) expect(step.correlationId).toBe('proactive-7');
+  });
 });
