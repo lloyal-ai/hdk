@@ -126,10 +126,9 @@ export type AdmissionEntry =
   | { lane: 'spine'; req: SpineMutation; admission: SpineAdmission };
 
 /**
- * Turn the raw lanes into one admission order. Spine mutations keep their
- * request order: only a leading run of foreground spine mutations preempts
- * spawns and items; once a background mutation reaches the spine head, the
- * rest of the spine follows items in request order.
+ * Turn the raw lanes into one admission order. Spawns fork the spine before a
+ * foreground spine mutation can move it; then leading foreground spine
+ * mutations preempt items and the rest of the spine keeps request order.
  */
 export function orderAdmissions(raw: {
   spawns: readonly SpawnRequest[];
@@ -151,8 +150,8 @@ export function orderAdmissions(raw: {
     admission: spineAdmissionOf(req),
   }));
   return [
-    ...head,
     ...raw.spawns.map((req) => ({ lane: 'spawn' as const, req })),
+    ...head,
     ...raw.items.map((req) => ({ lane: 'item' as const, req })),
     ...tail,
   ];

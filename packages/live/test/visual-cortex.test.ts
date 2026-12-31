@@ -8,7 +8,7 @@ import { ClosedTurnRefused } from '@lloyal-labs/lloyal-agents';
 import type { PoolContext } from '@lloyal-labs/lloyal-agents';
 import type { Attachment } from '@lloyal-labs/media';
 import { FileAttachmentStore } from '@lloyal-labs/media/node';
-import { liveVisualCortex } from '../src/visual-cortex';
+import { useLiveVisualCortex } from '../src/visual-cortex';
 import { prepareObservation } from '../src/visual';
 import type { VisualCortexEvent } from '../src/visual-cortex';
 import type { FrameObservation } from '../src/hot-window';
@@ -58,7 +58,7 @@ const laterObservation = (observation: FrameObservation, over: Partial<FrameObse
   ...over,
 });
 
-describe('liveVisualCortex', () => {
+describe('useLiveVisualCortex', () => {
   it('admits an observation from the perception stream, evicts to keep, and resolves waiters', async () => {
     const { store, observation } = storeAndObservation();
     const events: VisualCortexEvent[] = [];
@@ -80,7 +80,7 @@ describe('liveVisualCortex', () => {
     } as unknown as PoolContext;
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         keep: 3,
@@ -117,7 +117,7 @@ describe('liveVisualCortex', () => {
     const events: VisualCortexEvent[] = [];
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -149,7 +149,7 @@ describe('liveVisualCortex', () => {
     } as unknown as PoolContext;
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -181,7 +181,7 @@ describe('liveVisualCortex', () => {
     } as unknown as PoolContext;
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -215,7 +215,7 @@ describe('liveVisualCortex', () => {
     } as unknown as PoolContext;
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -245,7 +245,7 @@ describe('liveVisualCortex', () => {
     const cameraLater = laterObservation(observation, { id: 'obs-3', sequence: 3, source: 'camera', track: 'camera', timeMs: 1_500, endMs: 1_600, timesMs: [1_500, 1_600] });
     const screen = laterObservation(observation, { id: 'obs-2', sequence: 2, source: 'screen', track: 'screen', timeMs: 2_000, endMs: 2_100, timesMs: [2_000, 2_100] });
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -278,7 +278,7 @@ describe('liveVisualCortex', () => {
     } as unknown as PoolContext;
     const stream = observationStream();
     await run(function* () {
-      const cortex = yield* liveVisualCortex({
+      const cortex = yield* useLiveVisualCortex({
         pool,
         store,
         observations: stream.observations,
@@ -294,5 +294,83 @@ describe('liveVisualCortex', () => {
       expect(outcome).toBe(false);
     });
     expect(appends).toBe(0);
+  });
+
+  it('publishes committed state only for new admissions and closes it on teardown', async () => {
+    const { store, observation } = storeAndObservation();
+    const newer = laterObservation(observation);
+    let calls = 0;
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        calls++;
+        if (calls === 1) return { moved: 0, alreadyLive: true, admittedKeys: [], media: [] };
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
+      },
+      *evictOldMedia() { return { evicted: [], refused: [] }; },
+    } as unknown as PoolContext;
+    const stream = observationStream();
+    await run(function* () {
+      let cortex: import('../src/visual-cortex').VisualCortex | undefined;
+      yield* scoped(function* () {
+        cortex = yield* useLiveVisualCortex({
+          pool,
+          store,
+          observations: stream.observations,
+          trackEnds: stream.trackEnds,
+          note: function* () { return 'note'; },
+        });
+        stream.emit(observation);
+        yield* cortex.waitFor(observation.endMs, observation.track);
+        const quiet = yield* race([
+          scoped(function* () { return yield* cortex!.committed.next(); }),
+          scoped(function* () { yield* sleep(5); return 'timeout' as const; }),
+        ]);
+        expect(quiet).toBe('timeout');
+        stream.emit(newer);
+        yield* cortex.waitFor(newer.endMs, newer.track);
+        const committed = yield* cortex.committed.next();
+        expect(committed.done).toBe(false);
+        if (!committed.done) expect(committed.value.observation.id).toBe(newer.id);
+      });
+      expect((yield* cortex!.committed.next()).done).toBe(true);
+      expect(yield* cortex!.waitFor(9_999, newer.track)).toBe(false);
+    });
+  });
+
+  it('keeps only the latest unread committed observation per track', async () => {
+    const { store, observation } = storeAndObservation();
+    const second = laterObservation(observation);
+    const third = laterObservation(observation, { id: 'obs-3', sequence: 3, timeMs: 3_000, endMs: 3_100, timesMs: [3_000, 3_100] });
+    const camera = laterObservation(observation, { id: 'obs-4', sequence: 4, source: 'camera', track: 'camera', timeMs: 4_000, endMs: 4_100, timesMs: [4_000, 4_100] });
+    const pool = {
+      *appendClosedTurnToSpine(_content: string, entries: readonly { mediaKey?: string }[]) {
+        return { moved: 4, alreadyLive: false, admittedKeys: entries.flatMap((entry) => entry.mediaKey ? [entry.mediaKey] : []), media: [] };
+      },
+      *evictOldMedia() { return { evicted: [], refused: [] }; },
+    } as unknown as PoolContext;
+    const stream = observationStream();
+    await run(function* () {
+      const cortex = yield* useLiveVisualCortex({
+        pool,
+        store,
+        observations: stream.observations,
+        trackEnds: stream.trackEnds,
+        note: function* () { return 'note'; },
+      });
+      stream.emit(observation);
+      yield* cortex.waitFor(observation.endMs, observation.track);
+      stream.emit(second);
+      yield* cortex.waitFor(second.endMs, second.track);
+      stream.emit(third);
+      yield* cortex.waitFor(third.endMs, third.track);
+      stream.emit(camera);
+      yield* cortex.waitFor(camera.endMs, camera.track);
+      const first = yield* cortex.committed.next();
+      expect(first.done).toBe(false);
+      if (!first.done) expect(first.value.observation.id).toBe(third.id);
+      const next = yield* cortex.committed.next();
+      expect(next.done).toBe(false);
+      if (!next.done) expect(next.value.observation.id).toBe(camera.id);
+    });
   });
 });

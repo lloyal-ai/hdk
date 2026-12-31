@@ -548,9 +548,9 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([second]);
     expect(S.rejectedSpine).toEqual([]);
   });
-  it('admits a foreground spine mutation from the reserve ahead of background spawns', () => {
+  it('admits a foreground spine mutation from the reserve when a background spawn does not fit', () => {
     const foreground = foregroundClosedTurn(150);
-    const spawn = spawnReq(50);
+    const spawn = spawnReq(100);
     const pressure = new ContextPressure(
       { nCtx: 16384, cellsUsed: 16384 - 1100, remaining: 1100 },
       { softLimit: 1024, hardLimit: 512, foregroundReserve: 100 },
@@ -587,13 +587,13 @@ describe('DefaultScheduler.schedule', () => {
     expect(S.remaining.spine).toEqual([foreground]);
   });
 
-  it('lets a foreground closed turn preempt a pending spawn from the spine and defers that spawn until the mutation lands', () => {
+  it('admits a pending spine spawn before a foreground closed turn and defers the visual mutation', () => {
     const foreground = foregroundClosedTurn();
     const spawn = { ...spawnReq(10), parent: createMockBranch({ handle: 1 }) as never };
     const S = scheduler({ spineHandle: 1 }).schedule(state([], 8000, {}, { spine: [foreground], spawns: [spawn] }), quiet);
-    expect(S.spine).toEqual([foreground]);
-    expect(S.spawns).toEqual([]);
-    expect(S.remaining.spawns).toEqual([spawn]);
+    expect(S.spawns).toEqual([spawn]);
+    expect(S.spine).toEqual([]);
+    expect(S.remaining.spine).toEqual([foreground]);
     expect(S.rejectedSpine).toEqual([]);
   });
 
